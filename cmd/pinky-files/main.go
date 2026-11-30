@@ -52,10 +52,12 @@ func run(ctx context.Context, args []string) error {
 		cert := flags.String("cert", "", "TLS certificate")
 		key := flags.String("key", "", "TLS key")
 		issuer := flags.String("vcorp-issuer", "", "VCorp Ed25519 public key PEM")
+		registry := flags.String("managed-registry", "", "managed VCorp public key and phone hashes JSON")
+		internalHTTP := flags.Bool("internal-http", false, "allow HTTP on a private container network behind HTTPS")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		return serve(ctx, *listen, *data, *pairs, *cert, *key, *issuer)
+		return serve(ctx, *listen, *data, *pairs, *cert, *key, *issuer, *registry, *internalHTTP)
 	case "mcp":
 		path := flags.String("enrollment", "", "private agent enrollment JSON")
 		if err := flags.Parse(args[1:]); err != nil {
@@ -131,7 +133,7 @@ func readJSON(path string, dest any) error {
 	return json.Unmarshal(b, dest)
 }
 
-func serve(ctx context.Context, listen, data, config, cert, key, issuerPath string) error {
+func serve(ctx context.Context, listen, data, config, cert, key, issuerPath, registry string, internalHTTP bool) error {
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil {
 		return err
@@ -139,8 +141,18 @@ func serve(ctx context.Context, listen, data, config, cert, key, issuerPath stri
 	if (cert == "") != (key == "") {
 		return errors.New("provide both -cert and -key")
 	}
-	if cert == "" && !net.ParseIP(host).IsLoopback() {
+	if cert == "" && !net.ParseIP(host).IsLoopback() && !(internalHTTP && registry != "") {
 		return errors.New("TLS is required for a non-loopback listener")
+	}
+	if registry != "" {
+		if config != "" || issuerPath != "" {
+			return errors.New("managed registry replaces -pairs and -vcorp-issuer")
+		}
+		relay, err := filetransfer.NewManagedRelay(data, registry)
+		if err != nil {
+			return err
+		}
+		return runRelay(ctx, listen, cert, key, relay)
 	}
 	var pairs []filetransfer.Pair
 	if err := readJSON(config, &pairs); err != nil {
@@ -169,6 +181,10 @@ func serve(ctx context.Context, listen, data, config, cert, key, issuerPath stri
 	if err != nil {
 		return err
 	}
+	return runRelay(ctx, listen, cert, key, relay)
+}
+
+func runRelay(ctx context.Context, listen, cert, key string, relay *filetransfer.Relay) error {
 	srv := &http.Server{Addr: listen, Handler: relay, ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 30 * time.Minute, WriteTimeout: 30 * time.Minute, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10}
 	go func() {
@@ -184,6 +200,7 @@ func serve(ctx context.Context, listen, data, config, cert, key, issuerPath stri
 			}
 		}
 	}()
+	var err error
 	if cert == "" {
 		err = srv.ListenAndServe()
 	} else {

@@ -92,9 +92,11 @@ transfer. The relay does not receive encryption keys.
 
 See `docs/PINKY-FILES.md` in the `opus-video-maker` checkout for
 provisioning, sandbox image build instructions and the capability
-contract test. The pilot uses administrative registration of an
-already owned device. Once registered, receipt and return take place
-directly from the phone with the desktop offline.
+contract test. In the managed Compose deployment, the owner issues
+and revokes the phone's file credential on Maker's connected devices
+page. The relay reads the public-only registry on requests so changes
+take effect without a restart. Once registered, receipt and return
+take place directly from the phone with the desktop offline.
 
 The Android 15 x86_64 emulator passed a foreground ZIP round trip using
 the stdio MCP client, the relay, and the actual Android system picker.

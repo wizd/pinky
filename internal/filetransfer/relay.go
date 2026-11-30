@@ -64,21 +64,35 @@ type relayEntry struct {
 }
 
 type Relay struct {
-	dir     string
-	pairs   []Pair
-	issuer  ed25519.PublicKey
-	mu      sync.Mutex
-	entries map[string]*relayEntry
+	dir      string
+	pairs    []Pair
+	issuer   ed25519.PublicKey
+	registry string
+	mu       sync.Mutex
+	entries  map[string]*relayEntry
 }
 
 func NewRelay(dir string, pairs []Pair, issuer ...ed25519.PublicKey) (*Relay, error) {
 	if len(pairs) == 0 {
 		return nil, errors.New("at least one pair is required")
 	}
+	return newRelay(dir, pairs, "", issuer...)
+}
+
+// NewManagedRelay reads the issuer public key and phone credential hashes
+// from an atomically replaced registry maintained by the pairing service.
+func NewManagedRelay(dir, registry string) (*Relay, error) {
+	if registry == "" {
+		return nil, errors.New("a managed registry path is required")
+	}
+	return newRelay(dir, nil, registry)
+}
+
+func newRelay(dir string, pairs []Pair, registry string, issuer ...ed25519.PublicKey) (*Relay, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	r := &Relay{dir: dir, pairs: pairs, entries: make(map[string]*relayEntry)}
+	r := &Relay{dir: dir, pairs: pairs, registry: registry, entries: make(map[string]*relayEntry)}
 	if len(issuer) != 0 {
 		r.issuer = issuer[0]
 	}
@@ -127,6 +141,7 @@ func validID(id string) bool {
 
 type access struct {
 	pair, role, scope, job string
+	vcorp                  bool
 }
 
 func (a access) permits(e *relayEntry) bool {
@@ -138,10 +153,14 @@ func (r *Relay) authenticate(req *http.Request) access {
 	if !ok {
 		return access{}
 	}
-	if grant, ok := verifyGrant(token, r.issuer, time.Now()); ok {
-		for _, p := range r.pairs {
+	if !validID(token) && !strings.HasPrefix(token, grantPrefix) {
+		return access{}
+	}
+	pairs, issuer := r.credentials()
+	if grant, ok := verifyGrant(token, issuer, time.Now()); ok {
+		for _, p := range pairs {
 			if p.ID == grant.Pair && p.VCorp {
-				return access{pair: p.ID, role: Agent, scope: grant.Scope, job: grant.Job}
+				return access{pair: p.ID, role: Agent, scope: grant.Scope, job: grant.Job, vcorp: true}
 			}
 		}
 	}
@@ -149,15 +168,43 @@ func (r *Relay) authenticate(req *http.Request) access {
 		return access{}
 	}
 	hash := []byte(tokenHash(token))
-	for _, p := range r.pairs {
+	for _, p := range pairs {
 		switch {
 		case !p.VCorp && subtle.ConstantTimeCompare(hash, []byte(p.AgentHash)) == 1:
 			return access{pair: p.ID, role: Agent}
 		case subtle.ConstantTimeCompare(hash, []byte(p.PhoneHash)) == 1:
-			return access{pair: p.ID, role: Phone}
+			return access{pair: p.ID, role: Phone, vcorp: p.VCorp}
 		}
 	}
 	return access{}
+}
+
+func (r *Relay) credentials() ([]Pair, ed25519.PublicKey) {
+	if r.registry == "" {
+		return r.pairs, r.issuer
+	}
+	f, err := os.Open(r.registry)
+	if err != nil {
+		return nil, nil
+	}
+	defer f.Close()
+	const maxRegistry = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(f, maxRegistry+1))
+	var registry struct {
+		Issuer string `json:"issuer"`
+		Pairs  []Pair `json:"pairs"`
+	}
+	if err != nil || len(raw) > maxRegistry || json.Unmarshal(raw, &registry) != nil || !validID(registry.Issuer) {
+		return nil, nil
+	}
+	for _, pair := range registry.Pairs {
+		hash, err := hex.DecodeString(pair.PhoneHash)
+		if !pair.VCorp || pair.AgentHash != "" || !validID(pair.ID) || err != nil || len(hash) != sha256.Size {
+			return nil, nil
+		}
+	}
+	publicKey, _ := base64.RawURLEncoding.DecodeString(registry.Issuer)
+	return registry.Pairs, ed25519.PublicKey(publicKey)
 }
 
 func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -204,11 +251,9 @@ func (r *Relay) list(w http.ResponseWriter, a access) {
 }
 
 func (r *Relay) create(w http.ResponseWriter, req *http.Request, a access) {
-	for _, p := range r.pairs {
-		if p.ID == a.pair && p.VCorp && a.role == Phone {
-			http.Error(w, "wait for a VCorp task to request a file", http.StatusForbidden)
-			return
-		}
+	if a.vcorp && a.role == Phone {
+		http.Error(w, "wait for a VCorp task to request a file", http.StatusForbidden)
+		return
 	}
 	var body struct {
 		Sender string `json:"sender"`

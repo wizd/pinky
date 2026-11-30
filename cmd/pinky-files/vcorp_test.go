@@ -4,11 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -30,36 +26,14 @@ func TestVCorpBrokerInterop(t *testing.T) {
 	}
 	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
 	defer stop()
-	pair, broker, phone, err := filetransfer.Provision("https://example.test", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	relay, err := filetransfer.NewRelay(t.TempDir(), []filetransfer.Pair{pair}, pub)
+	registry := t.TempDir()
+	relay, err := filetransfer.NewManagedRelay(t.TempDir(), filepath.Join(registry, "registry.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	relayHTTP := httptest.NewServer(relay)
 	defer relayHTTP.Close()
-	phone.URL = relayHTTP.URL
-	p, err := filetransfer.NewClient(phone)
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret, err := x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config, err := json.Marshal(map[string]any{
-		"relayURL":         relayHTTP.URL,
-		"issuerPrivateKey": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: secret})),
-		"phones": []map[string]string{
-			{"deviceId": "mb_0123456789abcdef", "pairId": pair.ID, "key": broker.Key, "ownerId": "alice"},
-		},
-	})
+	config, err := json.Marshal(map[string]string{"upstream": relayHTTP.URL, "dataDir": t.TempDir(), "registryDir": registry})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,15 +41,27 @@ func TestVCorpBrokerInterop(t *testing.T) {
 import fs from 'node:fs';
 import express from 'express';
 import {openPhoneFiles} from './src/phone-files.js';
-const files = openPhoneFiles(JSON.parse(fs.readFileSync(0, 'utf8')), { ownsPhone: () => true, allowLoopback: true });
+import {openPhoneFilePairing, phoneFileRelayProxy} from './src/phone-file-pairing.js';
+const {upstream, dataDir, registryDir} = JSON.parse(fs.readFileSync(0, 'utf8'));
+const pairing = openPhoneFilePairing({dataDir, registryDir, publicURL:'https://maker.example'});
+const enrollment = pairing.issue('alice', 'mb_0123456789abcdef', 'iPhone');
+const proxy = phoneFileRelayProxy(upstream);
 const job = {id:'job-a', kind:'browse', owner:'alice'};
-const first = files.openSession(job);
-const other = files.openSession({...job, id:'job-b'});
-const server = express().post('/continue', (_req,res) => {
-  files.endSession(first);
-  res.json({token:files.openSession(job)});
-}).use(files.router).listen(0,'127.0.0.1', () => {
-  console.log(JSON.stringify({origin:'http://127.0.0.1:'+server.address().port, first, other}));
+const app = express().use(proxy.path, proxy.relay);
+const server = app.listen(0,'127.0.0.1', () => {
+  const origin = 'http://127.0.0.1:'+server.address().port;
+  const relayURL = origin+proxy.path;
+  const files = openPhoneFiles({...pairing, relayURL}, { ownsPhone: () => true, allowLoopback: true });
+  const first = files.openSession(job);
+  const other = files.openSession({...job, id:'job-b'});
+  app.post('/continue', (_req,res) => {
+    files.endSession(first);
+    res.json({token:files.openSession(job)});
+  }).post('/revoke', (_req,res) => {
+    files.revokeDevices('alice');
+    res.json({ok:true});
+  }).use(files.router);
+  console.log(JSON.stringify({origin, first, other, phone:{...enrollment, url:relayURL}}));
 });
 `)
 	node.Dir, node.Stdin, node.Stderr = checkout, bytes.NewReader(config), os.Stderr
@@ -91,8 +77,15 @@ const server = express().post('/continue', (_req,res) => {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var local struct{ Origin, First, Other string }
+	var local struct {
+		Origin, First, Other string
+		Phone                filetransfer.Enrollment
+	}
 	if err := json.Unmarshal(line, &local); err != nil {
+		t.Fatal(err)
+	}
+	p, err := filetransfer.NewClient(local.Phone)
+	if err != nil {
 		t.Fatal(err)
 	}
 	post := func(path, token string, out any) error {
@@ -189,5 +182,14 @@ const server = express().post('/continue', (_req,res) => {
 	destination := filepath.Join(dir, "work", "phone-files", "received.zip")
 	if got, err := os.ReadFile(destination); err != nil || string(got) != "cross-repo original file" {
 		t.Fatalf("original bytes changed: %q, %v", got, err)
+	}
+	if err := post("/revoke", "", new(struct{})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.List(ctx); err == nil {
+		t.Fatal("revoked phone can still access the relay")
+	}
+	if _, err := a.List(ctx); err == nil {
+		t.Fatal("issued grant can still access the revoked pair")
 	}
 }
