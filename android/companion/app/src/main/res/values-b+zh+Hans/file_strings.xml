@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="file_transfer">文件传输</string>
+    <string name="file_import_pairing">导入文件配对</string>
+    <string name="file_refresh">刷新</string>
+    <string name="file_send">发送文件</string>
+    <string name="file_save_copy">将副本存到其他位置</string>
+    <string name="file_forget_pairing">忘记文件配对</string>
+    <string name="file_working">正在传输…</string>
+    <string name="file_receive">接收到系统文件</string>
+    <string name="file_receive_question">将「%1$s」保存到「下载/Pinky」？</string>
+    <string name="file_save">保存到 Pinky</string>
+    <string name="file_choose">选择要发送的文件</string>
+    <string name="file_ready">等待 Agent 接收</string>
+    <string name="file_waiting">等待文件</string>
+    <string name="file_delivered">已交付</string>
+    <string name="file_cancelled">已取消</string>
+    <string name="file_unavailable">文件不可用</string>
+    <string name="file_cancel">取消传输</string>
+    <string name="file_too_large">文件超过 1 GiB</string>
+</resources>

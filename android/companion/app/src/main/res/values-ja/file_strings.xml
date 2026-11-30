@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="file_transfer">ファイル転送</string>
+    <string name="file_import_pairing">ファイル転送のペアリングを読み込む</string>
+    <string name="file_refresh">更新</string>
+    <string name="file_send">ファイルを送信</string>
+    <string name="file_save_copy">コピーを別の場所に保存</string>
+    <string name="file_forget_pairing">ファイル転送のペアリングを解除</string>
+    <string name="file_working">転送中…</string>
+    <string name="file_receive">「ファイル」に受信</string>
+    <string name="file_receive_question">「%1$s」を「ダウンロード/Pinky」に保存しますか？</string>
+    <string name="file_save">Pinky に保存</string>
+    <string name="file_choose">送信するファイルを選択</string>
+    <string name="file_ready">エージェントの受信待ち</string>
+    <string name="file_waiting">ファイルの選択待ち</string>
+    <string name="file_delivered">受け渡し済み</string>
+    <string name="file_cancelled">キャンセル済み</string>
+    <string name="file_unavailable">ファイルを利用できません</string>
+    <string name="file_cancel">転送をキャンセル</string>
+    <string name="file_too_large">ファイルが 1 GiB を超えています</string>
+</resources>

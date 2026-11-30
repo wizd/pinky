@@ -43,6 +43,9 @@ struct SettingsView: View {
                 usageSection
                 askSection
                 phoneSection
+                Section {
+                    NavigationLink("File transfer") { FileTransferView() }
+                }
                 Section("About") {
                     LabeledContent("Version", value: version)
                 }

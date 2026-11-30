@@ -13,6 +13,11 @@ on:
     branches: [main, "claude/platform-*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      ios_only:
+        description: Build only the unsigned iPhone app for Simulator
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -36,8 +41,26 @@ env:
   FFMPEG_REPO: FFmpeg-Builds/FFmpeg-Builds
 
 jobs:
+  ios-app:
+    name: iPhone Simulator build
+    if: github.event_name == 'workflow_dispatch' && inputs.ios_only
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install XcodeGen
+        run: command -v xcodegen >/dev/null || brew install --quiet xcodegen
+      - name: Build unsigned iPhone app
+        env:
+          PINKY_SIGN: "0"
+        run: ios/build.sh sim
+
   check:
     name: ${{ matrix.name }}
+    if: github.event_name != 'workflow_dispatch' || !inputs.ios_only
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:

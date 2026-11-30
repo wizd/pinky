@@ -94,6 +94,11 @@ class SettingsActivity : Activity() {
         }
         addGroup(col, R.string.phone_memory, memoryRow.view)
 
+        val fileTransfer = look.row(getString(R.string.file_transfer)) {
+            look.open(Intent(this, FileTransferActivity::class.java))
+        }
+        addGroup(col, R.string.file_transfer, fileTransfer.view)
+
         usageRows = listOf(R.string.phone_today, R.string.phone_usage_week, R.string.phone_usage_month).map {
             look.row(getString(it), getString(R.string.phone_usage_none))
         }

@@ -90,6 +90,8 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIRequiresFullScreen: true
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         NSSupportsLiveActivities: true
         UIBackgroundModes: [audio]
         NSFaceIDUsageDescription: Pinky asks for Face ID before it goes ahead with a step you approve.

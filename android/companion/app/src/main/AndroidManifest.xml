@@ -95,6 +95,14 @@
             android:theme="@style/Theme.Pinky.Screen"
             android:windowSoftInputMode="adjustResize" />
 
+        <activity
+            android:name=".FileTransferActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:label="@string/file_transfer"
+            android:process=":ui"
+            android:theme="@style/Theme.Pinky.Screen" />
+
         <!-- Its history and a task of it, opened only from it, in its
              process. -->
         <activity

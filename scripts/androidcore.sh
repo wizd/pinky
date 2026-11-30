@@ -46,6 +46,17 @@ for t in armeabi-v7a:armv7a-linux-androideabi29 x86_64:x86_64-linux-android29; d
 	"$bin/${t#*:}-clang" -x c -shared -nostdlib -s -Wl,-z,max-page-size=16384 \
 		-o "$libs/$abi/libpinkystub.so" "$src"
 done
+
+# File exchange is independent of the task runner and works on all APK ABIs.
+for t in arm64-v8a:arm64:aarch64-linux-android29 armeabi-v7a:arm:armv7a-linux-androideabi29 x86_64:amd64:x86_64-linux-android29; do
+	abi=${t%%:*}
+	arch=${t#*:}
+	CGO_ENABLED=1 GOOS=android GOARCH="${arch%%:*}" GOARM=7 CC="$bin/${arch#*:}-clang" \
+		go build -trimpath -buildmode=c-shared \
+		-ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
+		-o "$libs/$abi/libpinkyfiles.so" ./internal/filetransfer/jni
+	rm -f "$libs/$abi/libpinkyfiles.h"
+done
 ls -l "$libs"/*/*.so
 
 [ "${1:-}" = core ] && exit 0

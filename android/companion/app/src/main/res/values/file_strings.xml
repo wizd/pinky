@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="file_transfer">File transfer</string>
+    <string name="file_import_pairing">Import file pairing</string>
+    <string name="file_refresh">Refresh</string>
+    <string name="file_send">Send a file</string>
+    <string name="file_save_copy">Save a copy elsewhere</string>
+    <string name="file_forget_pairing">Forget file pairing</string>
+    <string name="file_working">Transferring…</string>
+    <string name="file_receive">Receive in Files</string>
+    <string name="file_receive_question">Save “%1$s” in Downloads/Pinky?</string>
+    <string name="file_save">Save in Pinky</string>
+    <string name="file_choose">Choose a file to send</string>
+    <string name="file_ready">Ready for Agent</string>
+    <string name="file_waiting">Waiting for a file</string>
+    <string name="file_delivered">Delivered</string>
+    <string name="file_cancelled">Cancelled</string>
+    <string name="file_unavailable">File unavailable</string>
+    <string name="file_cancel">Cancel transfer</string>
+    <string name="file_too_large">The file exceeds 1 GiB</string>
+</resources>

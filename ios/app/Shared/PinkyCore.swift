@@ -64,6 +64,8 @@ enum PinkyCore {
         (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? ["ok": false, "error": "bad reply"]
     }
 
+    static func files(_ json: String) -> String { withC(json) { PinkyFiles($0) } }
+
     private static func withC(_ s: String, _ f: (UnsafeMutablePointer<CChar>) -> UnsafeMutablePointer<CChar>?) -> String {
         let p = strdup(s)!
         defer { free(p) }
