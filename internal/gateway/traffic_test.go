@@ -81,24 +81,33 @@ func (p *routeProvider) now() string {
 	return p.setting
 }
 
-func freePort(t *testing.T) int {
+// freePorts returns two distinct ports nothing listens on at 127.0.0.1
+// now. Keeping the first open until the second is bound stops Linux from
+// handing out the same ephemeral port twice in a row.
+func freePorts(t *testing.T) (int, int) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln1, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	return ln.Addr().(*net.TCPAddr).Port
+	defer ln1.Close()
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln2.Close()
+	return ln1.Addr().(*net.TCPAddr).Port, ln2.Addr().(*net.TCPAddr).Port
 }
 
 var loopback = netip.MustParseAddr("127.0.0.1")
 
 func trafficOptions(t *testing.T, p driver.Provider, dir string) Options {
+	port, setupPort := freePorts(t)
 	return Options{
 		Providers: []driver.Provider{p}, Policy: testPolicy(t), TrustNewAgents: true, DataDir: dir,
 		ApprovalTimeout: 3 * time.Second, MaxBlock: 2 * time.Second, SettleMax: 200 * time.Millisecond,
 		PollInterval: 5 * time.Millisecond, DiscoverEvery: 20 * time.Millisecond, NoScreenshots: true,
-		TrafficPort: freePort(t), TrafficSetupPort: freePort(t),
+		TrafficPort: port, TrafficSetupPort: setupPort,
 		// The test's servers are on this computer, which the proxy's own
 		// dial refuses.
 		TrafficDial: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -368,6 +377,43 @@ func TestTrafficFirstReadWithBodies(t *testing.T) {
 	mustStatus(t, s.Traffic(ctx, TrafficRequest{}), StatusSettled)
 	if len(g.Needs()) != 0 {
 		t.Fatalf("asked again: %+v", g.Needs())
+	}
+}
+
+// A body in an encoding Pinky cannot decode (br, zstd) is not shown: its
+// compressed bytes would read as noise.
+func TestTrafficUndecodedBody(t *testing.T) {
+	ctx := context.Background()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "br")
+		w.Write([]byte("\x1b\x0f\x00\xf8\x25\xa2\x92\x6a\x6b\x0c\x87\x11\x49\x9e"))
+	}))
+	defer upstream.Close()
+	g, np := newTrafficGateway(t)
+	np.setAddrs(loopback)
+	if err := g.SetTraffic("pixel", true); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := connect(t, g, "Look at requests")
+	var setup TrafficSetup
+	waitUntil(t, "the proxy", func() bool { setup, _ = g.TrafficSetup("pixel"); return len(setup.Proxies) == 1 })
+	resp, err := phoneClient(setup.Proxies[0]).Get(upstream.URL + "/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	waitUntil(t, "the request", func() bool { n, _ := g.cap.store.Len(); return n == 1 })
+	done := make(chan *Result, 1)
+	go func() { done <- s.Traffic(ctx, TrafficRequest{ID: "1", Bodies: true}) }()
+	n := waitNeedKind(t, g, NeedApproval)
+	if err := g.Decide(n.ID, AllowTask, ""); err != nil {
+		t.Fatal(err)
+	}
+	res := <-done
+	if res.Status != StatusSettled || !strings.Contains(res.Log, "Response body:\n(14 B of br-encoded application/json data, not shown)") ||
+		strings.Contains(res.Log, "\x1b") {
+		t.Fatalf("bodies: %q", res.Log)
 	}
 }
 

@@ -548,12 +548,17 @@ func (g *Gateway) trafficDetail(r traffic.Request, steps []StepView, bodies bool
 				msg += fmt.Sprintf(" Its bodies could not be read: %v.", err)
 				break
 			}
-			writeBody := func(title, ct string, body []byte, cut bool) {
+			writeBody := func(title, ct, enc string, body []byte, cut bool) {
 				if len(body) == 0 {
 					return
 				}
-				text, binary := traffic.RedactBody(ct, body)
 				b.WriteString("\n\n" + title)
+				if enc != "" {
+					// Still compressed: its bytes would read as noise.
+					fmt.Fprintf(&b, "\n(%s of %s-encoded %s, not shown)", sizeText(int64(len(body))), enc, strings.TrimSpace(ct+" data"))
+					return
+				}
+				text, binary := traffic.RedactBody(ct, body)
 				if binary {
 					fmt.Fprintf(&b, "\n(%s of %s, not shown)", sizeText(int64(len(body))), strings.TrimSpace(ct+" data"))
 					return
@@ -563,8 +568,8 @@ func (g *Gateway) trafficDetail(r traffic.Request, steps []StepView, bodies bool
 					fmt.Fprintf(&b, "\n… (cut at %s)", sizeText(trafficBodyMax))
 				}
 			}
-			writeBody("Request body:", got.RequestType, got.Request, got.RequestCut)
-			writeBody("Response body:", got.ResponseType, got.Response, got.ResponseCut)
+			writeBody("Request body:", got.RequestType, got.RequestEncoding, got.Request, got.RequestCut)
+			writeBody("Response body:", got.ResponseType, got.ResponseEncoding, got.Response, got.ResponseCut)
 		}
 	}
 	text := b.String()

@@ -91,6 +91,11 @@ type Result struct {
 	// Opened is Pinky's MCP bundle, opened in the agent's app, which asks
 	// the person to install it there.
 	Opened string
+	// ByHand is Pinky's MCP bundle, which Pinky did not open, for the
+	// person to drag into the agent's app: on Windows, when Windows would
+	// open it with another app or none, as with Claude Desktop from the
+	// Microsoft Store, which does not register bundles.
+	ByHand string
 }
 
 // Setup finds agents and changes their settings. Its methods may block
@@ -255,7 +260,7 @@ func (s *Setup) Connect(ctx context.Context, id string) (Result, error) {
 	if err != nil {
 		return res, s.said(err)
 	}
-	if a.skills != nil && s.Skill != "" && res.Opened == "" {
+	if a.skills != nil && s.Skill != "" && res.Opened == "" && res.ByHand == "" {
 		if dir := a.skills(s.Env); dir != "" {
 			if err := installSkill(dir, s.Skill); err != nil {
 				return res, s.said(fmt.Errorf("Pinky was added, but its guide was not: %w", err))

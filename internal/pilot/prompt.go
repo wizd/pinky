@@ -63,14 +63,15 @@ Rules:
 		p += `
 
 Notes:
-- The first message may have the person's notes from earlier tasks. They are the person's, not the screen's; the task and their messages win where they differ.
+- The first message may have the person's notes from earlier tasks, and their notes about an app follow the first screen of that app. They are the person's, not the screen's; the task and their messages win where they differ.
 - When the task or a message of theirs tells you something about the person or how they like things done that will matter again, or you find a way of doing something in an app that will save steps next time, suggest a note with remember. The person decides after the task. Suggest few, and only what is worth keeping.`
 	}
 	return p
 }
 
 // firstMessage is the person's task, their notes, the time, the phone's
-// first screen and the guide of its app.
+// first screen, and guide: what follows the first screen of its app, its
+// guide and the person's notes about it (guideFor).
 func firstMessage(task, device, connected string, now time.Time, notes, guide string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "The person's task, in their words:\n<task>\n%s\n</task>\n\n", strings.TrimSpace(task))

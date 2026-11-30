@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/DIYgod/pinky/internal/demo"
 	"github.com/DIYgod/pinky/internal/pilot"
 )
 
@@ -130,5 +131,96 @@ func TestMemoryThroughTheControlSocket(t *testing.T) {
 
 	if r := ctl.do(map[string]any{"cmd": "memory_delete_all"}); !r.OK || r.Memories == nil || len(*r.Memories) != 0 {
 		t.Fatalf("memory_delete_all: %+v", r)
+	}
+}
+
+// A learned note keeps the id of the app the task saw through keep and
+// memory_edit, a memory.json from before there were ids reads as before,
+// and the next task sends each note about an app with that app's first
+// screen.
+func TestMemoryAppID(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "memory.json")
+	old := `{"memories":[{"id":"a1","kind":"learned","text":"Orders are under the 「我的」 tab","app":"Meituan","created":"2026-11-20T08:00:00Z"}]}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, func(o *Options) { o.DataDir = dir })
+	h.api.turns = []func(string, *http.Request) map[string]any{
+		func(string, *http.Request) map[string]any {
+			return call("l1", "phone_launch", map[string]any{"app": "Calculator"})
+		},
+		func(string, *http.Request) map[string]any {
+			return call("r1", "remember", map[string]any{"kind": "learned", "text": "Clear with AC before a new sum"})
+		},
+		func(string, *http.Request) map[string]any {
+			return call("f1", "finish", map[string]any{"outcome": "done", "summary": "Done."})
+		},
+	}
+	ctl := h.dial(t)
+	sub := h.dial(t)
+	sub.send(map[string]any{"cmd": "subscribe"})
+	sub.read()
+	start := map[string]any{"cmd": "start", "task": "Open Calculator", "key": "sk-test", "base_url": h.url, "model": "fake"}
+	if r := ctl.do(start); !r.OK {
+		t.Fatalf("start: %+v", r)
+	}
+	st := sub.until("the end", func(s State) bool { return s.Agent != nil && !s.Agent.Running })
+	if s := st.Agent.Suggested; len(s) != 1 || s[0].App != "Calculator" {
+		t.Fatalf("suggested: %+v", st.Agent.Suggested)
+	}
+	if r := ctl.do(map[string]any{"cmd": "keep", "index": 0}); !r.OK {
+		t.Fatalf("keep: %+v", r)
+	}
+	r := ctl.do(map[string]any{"cmd": "memories"})
+	if !r.OK || r.Memories == nil || len(*r.Memories) != 2 {
+		t.Fatalf("memories: %+v", r)
+	}
+	for _, m := range *r.Memories {
+		if r := ctl.do(map[string]any{"cmd": "memory_edit", "id": m.ID, "text": m.Text + ", then check"}); !r.OK {
+			t.Fatalf("memory_edit: %+v", r)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || strings.Count(string(data), `"app_id"`) != 1 || !strings.Contains(string(data), `"app_id": "`+demo.Calc+`"`) ||
+		!strings.Contains(string(data), `"app": "Meituan"`) {
+		t.Fatalf("memory.json: %s, %v", data, err)
+	}
+
+	// The next task starts on Calculator: its note follows the screen in
+	// the first message, and Meituan's waits for Meituan.
+	var (
+		firstMu sync.Mutex
+		first   string
+	)
+	h.api.mu.Lock()
+	h.api.n = 0
+	h.api.turns = []func(string, *http.Request) map[string]any{
+		func(last string, _ *http.Request) map[string]any {
+			firstMu.Lock()
+			first = last
+			firstMu.Unlock()
+			return call("f2", "finish", map[string]any{"outcome": "done", "summary": "Done."})
+		},
+	}
+	h.api.mu.Unlock()
+	ctl.do(map[string]any{"cmd": "dismiss"})
+	h.dev.Show("calc")
+	if r := ctl.do(start); !r.OK {
+		t.Fatalf("start: %+v", r)
+	}
+	var second string
+	eventually(t, "the second task's request", func() bool {
+		firstMu.Lock()
+		defer firstMu.Unlock()
+		second = first
+		return second != ""
+	})
+	eventually(t, "the second task's end", func() bool {
+		st := h.core.State()
+		return st.Agent != nil && !st.Agent.Running
+	})
+	if !strings.Contains(second, "<notes app=\"Calculator\">\n- Clear with AC before a new sum, then check\n</notes>") || strings.Contains(second, "Orders are under") {
+		t.Fatalf("the second task's first message:\n%s", second)
 	}
 }

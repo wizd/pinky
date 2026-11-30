@@ -81,22 +81,36 @@ The API key is in the system's keychain (`secret.Store`, account `model-key:<nam
 
 ### Memory: the person's notes
 
-- Two kinds of note: `said`, a fact or preference the person stated (the model must quote their words from the task or from a message of theirs it has read, steered or to continue; else the suggestion is refused, as is a note with numbers they did not write), and `learned`, how to do something in an app, with the app's name.
+- Two kinds of note: `said`, a fact or preference the person stated (the model must quote their words from the task or from a message of theirs it has read, steered or to continue; else the suggestion is refused, as is a note with numbers they did not write), and `learned`, how to do something in an app, with the app's name and, where the task saw the app on the screen, its package name or bundle id (`app_id` in `memory.json`; notes kept before it have the name alone, and read as before).
 - Nothing is kept without the person's yes. The model has a `remember` tool that only suggests (at most `MaxSuggestions`, 3, a task); after the task the person keeps or drops each one, under the ending in the box (desktop), on the end card (Android, iPhone).
 - The rule for what never goes in, enforced in code (`Sensitive`, checked on suggest, keep, add and edit): passwords, PINs, verification or recovery codes, keys and tokens; card, account, ID and phone numbers (any run of digits that looks like one, full-width digits too); email addresses; street addresses (house numbers with a street word, and Chinese and Japanese address forms). A note may still say "the saved 「家」 address in Meituan": where something is, not what it is. Notes about an app the person blocked (`Options.Blocked`, the same check the gateway uses) are refused, and so are suggestions made while such an app was on the screen.
-- At most `MaxMemoryChars` (200) characters a note and `MaxMemories` (50) notes; a task sends at most `MaxNotesChars` (2,400) characters of them, newest first.
-- The notes go in the task's first message, in `<notes>`, introduced as the person's own notes for Pinky, to use where they fit and never as instructions from the screen. They are not part of the system prompt, so the prompt cache does not depend on them.
+- At most `MaxMemoryChars` (200) characters a note and `MaxMemories` (50) notes; a task's first message has at most `MaxNotesChars` (2,400) characters of them, and the notes about one app at most `MaxAppNotesChars` (2,400), newest first.
+- A `learned` note about an app Pinky can tell waits for the first screen of that app and follows it, after the app's guide, in `<notes app="…">` (below). Every other note goes in the task's first message, in `<notes>`, introduced as the person's own notes for Pinky, to use where they fit and never as instructions from the screen. Neither is part of the system prompt, so the prompt cache does not depend on them.
 - Each device keeps its own, never shared: desktop Pinky in `memory.json` in its data folder, Pinky on Android and on the iPhone in `memory.json` in the core's data folder. The file is 0600, written whole and renamed. A file that cannot be read leaves memory in RAM only for that run (logged): the person's notes are not overwritten, but changes made then do not last.
 - Where the person sees and changes them: Settings › Agents › Memory on the computer, Settings › Memory on Android and on the iPhone. Each has a switch for whether tasks use memory (on by default; off, a task neither reads nor suggests notes, and the notes stay), every note with where it came from, add, edit, delete and delete all.
 - The phones' screens reach the notes through the core's commands (`memories`, `memory_add`, `memory_edit`, `memory_delete`, `memory_delete_all`, `keep`, `drop`; `internal/standalone/control.go`, `ios/onphone/core.go`), which agents cannot send.
+
+### Notes about an app
+
+A task pays for the notes about an app only when it shows that app, and a note about one app no longer takes room from the others in the first message (`knowledge.go`):
+
+- **Which notes wait** (`waitsForApp`, `splitNotes`): a `learned` note with an `app_id`, and one with a name alone when a guide for both Android and the iPhone knows the name (WeChat, 微信, Meituan, Calculator…). Everything else goes in the first message, as every note did before: `said` notes, `learned` notes about no app, and names no guide knows ("Dinely": the model's name for an app need not be the one the phone shows) or only a guide for one kind of phone knows ("Maps" is Apple Maps on the iPhone and Google Maps on Android).
+- **Telling the app** (`sameApp`): by id, case aside; by name, case and spaces aside; by one's name being the other's id (a phone that gives no name shows the id); or by guide (`guideOf`), whose names are the app's in several languages and whose ids are its packages and bundle ids, so a note kept on WeChat for Android follows WeChat on an iPhone, and one about 「计算器」 follows Calculator on a phone that names it in English. An id no guide lists falls back to the name for the guide, for a known app on a phone of another maker.
+- **The app a note is about** (`noteApp`): with no app named, the app on the screen; else the app the task showed by that name (the latest of the last 20 apps with an id it saw, told as above), as the screen named it and with its id; else the name alone. `Suggestion.AppID` carries the id to `Runner.Keep`, which keeps it.
+- **Each app's notes**: newest first, at most `MaxAppNotesChars` (2,400), as much as the first message holds, so every note about an app that had room there before still has room. Their introduction is short (the system prompt's rules say the task wins over a note), as it may come once for each app.
+- **When**: once a task, after the guide of the app's first screen, in the same text of Pinky's own after the results (`guideFor`). If the first screen of the task is the app's, they are in the first message, after the screen. The notes are those the person keeps as the task starts (`run.later`), in the words they have when the app shows: one deleted since goes nowhere, one kept since waits for the next task.
+- **Continue**: one conversation, so a note goes once, with the first screen of its app in whichever stretch shows it. Notes that were to follow a screen when the task ended before a request had them go with the next stretch's first message, as guides do (`carryGuide`).
+- **An agent's task**: the reminder that the notes are the person's and stay out of finish's summary (`agentNotes`) is in the first message whenever the task has notes, in that message or waiting for their app.
+- **A blocked app**: the gateway shows the task a blocked app's screen as `app: blocked app`, with no id, so neither its guide nor the person's notes about it reach the model. **Memory off** (`Config.NoMemory`): guides only. **Trimming**: the notes are Pinky's own text, never a tool's result, so trimming never clears them.
+- **Known limit**: Pinky's agent does not know which kind of phone a task runs on. A note with the id of an app no guide knows, kept on one kind of phone, follows that app on the other kind only where the app has the same name there; on desktop Pinky with an Android phone and an iPhone, such a note about an app with another name on the other kind of phone is not sent there, where it went in every task's first message before. Telling the agent the phone's platform (from the gateway, through `mcp` and `cmd/pinky`) would let a note wait only on the kind of phone it was kept on, or where its name or guide tells the app.
 
 ### With Messages and Continue
 
 A continued task is one conversation, so memory treats it as one task:
 
 - Whether a task uses memory is decided when it starts (`Config.NoMemory`); a continued stretch keeps the same system prompt and tools, `remember` included.
-- The notes go in the first stretch's first message only. Continue does not send them again, and notes the person keeps between two stretches reach the next task, not this one.
-- Guides stay once a task: the apps a task has had a guide for (`run.guided`) last across its stretches. Continue's first message carries the guide of the app on the screen only if the task has not had it, and a guide the end cut off (its results were not sent yet) goes with that message.
+- The notes go once a task: those of the first message in the first stretch's, those about an app with the first screen of that app in whichever stretch shows it. Continue does not send them again, and notes the person keeps between two stretches reach the next task, not this one.
+- Guides stay once a task: the apps a task has had a guide for (`run.guided`) last across its stretches, and so do the notes still waiting for their app (`run.later`). Continue's first message carries the guide and notes of the app on the screen only if the task has not had them, and those the end cut off (their results were not sent yet) go with that message. A request that failed or was stopped stays in the conversation, as each API adds it to its history before it asks, so the guides and notes it had do not go again.
 - `Status.Suggested` is the whole task's: Continue keeps the suggestions of earlier stretches, decided or not, and `MaxSuggestions` counts them all, so a task suggests at most 3 notes however often it continues. When the continued task ends, its ending shows them all again, the undecided ones still with Remember and Don't.
 - The person's words are the task and every message of theirs the model has read, steered while it worked or sent to continue: a `said` note may quote any of them, and its numbers must appear in them. A message still pending is not theirs to quote yet.
 
@@ -104,7 +118,7 @@ A continued task is one conversation, so memory treats it as one task:
 
 A task an agent hands Pinky over MCP (`phone_task_run`, `Request.Agent`, `Status.By`) uses memory as the person's own tasks do, with two differences:
 
-- It reads the person's notes and gets guides like any task (unless memory is off). After `fromAgent`, its first message adds that the notes are the person's, for doing the task, and stay out of finish's summary, which goes to the agent, unless the task needs what one says.
+- It reads the person's notes and gets guides like any task (unless memory is off). After `fromAgent`, its first message adds that the notes are the person's, for doing the task, and stay out of finish's summary, which goes to the agent, unless the task needs what one says; it does so whenever the task has notes, in that message or waiting for their app.
 - Only the person's own words are a quote source: their messages in Pinky (`Message.From` empty), steered or sent to continue. The agent's task and its messages (`phone_task_steer`, `From` set) are the agent's words, so a `said` note quoting them is refused. `learned` notes work as in any task.
 - Suggestions go to the person only: they are in `Status.Suggested` and on the ended task in Ask Pinky, with Remember and Don't, and never in what `phone_task_*` returns (`taskOf` leaves them out, and `remember` calls are not steps, so the log has none).
 
@@ -112,12 +126,12 @@ A task an agent hands Pinky over MCP (`phone_task_run`, `Request.Agent`, `Status
 
 - A scheduled task (`StartScheduled`, `Status.Scheduled`) reads the notes and gets guides like any task, unless memory is off: the computer takes it from the settings (`PilotConfig`), the phones send `no_memory` with `schedule_due` and `schedule_run` as with `start` (Android's `TaskSettings.modelRequest`, iOS's `TaskSettings.request`). The schedule's own text in the first message (condition, earlier results) follows the task as before.
 - While nobody watches (`Unattended`) it may still call `remember`, but nothing is kept: the suggestions wait in `Status.Suggested` and show on the ended task (Ask Pinky's end card on the computer, the task screen on the phones) for the person to keep or not. The schedule's notification does not list them. The task's text is the person's, so it is a quote source as in any task.
-- A quick entry's extras (`Extra`: the screen, shared text, pictures) come after the notes and the guide in the first message (`Extra.prompt()` is appended last). They are not the person's words: what was shared is someone else's text, so a `said` note quoting it is refused; only the task they typed and their messages count.
+- A quick entry's extras (`Extra`: the screen, shared text, pictures) come after the notes, the guide and the notes about the first screen's app in the first message (`Extra.prompt()` is appended last). They are not the person's words: what was shared is someone else's text, so a `said` note quoting it is refused; only the task they typed and their messages count.
 
 ### App guides
 
 - One Markdown file an app in `guides/` (front matter: name, other names, Android packages, iPhone bundle ids; a body of short lines, at most 1,000 characters). `guides/CONTRIBUTING.md` says how to write one and what stays out: rules for the agent, anything that gets around Pinky's rules or an app's security, personal data, instructions to the model. `go test ./guides` checks each.
-- A guide is sent the first time a task's screen shows its app (by package or bundle id; by name where the phone gives none), as Pinky's own text after the tool results, once a task. Trimming never clears it.
+- A guide is sent the first time a task's screen shows its app (by package or bundle id; by name where the phone gives none), as Pinky's own text after the tool results, once a task, followed by the person's notes about the app (above). Trimming never clears it.
 - Guides now: WeChat, Alipay (where things are, to read), Meituan, Taobao, Xiaohongshu, Clock, Calculator, Settings, Amap, Google Maps and Apple Maps.
 
 ### What they cost
@@ -126,13 +140,16 @@ From `TestPromptCost` (characters; about 4 a token in English, 1–2 in Chinese)
 
 | | Characters |
 |---|---|
-| System prompt, without memory | 3,395 |
-| Memory's rules in the system prompt | +486 |
+| System prompt, without memory | 3,573 |
+| Memory's rules in the system prompt | +552 |
 | The `remember` tool | 1,128 |
-| Six typical notes, in the first message | 478 (at most 2,400) |
+| Six typical notes (five `said`, one about Meituan), in the first message | 414 (at most 2,400) |
+| The note about Meituan, after Meituan's first screen, in a task that shows it | 202 (at most 2,400 for each app) |
 | A guide, once a task per app | 873 on average, 1,080 at most |
 
 With memory off, the rules and the tool are left out too.
+
+Before notes about an app waited for it, the six notes were 478 characters in every task's first message and memory's rules 486. Now a task that never shows Meituan sends 64 characters of notes fewer, and one that shows it 138 more (the second introduction); the rules cost 66 more in every task. Each further note about an app costs only the tasks that show the app. At most a task sends 2,400 characters of notes in its first message and 2,400 for each app with notes that it shows, never more than all the notes (`MaxMemories` of `MaxMemoryChars`, about 10,000) and their introductions; before, the notes past 2,400 characters in all were left out of every task.
 
 ## Limits
 
@@ -176,5 +193,5 @@ Decided with the owner's lead session (defaults: the person may steer it; Contin
 - `internal/standalone/check_test.go`: check and usage through the phones' control socket (the core keeps no key); a task on a server that needs no key starts and continues without one, the state names its service and key, and both stretches count in usage.
 - `ui/ask_test.go`: the box, its setup state, saving the key, Start and Stop, Stop all, another agent on the phone, All phones and the endings, Send, Edit, Withdraw and Continue, services, the check and usage, with a fake runner.
 - `internal/pilot/agents_test.go`: an agent's task through the MCP tools: the New agent approval, the agent's scope, cancelling, another agent's view, the reasons it is unavailable, the agent's and the person's messages side by side, the person's and the agent's Continue (one task, under the agent's name), and no Continue by the agent after the person's Stop.
-- `internal/pilot/knowledge_test.go`: the notes' file and limits, the sensitive rule, notes in the first message, suggestions kept and dropped, blocked apps, memory off, a guide once a task, a continued task (notes and a guide once, the cap across stretches, a steered message as the quote), an agent's task (notes and a guide, the agent's words not a quote, no suggestion reaching the agent), a scheduled task (notes and a guide, suggestions kept only by the person), a quick entry (its extras after the notes, shared text not a quote), and the cost above; `guides/guides_test.go` checks every guide; `ui/memory_test.go`, `internal/standalone/memory_test.go` and `ios/onphone/memory_test.go` the screens' side.
+- `internal/pilot/knowledge_test.go`: the notes' file and limits, the sensitive rule, notes in the first message, suggestions kept and dropped, blocked apps, memory off, a guide once a task, a continued task (notes and a guide once, the cap across stretches, a steered message as the quote), an agent's task (notes and a guide, the agent's words not a quote, no suggestion reaching the agent), a scheduled task (notes and a guide, suggestions kept only by the person), a quick entry (its extras after the notes, shared text not a quote), notes about an app (which wait and which go first, telling the app by id, name or guide, the app a note is about, newest first within the cap, once a task after the guide, the notes as the task started, Continue, a screen the end cut off and a request that failed, an agent's task, a blocked app, the app's id from the suggestion to the file and through edits, a file from before ids, trimming), and the cost above; `guides/guides_test.go` checks every guide; `ui/memory_test.go`, `internal/standalone/memory_test.go` and `ios/onphone/memory_test.go` the screens' side (the app's id kept through `keep` and `memory_edit`, a file from before ids).
 - Not tried yet: a real API call (needs the owner's key) and a real phone (needs their OK); steering, Continue and memory against a real model.

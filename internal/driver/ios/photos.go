@@ -259,16 +259,14 @@ func (d *Device) frontmostBundleID(ctx context.Context) string {
 		}
 		cancel()
 	}
-	d.svcMu.Lock()
-	id := d.readApp.ID
-	d.svcMu.Unlock()
-	if id != "" {
-		return id
+	c, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if insp, err := d.inspectorReady(c); err == nil && insp.ping(c) == nil {
+		if app, ok := d.knownFront(insp); ok {
+			return app.ID
+		}
 	}
-	d.mu.Lock()
-	id = d.lastFront.ID
-	d.mu.Unlock()
-	return id
+	return ""
 }
 
 // mediaTransferServer tracks a one-shot HTTP delivery of one image to Safari.

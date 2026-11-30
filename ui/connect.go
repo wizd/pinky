@@ -159,6 +159,11 @@ func (a *app) changeAgent(id string, remove bool) {
 			}
 			s.done[id], s.removed[id] = res, remove
 			switch {
+			case res.ByHand != "":
+				// Windows would not open the extension in the app: show it,
+				// for the person to drag there.
+				a.reveal(res.ByHand)
+				a.toasts = append(a.toasts, locales.ConnectToastByHand(name))
 			case res.Opened != "":
 				a.toasts = append(a.toasts, locales.ConnectToastOpened(name))
 			case !remove:
@@ -316,9 +321,12 @@ func (a *app) agentRow(c *mg.Context, st agents.Status, last bool) {
 		}
 		if msg := s.errs[st.ID]; msg != "" {
 			mg.Text(c, locales.ConnectFailed(msg)).FontSize(fsSmall).TextColor(p.red).Role(mg.RoleStatus).Padding(0, 0, 0, 44)
-		} else if res, ok := s.done[st.ID]; ok && !(res.Opened != "" && st.State == agents.Connected) {
+		} else if res, ok := s.done[st.ID]; ok && !((res.Opened != "" || res.ByHand != "") && st.State == agents.Connected) {
 			mg.Column(c).Gap(4).Padding(0, 0, 0, 44).Children(func() {
 				mg.Text(c, doneLine(st, res, s.removed[st.ID])).FontSize(fsSmall).TextColor(p.ink2).Role(mg.RoleStatus)
+				if res.ByHand != "" {
+					a.showBundle(c, res.ByHand)
+				}
 				if len(res.Backups) > 0 {
 					path := res.Backups[len(res.Backups)-1]
 					mg.Row(c).Gap(8).AlignItems(mg.Center).Children(func() {
@@ -331,6 +339,14 @@ func (a *app) agentRow(c *mg.Context, st agents.Status, last bool) {
 			})
 		}
 	})
+}
+
+// showBundle is the link that shows Pinky's extension, which Pinky left
+// for the person to drag into the agent's app, in File Explorer again.
+func (a *app) showBundle(c *mg.Context, path string) {
+	if linkButton(c, locales.ConnectShowBundle(filepath.Base(path))).AlignSelf(mg.Start).Clicked() {
+		a.reveal(path)
+	}
 }
 
 // connectTip says what Connect does for an agent.
@@ -373,6 +389,9 @@ func agentLine(st agents.Status) string {
 
 // doneLine says what a change did and what the person does next.
 func doneLine(st agents.Status, res agents.Result, removed bool) string {
+	if res.ByHand != "" {
+		return locales.ConnectDoneByHand(st.Name, filepath.Base(res.ByHand))
+	}
 	if res.Opened != "" {
 		return locales.ConnectDoneOpened(st.Name)
 	}
@@ -505,8 +524,11 @@ func (a *app) agentCard(c *mg.Context) {
 			mg.Text(c, locales.ConnectCardFoundOne(found[0].Name)).FontSize(fsSmall).TextColor(p.ink2)
 			if msg := s.errs[found[0].ID]; msg != "" {
 				mg.Text(c, locales.ConnectFailed(msg)).FontSize(fsSmall).TextColor(p.red).Role(mg.RoleStatus)
-			} else if res, ok := s.done[found[0].ID]; ok && res.Opened != "" {
-				mg.Text(c, locales.ConnectDoneOpened(found[0].Name)).FontSize(fsSmall).TextColor(p.ink2).Role(mg.RoleStatus)
+			} else if res, ok := s.done[found[0].ID]; ok && (res.Opened != "" || res.ByHand != "") {
+				mg.Text(c, doneLine(found[0], res, false)).FontSize(fsSmall).TextColor(p.ink2).Role(mg.RoleStatus)
+				if res.ByHand != "" {
+					a.showBundle(c, res.ByHand)
+				}
 			}
 			a.cardButtons(c, found[0], locales.ConnectConnectLabel(found[0].Name), locales.ConnectConnectLabel(found[0].Name))
 		default:

@@ -130,6 +130,8 @@ const (
 	SetupNoDiskImage   = "no_disk_image"  // the computer has no developer disk image; Detail says where to get one
 	SetupDiskImage     = "disk_image"     // the developer disk image did not mount; Detail says why
 	SetupUpdate        = "update"         // the phone's OS is too old for Pinky
+	SetupWDAUSB        = "wda_usb"        // connect a pre-17.4 iPhone over USB
+	SetupWDAExternal   = "wda_external"   // prepare or start WebDriverAgent outside Pinky
 	SetupPasscode      = "passcode"       // enter the passcode where the phone asks for it: iOS does now and then before the WebDriverAgent helper may control it
 	SetupConnection    = "connection"     // the connection chosen for the phone (Settings › Phones) does not work with it; Detail says why and what to choose
 	// SetupSimulatorHelper: an iOS Simulator that Pinky cannot drive yet,
@@ -559,8 +561,10 @@ type Waker interface {
 }
 
 // Unlocker enters the phone's PIN or passcode on its lock screen. Only the
-// person can trigger it, from the client after Touch ID or the system's
-// equivalent; agents never reach it and never see the PIN. It wakes the
+// person can allow it, from the client after Touch ID or the system's
+// equivalent: for one unlock, or for the agents' steps that find the phone
+// locked during an unlock window they confirmed once (gateway's
+// unlockwindow.go). Agents never reach it and never see the PIN. It wakes the
 // screen, brings up the PIN pad, enters pin and confirms, then returns nil
 // once the lock screen is gone, ErrLocked when it is still there after the
 // PIN was entered (a wrong PIN: one attempt used), or ErrPINNotEntered when
@@ -604,6 +608,13 @@ const (
 	CheckHelper        = "helper"         // the WebDriverAgent helper answers, where Pinky drives the phone through it
 	FixInstallHelper   = "install_helper" // install the WebDriverAgent helper on the phone
 	SetupInstallHelper = FixInstallHelper // also a setup step: install the helper (again), from the client on a Mac with Xcode (HelperInstaller) or with pinkyctl helper install, as it is missing or its profile ran out (Info.HelperExpires); also while Pinky installs it
+)
+
+// An iPhone's checkup item about reading its screen, which goes through
+// the phone's accessibility service (axauditd), and its fix.
+const (
+	CheckReading    = "reading"       // screen reads get answers: the accessibility service is not stuck
+	FixRestartStuck = "restart_stuck" // restart the phone: its accessibility service stopped answering, and only a restart brings it back
 )
 
 // HelperReminder is how long before Info.HelperExpires clients remind the

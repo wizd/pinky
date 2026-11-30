@@ -74,7 +74,9 @@ type Bodies struct {
 	Request, Response         []byte
 	RequestCut, ResponseCut   bool
 	RequestType, ResponseType string // Content-Type
-	// RequestEncoding and ResponseEncoding are the Content-Encoding.
+	// RequestEncoding and ResponseEncoding are the Content-Encoding. From
+	// Store.Bodies, which decodes gzip and deflate, they are empty for a
+	// body that is no longer encoded.
 	RequestEncoding, ResponseEncoding string
 }
 

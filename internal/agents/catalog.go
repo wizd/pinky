@@ -318,7 +318,7 @@ var catalog = []*agent{
 		places: one(func(e *Env) string { return filepath.Join(claudeDesktopData(e), "claude_desktop_config.json") },
 			jsonStore{path: []string{"mcpServers"}, entry: mcpEntry}),
 		restart:   RestartApp,
-		bundle:    &bundleApp{macID: "com.anthropic.claudefordesktop"},
+		bundle:    &bundleApp{macID: "com.anthropic.claudefordesktop", winName: "claude"},
 		extension: claudeDesktopExtension,
 	},
 	{

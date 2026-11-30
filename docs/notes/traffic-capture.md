@@ -120,7 +120,7 @@ An iPhone over USB has no `adb reverse`, and a Wi-Fi proxy only covers that Wi-F
 - at most 2,000 requests and 32 MB across all phones; past either, the oldest go first, and the tool says how many of the task's requests were dropped;
 - each body cut at 16 KB as it streams (the request and response still go through whole);
 - repeated blocked connections to one host, within a minute of each other, as one row with a count (above);
-- gzip and deflate bodies decoded when read;
+- gzip and deflate bodies decoded when read (deflate as the zlib stream HTTP means, or as the raw DEFLATE some servers send); a body in another encoding (br, zstd), or one that does not decode, is not shown, only its size and encoding;
 - dropped for a phone when its task ends, when its switch goes off, and when it is removed. Each drop starts a new generation for the phone, and a request that finishes after it (it started in the ended task) is not kept;
 - nothing is written to disk; history keeps only the step line ("Read 12 network requests of Pixel 9").
 

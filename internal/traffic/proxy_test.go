@@ -361,3 +361,37 @@ func TestStoreBounds(t *testing.T) {
 		t.Error("a request before From")
 	}
 }
+
+// Listen and ListenSetup cannot share an address: a setup-only listener
+// refuses proxied requests, and a proxy listener must not silently stay
+// setup-only (or vice versa).
+func TestProxyListenModeConflict(t *testing.T) {
+	ca, err := NewCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Proxy{CA: ca}
+	defer p.Close()
+
+	setupAt, err := p.ListenSetup("127.0.0.1:0", "192.168.1.5:9277")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ListenSetup(setupAt, "192.168.1.5:9277"); err != nil {
+		t.Fatalf("ListenSetup again: %v", err)
+	}
+	if _, err := p.Listen(setupAt); err == nil {
+		t.Fatal("Listen succeeded on a setup-only address")
+	}
+
+	proxyAt, err := p.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Listen(proxyAt); err != nil {
+		t.Fatalf("Listen again: %v", err)
+	}
+	if _, err := p.ListenSetup(proxyAt, "192.168.1.5:9277"); err == nil {
+		t.Fatal("ListenSetup succeeded on a proxy address")
+	}
+}

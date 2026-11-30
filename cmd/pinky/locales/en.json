@@ -836,6 +836,10 @@
   "@addPhoneIPhoneNoImageMac": {
     "description": "Add phone › iPhone, under the preparation step when this computer has no developer disk image (Apple's add-on that gives a phone its developer services; it comes with Xcode): the text on a Mac."
   },
+  "addPhoneIPhoneNoImageLegacy": "Current Xcode does not include an iOS 16 developer disk image. In Add phone › iPhone, choose Download to get a matching image and signature from the third-party mirror; Pinky checks both files before using them.",
+  "@addPhoneIPhoneNoImageLegacy": {
+    "description": "Add phone › iPhone and the phone's page when an iOS 16 phone needs a developer disk image. The download offer follows on the Add phone page; current Xcode has no iOS 16 DeviceSupport image."
+  },
   "addPhoneIPhoneNoImageTitle": "This computer has no developer disk image yet",
   "@addPhoneIPhoneNoImageTitle": {
     "description": "Add phone › iPhone, under the preparation step when this computer has no developer disk image (Apple's add-on that gives a phone its developer services; it comes with Xcode): the title of the box."
@@ -1010,7 +1014,7 @@
   "@addPhoneIPhoneTitle": {
     "description": "Add phone › iPhone: the title."
   },
-  "addPhoneIPhoneTooOld": "This iPhone runs iOS {version}. Pinky needs iOS 17.4 or later: update it in Settings › General › Software Update.",
+  "addPhoneIPhoneTooOld": "This iPhone runs iOS {version}. Pinky needs iOS 16 or later. Update it in Settings › General › Software Update.",
   "@addPhoneIPhoneTooOld": {
     "description": "Add phone › iPhone: the text of the box shown when the iPhone's iOS is too old. version is its iOS version. Settings, General and Software Update are the iPhone's own words.",
     "placeholders": {
@@ -2836,6 +2840,18 @@
   "@checkNotFound": {
     "description": "A check of the model: HTTP 404."
   },
+  "checkReadingPass": "Pinky has not found the iPhone's accessibility service stuck.",
+  "@checkReadingPass": {
+    "description": "The checkup of an iPhone on iOS 27 or later, reading the screen: passed. Pinky reads the screen's text and elements through the iPhone's accessibility service; this item sends nothing to the phone and only says that no recent read found the service no longer answering."
+  },
+  "checkReadingStuck": "The iPhone's accessibility service has stopped answering, so Pinky can't read the screen, though screenshots and taps still work. Restarting Pinky or reconnecting the iPhone won't help: restart the iPhone, then check again.",
+  "@checkReadingStuck": {
+    "description": "The checkup of an iPhone on iOS 27 or later, reading the screen: failed. The iPhone's accessibility service (axauditd), which Pinky reads the screen's text and elements through, answered no read for minutes while the phone still sent pictures; only restarting the iPhone brings it back, and Pinky never restarts a phone itself. The driver's details (in English) follow."
+  },
+  "checkReadingTitle": "Reading the screen",
+  "@checkReadingTitle": {
+    "description": "The checkup of an iPhone on iOS 27 or later: the item for reading the screen's text and elements through the phone's accessibility service. checkScreenTitle is the item for screenshots and the live picture."
+  },
   "checkRejected": "The service refused the request.",
   "@checkRejected": {
     "description": "A check of the model: another error of the service; settingsAskCheckDetail follows with its words."
@@ -3482,6 +3498,20 @@
   "@connectCopyOther": {
     "description": "Settings › Agents › Add an agent: the accessibility label of the copy button next to the command under Other agents."
   },
+  "connectDoneByHand": "{agent} isn't set to open Pinky's extension file on this computer, as happens with its Microsoft Store version. Drag {file} from File Explorer into {agent}'s Settings › Extensions.",
+  "@connectDoneByHand": {
+    "description": "Under Claude Desktop in Settings › Agents, and on the sidebar's card, on Windows only: Connect found that Windows doesn't open Pinky's extension (.mcpb) with Claude Desktop, as with Claude Desktop from the Microsoft Store, which doesn't register such files. So Pinky showed the file in File Explorer instead of opening it, for the person to drag into Claude Desktop. file is the file's name, Pinky.mcpb. Keep Settings › Extensions as Claude Desktop names it.",
+    "placeholders": {
+      "agent": {
+        "type": "String",
+        "example": "Claude Desktop"
+      },
+      "file": {
+        "type": "String",
+        "example": "Pinky.mcpb"
+      }
+    }
+  },
   "connectDoneNow": "Connected. Ask {agent} to do something on your phone.",
   "@connectDoneNow": {
     "description": "Settings › Agents › Connect an agent: under an agent once Pinky is added, for an agent that reads the change at once.",
@@ -3650,6 +3680,16 @@
       }
     }
   },
+  "connectShowBundle": "Show {file}",
+  "@connectShowBundle": {
+    "description": "The link after connectDoneByHand, under Claude Desktop in Settings › Agents and on the sidebar's card (Windows only), which shows Pinky's extension file in File Explorer again. file is its name, Pinky.mcpb.",
+    "placeholders": {
+      "file": {
+        "type": "String",
+        "example": "Pinky.mcpb"
+      }
+    }
+  },
   "connectShowCopy": "Show",
   "@connectShowCopy": {
     "description": "Settings › Agents › Connect an agent: the link after connectKeptCopy that shows the copy of the agent's settings in Finder or the file manager."
@@ -3719,6 +3759,16 @@
   "connectTitle": "Connect an agent",
   "@connectTitle": {
     "description": "Settings › Agents: the heading of the part that connects the agents on this computer to Pinky (or, without that, says how to add one by hand), and its accessibility label; also the title of the sidebar's card that suggests connecting an agent while none is, and of the link under Tasks then."
+  },
+  "connectToastByHand": "Showed Pinky's extension in File Explorer: drag it into {agent}",
+  "@connectToastByHand": {
+    "description": "A toast on Windows once Connect showed Pinky's extension (.mcpb) in File Explorer instead of opening it in Claude Desktop, which isn't set to open such files (connectDoneByHand).",
+    "placeholders": {
+      "agent": {
+        "type": "String",
+        "example": "Claude Desktop"
+      }
+    }
   },
   "connectToastConnected": "Connected {agent}",
   "@connectToastConnected": {
@@ -3854,7 +3904,7 @@
   "@connectionCoreDeviceDesc": {
     "description": "Settings › Phones, an iPhone's connection choice: what CoreDevice gives and costs."
   },
-  "connectionIOSTooOld": "Pinky needs iOS 17.4 or later; this iPhone runs iOS {version}.",
+  "connectionIOSTooOld": "Pinky needs iOS 16 or later. This iPhone runs iOS {version}.",
   "@connectionIOSTooOld": {
     "description": "Settings › Phones, an iPhone's connection choice: why no way works on this iPhone. version is its iOS version.",
     "placeholders": {
@@ -3914,9 +3964,21 @@
   "@connectionWDA": {
     "description": "Settings › Phones, an iPhone's connection choice: the way through Pinky on the iPhone. WebDriverAgent is a name. Pinky on the iPhone is what the computer calls Pinky's iPhone app, named just Pinky on the iPhone itself (Pinky on the phone names the Android app the same way), which hosts WebDriverAgent; older installs are the app Pinky Helper, which works the same."
   },
-  "connectionWDADesc": "Works from iOS 17.4, and shares no screen, so banking apps that refuse screen sharing keep working. Needs Pinky on the iPhone installed once from a Mac with Xcode, and now and then iOS asks on the iPhone for its passcode before it starts. The live picture and reading the screen are slower.",
+  "connectionWDADesc": "Pinky on the iPhone needs to be installed once from a Mac with Xcode. On iOS 16, use Install Pinky on the iPhone and keep USB connected. On iOS 17.0 to 17.3, WebDriverAgent needs USB and separate Xcode setup. It does not share the screen, so banking apps that refuse screen sharing keep working. Now and then iOS asks for its passcode on the iPhone before it starts. The live picture and reading the screen are slower.",
   "@connectionWDADesc": {
     "description": "Settings › Phones, an iPhone's connection choice: what Pinky on the iPhone gives and costs."
+  },
+  "legacyWDAExternal": "Set USE_IP=127.0.0.1 in Xcode's test scheme before starting the signed WebDriverAgentRunner test. Without it, anyone on the same Wi-Fi could control and watch this iPhone through WebDriverAgent. Keep the test running while Pinky is connected, then stop it in Xcode.",
+  "@legacyWDAExternal": {
+    "description": "Setup for an iPhone on iOS 17.0 to 17.3. WebDriverAgentRunner is the name of an Xcode test target."
+  },
+  "legacyWDALockdown": "Install Pinky on the iPhone from a Mac with Xcode. Keep the iPhone connected over USB and unlocked during installation.",
+  "@legacyWDALockdown": {
+    "description": "Setup for an iPhone on iOS 16."
+  },
+  "legacyWDAUSB": "Connect this iPhone to the computer with a USB cable to use WebDriverAgent.",
+  "@legacyWDAUSB": {
+    "description": "Setup and connection settings for a pre-iOS 17.4 iPhone that requires a USB cable."
   },
   "dayOtherYear": "{day, date, ::yMMMMd}",
   "@dayOtherYear": {
@@ -5818,7 +5880,7 @@
   },
   "gwStatusLostOnHotspot": "Lost on its hotspot",
   "@gwStatusLostOnHotspot": {
-    "description": "A phone's status line: this Mac is on the iPhone's own Personal Hotspot, where macOS's device service (usbmuxd) doesn't reach the iPhone over the network; a cable or another Wi-Fi network brings it back. Shown only in other languages; in English the gateway's own words show."
+    "description": "A phone's status line: this Mac is on the iPhone's own Personal Hotspot, where macOS's device service (usbmuxd) doesn't reach the iPhone over the network, and the iPhone doesn't answer Pinky there either; a cable or another Wi-Fi network brings it back. Shown only in other languages; in English the gateway's own words show."
   },
   "gwStatusLostOnWiFi": "Lost on Wi-Fi",
   "@gwStatusLostOnWiFi": {
@@ -6304,9 +6366,31 @@
       }
     }
   },
+  "gwStepUnlockWindowFailed": "Unlocking without asking failed. Unlock without asking has ended",
+  "@gwStepUnlockWindowFailed": {
+    "description": "A step: Pinky could not unlock the locked phone with its saved PIN for an agent's step, so unlock without asking (unlockWindowTitle) ended. Shown only in other languages; in English the gateway's own words show."
+  },
+  "gwStepUnlockWindowNoPad": "Unlocking without asking failed: Pinky could not get to the passcode screen and entered nothing. Unlock without asking has ended",
+  "@gwStepUnlockWindowNoPad": {
+    "description": "A step: unlocking without asking (unlockWindowTitle) for an agent's step failed before Pinky entered anything, so it ended. Shown only in other languages; in English the gateway's own words show."
+  },
+  "gwStepUnlockWindowWrongPIN": "Unlocking without asking failed: the phone did not accept the saved PIN. Unlock without asking has ended",
+  "@gwStepUnlockWindowWrongPIN": {
+    "description": "A step: the phone refused the saved PIN that unlock without asking (unlockWindowTitle) entered for an agent's step, so it ended and Pinky does not try the PIN again. Shown only in other languages; in English the gateway's own words show."
+  },
   "gwStepUnlocked": "Unlocked from the computer",
   "@gwStepUnlocked": {
     "description": "A step: the phone was unlocked from this computer with its saved PIN. Shown only in other languages; in English the gateway's own words show."
+  },
+  "gwStepUnlockedWindow": "Unlocked without asking (until {time})",
+  "@gwStepUnlockedWindow": {
+    "description": "A step: Pinky unlocked the locked phone with its saved PIN for an agent's step, as unlock without asking (unlockWindowTitle) allows until time, such as 18:30, or 2026-11-30 09:30 when it ends on a later day than the step. Shown only in other languages; in English the gateway's own words show.",
+    "placeholders": {
+      "time": {
+        "type": "String",
+        "example": "18:30"
+      }
+    }
   },
   "gwStepWaited": "Waited for “{text}”",
   "@gwStepWaited": {
@@ -6826,9 +6910,9 @@
       }
     }
   },
-  "lostHotspotDetail": "This Mac is connected to {phone}'s own Personal Hotspot, where macOS's device service (usbmuxd) doesn't reach it over the network. Plug it in with a cable, or connect this Mac and {phone} to the same other Wi-Fi network. Restarting the device service doesn't help here.",
+  "lostHotspotDetail": "This Mac is connected to {phone}'s own Personal Hotspot, where macOS's device service (usbmuxd) doesn't reach it over the network, and it doesn't answer Pinky over the hotspot either. Plug it in with a cable, or connect this Mac and {phone} to the same other Wi-Fi network. Restarting the device service doesn't help here.",
   "@lostHotspotDetail": {
-    "description": "Under lostHotspotTitle, and in Add phone and the checkup. Personal Hotspot is Apple's name for the iPhone's feature that shares its internet connection (Settings › Personal Hotspot). phone is its name.",
+    "description": "Under lostHotspotTitle, and in Add phone and the checkup. Personal Hotspot is Apple's name for the iPhone's feature that shares its internet connection (Settings › Personal Hotspot). Shown only when Pinky can't reach the iPhone over the hotspot by itself either. phone is its name.",
     "placeholders": {
       "phone": {
         "type": "String",
@@ -6838,7 +6922,7 @@
   },
   "lostHotspotTitle": "This Mac can't reach {phone} on its Personal Hotspot",
   "@lostHotspotTitle": {
-    "description": "The page of an iPhone that macOS's device service doesn't reach because this Mac is connected to that iPhone's own Personal Hotspot (Apple's name for the feature). phone is its name.",
+    "description": "The page of an iPhone that macOS's device service doesn't reach because this Mac is connected to that iPhone's own Personal Hotspot (Apple's name for the feature), and that doesn't answer Pinky over the hotspot either. phone is its name.",
     "placeholders": {
       "phone": {
         "type": "String",
@@ -11628,6 +11712,192 @@
       }
     }
   },
+  "unlockWindowBanner": "Unlock without asking · {left} left",
+  "@unlockWindowBanner": {
+    "description": "Under a phone's mirror while unlock without asking (unlockWindowTitle) is on for it, beside End (unlockWindowEnd). left is how long it stays on, such as unlockWindowHours.",
+    "placeholders": {
+      "left": {
+        "type": "String",
+        "example": "3 h 12 min"
+      }
+    }
+  },
+  "unlockWindowCancel": "Cancel",
+  "@unlockWindowCancel": {
+    "description": "Beside the lengths of unlock without asking (unlockWindowFor): leaves it off, asking for nothing."
+  },
+  "unlockWindowChanged": "Unlock without asking is still off for {name}: it was turned off, or something changed, while you confirmed.",
+  "@unlockWindowChanged": {
+    "description": "A notice when unlock without asking did not turn on: while the person confirmed with Touch ID, Windows Hello or the keyring's password, it was ended, Unlock from this computer was turned off, or the phone was removed. name is the phone's name.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "Pixel 9"
+      }
+    }
+  },
+  "unlockWindowConfirming": "Waiting for you to confirm…",
+  "@unlockWindowConfirming": {
+    "description": "Under the switch Unlock without asking (unlockWindowTitle) while the system asks the person to confirm with Touch ID, Windows Hello or the keyring's password."
+  },
+  "unlockWindowDesc": "Confirm once, and Pinky unlocks the phone for agents' tasks for up to 24 hours. Agents never see the PIN.",
+  "@unlockWindowDesc": {
+    "description": "Under the switch Unlock without asking (unlockWindowTitle), in Settings › Phones and in the ⋯ menu under a phone's mirror, while it is off."
+  },
+  "unlockWindowEnd": "End",
+  "@unlockWindowEnd": {
+    "description": "A button beside unlockWindowBanner under a phone's mirror: it ends unlock without asking for the phone at once."
+  },
+  "unlockWindowEndLabel": "End unlock without asking for {name}",
+  "@unlockWindowEndLabel": {
+    "description": "The accessibility label of End (unlockWindowEnd). name is the phone's name.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "Pixel 9"
+      }
+    }
+  },
+  "unlockWindowEndWhat": "end unlock without asking for {name}",
+  "@unlockWindowEndWhat": {
+    "description": "Fills \"Couldn't …: <error>\" (toastCouldNot), a notice when ending unlock without asking (unlockWindowTitle) for a phone fails: a verb phrase. name is the phone's name.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "Pixel 9"
+      }
+    }
+  },
+  "unlockWindowEndedToast": "Unlock without asking has ended for {name}.",
+  "@unlockWindowEndedToast": {
+    "description": "A notice once the person ended unlock without asking for a phone. name is the phone's name.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "Pixel 9"
+      }
+    }
+  },
+  "unlockWindowFailed": "Couldn't turn on unlock without asking for {name}: {detail}",
+  "@unlockWindowFailed": {
+    "description": "A notice when unlock without asking could not be turned on for another reason. name is the phone's name; detail is the error, in English.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "Pixel 9"
+      },
+      "detail": {
+        "type": "String",
+        "example": "adb: broken pipe"
+      }
+    }
+  },
+  "unlockWindowFor": "{count, plural, one {# hour} other {# hours}}",
+  "@unlockWindowFor": {
+    "description": "A button that turns unlock without asking on for this many hours, 1, 4, 8, 12 or 24, once the person confirms.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "4"
+      }
+    }
+  },
+  "unlockWindowHours": "{hours} h {minutes} min",
+  "@unlockWindowHours": {
+    "description": "How long unlock without asking stays on, an hour or more and not whole hours. minutes has no leading zero. Joined with no-break spaces.",
+    "placeholders": {
+      "hours": {
+        "type": "String",
+        "example": "3"
+      },
+      "minutes": {
+        "type": "String",
+        "example": "12"
+      }
+    }
+  },
+  "unlockWindowHowLong": "For how long?",
+  "@unlockWindowHowLong": {
+    "description": "Before the lengths of unlock without asking (unlockWindowFor), once the person turned its switch on."
+  },
+  "unlockWindowMinutes": "{minutes} min",
+  "@unlockWindowMinutes": {
+    "description": "How long unlock without asking stays on, under an hour. Joined with a no-break space.",
+    "placeholders": {
+      "minutes": {
+        "type": "String",
+        "example": "42"
+      }
+    }
+  },
+  "unlockWindowNoPIN": "Save the phone's PIN first.",
+  "@unlockWindowNoPIN": {
+    "description": "Why the switch Unlock without asking (unlockWindowTitle) cannot be turned on: no PIN is saved for the phone."
+  },
+  "unlockWindowNoUnlock": "This phone can't be unlocked from this computer.",
+  "@unlockWindowNoUnlock": {
+    "description": "Why the switch Unlock without asking (unlockWindowTitle) cannot be turned on, in the ⋯ menu under a phone's mirror: Pinky cannot enter a PIN on this phone."
+  },
+  "unlockWindowOff": "Turn on Unlock from this computer in Settings › Safety first.",
+  "@unlockWindowOff": {
+    "description": "Why the switch Unlock without asking (unlockWindowTitle) cannot be turned on: Settings › Safety › Unlock from this computer (settingsUnlockFromComputer) is off."
+  },
+  "unlockWindowOnToast": "Until {time}, Pinky unlocks {name} for agents' tasks without asking.",
+  "@unlockWindowOnToast": {
+    "description": "A notice once unlock without asking is on for a phone. time is when it ends, as the computer's clock shows it, such as 18:30 or unlockWindowTomorrow; name is the phone's name.",
+    "placeholders": {
+      "time": {
+        "type": "String",
+        "example": "18:30"
+      },
+      "name": {
+        "type": "String",
+        "example": "Pixel 9"
+      }
+    }
+  },
+  "unlockWindowTitle": "Unlock without asking",
+  "@unlockWindowTitle": {
+    "description": "A switch per phone, in Settings › Phones and in the ⋯ menu under its mirror: once the person confirms with Touch ID, Windows Hello or the keyring's password, Pinky enters the phone's saved PIN for 1, 4, 8, 12 or 24 hours whenever an agent's step finds the phone locked, without asking each time."
+  },
+  "unlockWindowTomorrow": "{time} tomorrow",
+  "@unlockWindowTomorrow": {
+    "description": "When unlock without asking (unlockWindowTitle) ends, when that is tomorrow, put in for time in unlockWindowUntil and unlockWindowOnToast: Until 09:30 tomorrow. time is the time of day on the computer's clock.",
+    "placeholders": {
+      "time": {
+        "type": "String",
+        "example": "09:30"
+      }
+    }
+  },
+  "unlockWindowUntil": "Until {time} · {left} left",
+  "@unlockWindowUntil": {
+    "description": "Under the switch Unlock without asking (unlockWindowTitle) while it is on. time is when it ends, such as 18:30 or unlockWindowTomorrow; left is how long that is from now, such as unlockWindowHours.",
+    "placeholders": {
+      "time": {
+        "type": "String",
+        "example": "18:30"
+      },
+      "left": {
+        "type": "String",
+        "example": "3 h 12 min"
+      }
+    }
+  },
+  "unlockWindowWholeHours": "{hours} h",
+  "@unlockWindowWholeHours": {
+    "description": "How long unlock without asking stays on, in whole hours. Joined with a no-break space.",
+    "placeholders": {
+      "hours": {
+        "type": "String",
+        "example": "4"
+      }
+    }
+  },
+  "unlockWindowWrongPIN": "The phone didn't accept the saved PIN. Unlock it on the phone, or update its PIN, first.",
+  "@unlockWindowWrongPIN": {
+    "description": "Why the switch Unlock without asking (unlockWindowTitle) cannot be turned on again: the phone refused the saved PIN, and Pinky never tries it again by itself until the phone was unlocked or its PIN changed."
+  },
   "updateActionLabel": "{action} Pinky {version}",
   "@updateActionLabel": {
     "description": "The accessibility label of the update card's main button: its label, then the version.",
@@ -11717,6 +11987,16 @@
   "updateBusyRecording": "playing a recording",
   "@updateBusyRecording": {
     "description": "What a restart for an update would stop: a recording playing in Activity."
+  },
+  "updateBusyUnlockWindow": "unlock without asking for {phone}",
+  "@updateBusyUnlockWindow": {
+    "description": "What a restart for an update would stop, in the list of updateConfirmBusy: unlock without asking (unlockWindowTitle), on for the phone, which ends when Pinky quits. An automatic update waits until it ends.",
+    "placeholders": {
+      "phone": {
+        "type": "String",
+        "example": "Pixel 9"
+      }
+    }
   },
   "updateBusyUnlocking": "unlocking {phone}",
   "@updateBusyUnlocking": {

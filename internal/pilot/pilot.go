@@ -626,7 +626,7 @@ func (r *Runner) Memories() *Memories { return r.opt.Memories }
 // Keep keeps the i-th note the task on a phone suggested.
 func (r *Runner) Keep(device string, i int) error {
 	return r.decide(device, i, func(s *Suggestion) error {
-		m, err := r.opt.Memories.Add(s.Kind, s.Text, s.App)
+		m, err := r.opt.Memories.add(s.Kind, s.Text, screen.App{Name: s.App, ID: s.AppID})
 		if err != nil {
 			return err
 		}
@@ -727,18 +727,22 @@ type run struct {
 
 	// The conversation, kept after the task ends for Continue; carry are
 	// the answers to the calls of the model's last turn that never ran,
-	// for its next request, and carryGuide the guides that were to follow
-	// them.
+	// for its next request, and carryGuide the guides and notes that were
+	// to follow them.
 	m          model
 	tools      []tool
 	carry      []result
 	carryGuide string
 
-	// Of the work goroutine alone, which one stretch at a time runs: the
-	// app of the last screen, and the guides the task has had, in any of
-	// its stretches.
+	// Of the work goroutine alone, which one stretch at a time runs, for
+	// all of the task's stretches: the app of the last screen, the latest
+	// apps it showed with their ids (noteApp), the guides it has had, and
+	// the person's notes that still wait for the first screen of their
+	// app (notesFor).
 	app    screen.App
+	seen   []screen.App
 	guided map[string]bool
+	later  []Memory
 
 	// cancelled is set when the agent that handed Pinky the task
 	// cancelled it: it ends as Cancelled, released as cancelled.
@@ -879,7 +883,13 @@ func (ru *run) work(ctx context.Context) (End, string) {
 	sctx, scancel := context.WithCancel(context.Background())
 	defer scancel()
 	st, ct := sdk.NewInMemoryTransports()
+	// A scheduled run nobody started: an unlock window never unlocks the
+	// phone for it. One the person continued is theirs (attendLocked).
+	unattended := sch != nil && sch.Unattended
 	connect := func(ctx context.Context, t sdk.Transport) error {
+		if unattended {
+			return ru.r.opt.Server.ConnectUnattended(ctx, t, taskID)
+		}
 		return ru.r.opt.Server.ConnectBuiltinTask(ctx, t, taskID)
 	}
 	if ru.req.Agent.Name != "" {
@@ -887,7 +897,9 @@ func (ru *run) work(ctx context.Context) (End, string) {
 		// continues it: its scope, its approval as a new agent, a Stop
 		// that keeps it off the phone.
 		connect = func(ctx context.Context, t sdk.Transport) error {
-			return ru.r.opt.Server.ConnectFor(ctx, t, ru.req.Agent, taskID)
+			agent := ru.req.Agent
+			agent.Unattended = unattended
+			return ru.r.opt.Server.ConnectFor(ctx, t, agent, taskID)
 		}
 	}
 	if err := connect(sctx, st); err != nil {
@@ -991,12 +1003,17 @@ func (ru *run) work(ctx context.Context) (End, string) {
 		ru.mu.Lock()
 		ru.m, ru.tools = m, tools
 		ru.mu.Unlock()
-		// The notes go once, in the task's first message: a continued
-		// task has them in its conversation already.
+		// The notes are those the person keeps as the task starts, and go
+		// once: those about an app with its first screen (notesFor), the
+		// others in the first message. A continued task has them in its
+		// conversation already.
 		var kept string
 		if memory {
-			kept = notes(ru.r.opt.Memories.List())
+			var first []Memory
+			first, ru.later = splitNotes(ru.r.opt.Memories.List())
+			kept = notes(first)
 		}
+		waiting := len(ru.later) > 0
 		text = firstMessage(task, device, res.text, time.Now().In(zone(sch)), kept, ru.guideFor(res.text))
 		if extra := scheduledMessage(sch); extra != "" {
 			text = strings.Replace(text, "</task>\n\n", "</task>\n\n"+extra, 1)
@@ -1004,7 +1021,7 @@ func (ru *run) work(ctx context.Context) (End, string) {
 		text += ru.req.Extra.prompt()
 		if ru.req.Agent.Name != "" {
 			text += "\n\n" + fromAgent(ru.req.Agent.Name)
-			if kept != "" {
+			if kept != "" || waiting {
 				text += "\n\n" + agentNotes
 			}
 		}
@@ -1013,8 +1030,8 @@ func (ru *run) work(ctx context.Context) (End, string) {
 		}
 	} else {
 		m.setKey(key)
-		// Guides the last stretch had no request left to send, then the
-		// guide of the screen now, if the task has not had it.
+		// Guides and notes the last stretch had no request left to send,
+		// then those of the screen now, if the task has not had them.
 		ru.mu.Lock()
 		carried := ru.carryGuide
 		ru.carryGuide = ""
@@ -1039,11 +1056,11 @@ func (ru *run) loop(ctx context.Context, cs *sdk.ClientSession, m model, tools [
 	// rest are the calls of the model's last turn without an answer: when
 	// the task ends before they run, they get one with the next request.
 	var rest []call
-	// guide are the guides of the screens of the last turn, which go
-	// after their results as Pinky's own text: not a tool's result, so
-	// they stay when old results are cleared. A guide is marked sent as
-	// it is found: one the stretch had no request left for goes with the
-	// next stretch's first.
+	// guide are the guides and notes of the screens of the last turn
+	// (guideFor), which go after their results as Pinky's own text: not a
+	// tool's result, so they stay when old results are cleared. They are
+	// marked sent as they are found: those the stretch had no request left
+	// for go with the next stretch's first.
 	var guide []string
 	defer func() {
 		carry := append([]result(nil), results...)
@@ -1068,10 +1085,10 @@ func (ru *run) loop(ctx context.Context, cs *sdk.ClientSession, m model, tools [
 		mctx, mcancel := ru.budget(ctx)
 		t, err := m.send(mctx, results, text)
 		mcancel()
-		results, text = nil, ""
-		if err == nil {
-			guide = nil
-		}
+		// The results and the text, with the guides and notes in it, are in
+		// the conversation now even when the request failed: a continued
+		// task's next request adds to it.
+		results, text, guide = nil, "", nil
 		if t != nil {
 			ru.count(t.usage, cfg)
 		}

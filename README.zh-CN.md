@@ -7,12 +7,12 @@
 
 Pinky 让任何 Agent（Claude Code、Claude Desktop、Codex、Cursor，或者一段脚本）通过 MCP 操作真实的 iPhone 或 Android 手机。你在电脑上看着它干活，有风险的步骤由你批准，随时可以接管，事后还能回看。Pinky 也能用你选的 AI 模型自己完成任务：在电脑上交给它，或者直接在手机上的 Pinky 应用里让它做，完全不用电脑。不管任务由谁来做，审批都由 Pinky 的网关执行，不靠给 Agent 的指令。
 
-- **全平台**：一个应用，macOS（Apple 芯片和 Intel）、Windows、Linux 都能用。能操作 Android 手机（Android 10 到 17）和 iOS 17.4 及以上的 iPhone：iOS 27 及以上手机上什么都不用装；iOS 17.4 到 26 要在装有 Xcode 的 Mac 上装一次 iPhone 上的 Pinky，iOS 27 上也可以选择用它（在 iOS 27、iOS 27 以下的真机和模拟器上都试过；[详情](#手机)）。
+- **全平台**：一个应用，macOS（Apple 芯片和 Intel）、Windows、Linux 都能用。能操作 Android 手机（Android 10 到 17）和 iOS 16 及以上的 iPhone。iOS 27 及以上可以什么都不装，也可以选用 iPhone 上的 Pinky；iOS 17.4 到 26 要在装有 Xcode 的 Mac 上装一次 iPhone 上的 Pinky（已在 iOS 27 手机、更低版本的手机和模拟器上试过）。iOS 16 到 17.3 通过 USB 使用 WebDriverAgent，设置时需要 Xcode（[详情](#手机)）。
 - **小巧原生**：窗口由 [MyGo](https://github.com/egoist/mygo) 在 GPU 上绘制，没有 Electron，也没有 webview：安装包 16–22 MB，在 Mac 上空闲时内存约 70 MB，CPU 0%。
 - **任何 Agent，一键接入**：在「设置 › 智能体」里点一下就能接入 Claude Code、Claude Desktop、Codex、Cursor 等；任何支持 MCP 的 Agent 都能用，在同一台电脑上或者通过 HTTP 都行。
 - **手机上的 Pinky，不用电脑也能做事**：Android 和 iPhone 上的 Pinky 应用能用你选的模型自己完成任务，DeepSeek、通义千问、Kimi、智谱 GLM、Claude、GPT、Gemini 都行，也可以用 Ollama 或 LM Studio 里的本地模型。打字或说出任务，或者把内容分享给它都可以；在 Android 上，还能用悬浮按钮或电源键问它屏幕上的内容，让它在隐藏的后台屏幕上干活，你照常用手机（[怎么设置](#pinky-on-the-phone)）。
 - **定时任务和记忆**：Pinky 可以在设定的时间执行任务，或者在某个条件满足时通知你，电脑和 Android 上都行。任务结束后，它可能会建议记住一些内容，比如你说过的偏好，你同意了才会保存（[详情](#交给-pinky)）。
-- **手机锁着也能在电脑上解锁**：在 Pinky 里保存一次手机的 PIN 码，之后每次解锁用 Touch ID、Windows Hello 或密钥环密码确认。Agent 永远看不到 PIN 码。
+- **手机锁着也能在电脑上解锁**：在 Pinky 里保存一次手机的 PIN 码，之后每次解锁用 Touch ID、Windows Hello 或密钥环密码确认；也可以只确认一次，让 Pinky 在最长 24 小时内为 Agent 的任务解锁。Agent 永远看不到 PIN 码。
 - **开源免费**，Apache-2.0 协议，不用注册账号。
 
 <table>
@@ -26,7 +26,7 @@ Pinky 让任何 Agent（Claude Code、Claude Desktop、Codex、Cursor，或者�
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="assets/readme/card-recording-zh.jpg" width="100%" alt="每一步都有记录：一次任务的步骤和它的录屏"><br><b>每次运行都有记录。</b>每一步都用大白话记下来，配上截图和录屏，录屏上每一步都有标记，还能导出成 HTML 报告。这些都只存在你的电脑上。</td>
-<td width="50%" valign="top"><img src="assets/readme/card-iphone-zh.jpg" width="100%" alt="iPhone 上也一样：Pinky 扣住照片里的「删除」，等你点「允许」"><br><b>iPhone 也一样。</b>同样的网关、审批和记录，iOS 17.4 及以上都能用（<a href="#手机">能做什么</a>）。图里是 iOS 模拟器，设了删除前要问。</td>
+<td width="50%" valign="top"><img src="assets/readme/card-iphone-zh.jpg" width="100%" alt="iPhone 上也一样：Pinky 扣住照片里的「删除」，等你点「允许」"><br><b>iPhone 也一样。</b>同样的网关、审批和记录，iOS 16 及以上都能用（<a href="#手机">能做什么</a>）。图里是 iOS 模拟器，设了删除前要问。</td>
 </tr>
 </table>
 
@@ -44,7 +44,7 @@ Pinky 让任何 Agent（Claude Code、Claude Desktop、Codex、Cursor，或者�
 | **Windows** | Windows 10 或 11，64 位（x64） |
 | **Linux** | 64 位 PC（x86-64），Ubuntu 20.04、Debian 11 或更新的系统（glibc 2.29 或更高），以及 GTK 3 |
 | **Android 手机** | Android 10 到 17，一根 USB 线。Pinky 自带 adb；Windows 上个别手机要装 USB 驱动，Linux 上要开放 USB 访问权限（[见下文](#windows-和-linux-上的-usb)） |
-| **iPhone 或 iPad** | iOS 17.4 或更高版本，设置时需要一根 USB 线；之后也可以通过 Wi-Fi 使用（[见下文](#通过-wi-fi-使用-iphone-和-ipad)）。Pinky 会自己准备好 iPhone，用的是 Apple 的开发者磁盘映像：它随 Xcode 提供，你也可以让 Pinky 从第三方镜像下载（[见下文](#iphone)）。iOS 17.4 到 26 还要装 iPhone 上的 Pinky（[见下文](#ios-174-到-26-的-iphone)） |
+| **iPhone 或 iPad** | iOS 16 或更高版本，需要一根 USB 线。iOS 17.4 起，设置后也可以通过 [Wi-Fi](#通过-wi-fi-使用-iphone-和-ipad) 连接。Pinky 可以挂载 Apple 的开发者磁盘映像：它随 Xcode 提供，也可以在你同意后从第三方镜像下载（[详情](#iphone)）。iOS 17.4 到 26 使用 [iPhone 上的 Pinky](#ios-174-到-26-的-iphone)。iOS 16 到 17.3 [通过 USB 使用 WebDriverAgent](#ios-16-到-173-的-iphone) |
 | **模拟器** | 可选，代替手机或者和手机一起用：装了 Xcode 的 Mac 上的 iOS 模拟器，或者 Android Studio 的 Android 模拟器。模拟器在它们那里创建，由 Pinky 启动（[见下文](#手机)） |
 | **Agent** | 任何能用 MCP 服务器的 Agent，比如 Claude Code、Claude Desktop、Codex 或 Cursor |
 
@@ -137,7 +137,7 @@ iPhone 或 iPad 和电脑在同一个 Wi-Fi 下，并且电脑在 Wi-Fi 上列�
 
 通过 Wi-Fi 时每一步都比有线慢，截图最明显。在 iPad Pro 11 英寸（第三代，iPadOS 27.0.1）上实测，Wi-Fi 对比有线：滑动后 80 到 210 毫秒画面出现变化（有线 60 到 90 毫秒），读一次主屏幕 0.6 到 2.6 秒（0.5 到 0.6 秒），截一张图 5 秒（1 秒），视频丢包 0.2%（有线为 0）。拔掉线后，正在运行的任务约 5 秒切到 Wi-Fi；插回线后 2 到 6 秒切回有线（[详情](docs/notes/ios.md#wi-fi)）。
 
-在 Mac 上，系统的设备服务 usbmuxd 在和 Wi-Fi 上的 iPhone 的连接断过一次之后（比如手机的 Wi-Fi 关了又开），可能会把它弄丢，最长约一小时都不再找它，「访达」里也看不到。Pinky 发现你用的手机明明在网络上却不再被列出时，会显示「Wi-Fi 上找不到」，并在它的页面上提供「重启设备服务…」：你确认后，macOS 会要求输入管理员密码，所有 iPhone 和 iPad（包括插着线的）都会断开一两秒。在「终端」里运行 `sudo killall usbmuxd` 效果相同。这一步只有坐在电脑前的人才能做，所以当智能体的任务在等这样一台手机时，Pinky 会把重启按钮放进「待你处理」并发一条通知，同时告诉智能体：没人在电脑前就别等了。刚拔线的手机，Pinky 大约 10 秒内就会给出提示；其他情况下会等一分钟，因为熄屏后醒来的手机会自己回来。拔线后这台电脑在 Wi-Fi 上完全看不到的手机，会显示「Wi-Fi 上看不到」，并说明可能的原因：手机熄屏了、连的是另一个网络或者网络会把设备互相隔开（访客网络、一些路由器）、开着 VPN，或者 Pinky 没有「本地网络」权限。如果这台 Mac 连的是这台 iPhone 自己的「个人热点」，usbmuxd 无法通过网络连到这台 iPhone，重启它也没用：这时 Pinky 会把手机显示为「个人热点上找不到」，不提供重启，并提示用线插上，或者让 Mac 和 iPhone 都连到同一个 Wi-Fi，不要用它的热点。
+在 Mac 上，系统的设备服务 usbmuxd 在和 Wi-Fi 上的 iPhone 的连接断过一次之后（比如手机的 Wi-Fi 关了又开），可能会把它弄丢，最长约一小时都不再找它，「访达」里也看不到。Pinky 发现你用的手机明明在网络上却不再被列出时，会显示「Wi-Fi 上找不到」，并在它的页面上提供「重启设备服务…」：你确认后，macOS 会要求输入管理员密码，所有 iPhone 和 iPad（包括插着线的）都会断开一两秒。在「终端」里运行 `sudo killall usbmuxd` 效果相同。这一步只有坐在电脑前的人才能做，所以当智能体的任务在等这样一台手机时，Pinky 会把重启按钮放进「待你处理」并发一条通知，同时告诉智能体：没人在电脑前就别等了。刚拔线的手机，Pinky 大约 10 秒内就会给出提示；其他情况下会等一分钟，因为熄屏后醒来的手机会自己回来。拔线后这台电脑在 Wi-Fi 上完全看不到的手机，会显示「Wi-Fi 上看不到」，并说明可能的原因：手机熄屏了、连的是另一个网络或者网络会把设备互相隔开（访客网络、一些路由器）、开着 VPN，或者 Pinky 没有「本地网络」权限。如果这台 Mac 连的是这台 iPhone 自己的「个人热点」，usbmuxd 无法通过网络连到这台 iPhone，重启它也没用，所以 Pinky 会自己通过热点连接这台 iPhone。只有在 iPhone 通过热点也没有应答时，Pinky 才会把手机显示为「个人热点上找不到」，不提供重启，并提示用线插上，或者让 Mac 和 iPhone 都连到同一个 Wi-Fi，不要用它的热点。
 
 不想每次输密码的话，可以在「设置 › 手机」里打开「免密码重启设备服务」（在 Mac 上通过 Wi-Fi 使用 iPhone 时才显示）。Pinky 会要求输入一次管理员密码，添加一条规则 `/etc/sudoers.d/pinky-usbmuxd`：只允许你的账户以 root 身份免密码运行 `/usr/bin/killall usbmuxd` 这一条命令，别的都不行；放进去之前会先用 `visudo` 检查。之后点「重启设备服务…」不再要密码；智能体的任务正在用的手机被 usbmuxd 弄丢时，Pinky 也会自己重启它：最多每 5 分钟一次，不会在手机执行操作的过程中重启，并且会告诉智能体它重启过。如果重启之后手机还是没回来，Pinky 不会再为这台手机自己重启这个服务，直到 usbmuxd 再次列出它，并告诉智能体只能请人来处理；「重启设备服务…」照常可用。关掉这个开关会删除这条规则，同样要输入一次密码。
 
@@ -147,7 +147,11 @@ Pinky 打开手机、或者在有线和 Wi-Fi 之间切换时，会显示「正�
 
 #### iOS 17.4 到 26 的 iPhone
 
-iOS 27 以下的 iPhone，只能通过手机上一个运行 WebDriverAgent 的应用接收来自电脑的点按和输入：iPhone 上的 Pinky，也就是 Pinky 自己的 App，要在装有 Xcode 的 Mac 上用你自己的 Apple ID 签名并安装一次：插上 iPhone，在 Pinky 里它的页面上点「安装 iPhone 上的 Pinky」（或者在「添加手机 › 连接旧款 iPhone」里点），或者在「终端」运行 `pinkyctl helper install`。两种方式都会构建、签名并装好；在 Pinky 窗口里装时，每一步都会显示出来，Xcode 等手机解锁时也会提醒你（[怎么装](docs/notes/ios.md#installing-pinky-on-the-iphone)）。电脑上的 Pinky 使用这台手机时，iPhone 上的 App 会显示出来。2026 年 11 月之前 Pinky 装的是「Pinky 助手」，它照样能用；构建不了 iPhone 上的 Pinky 时，Pinky 仍会装 Pinky 助手（`pinkyctl helper install --helper-only` 指定装它）。用免费 Apple ID 的话，每 7 天要重新安装一次：到期前两天，手机页面和体检会提醒你，点「重新安装」即可；到期后，手机会显示为「需要设置」并说明原因（[怎么重新安装](docs/notes/ios.md#when-the-signature-of-pinky-on-the-iphone-runs-out)）。Pinky 助手已经在 Windows 上、用一台 iOS 18.7.11 的 iPhone XS Max 试过（有线和 Wi-Fi）；iPhone 上的 Pinky 已在 iOS 27.0.1 的 iPhone 13 mini 上覆盖 Pinky 助手装好，电脑能启动和停止它的测试服务；在 iOS 17.4 到 26 上还没试过。不装它的话，Pinky 只能显示和读取屏幕（限 Mac）、打开 App，不能点按、滑动或输入。不支持 iOS 17.3 及更早版本。
+iOS 17.4 到 26 的 iPhone 通过手机上一个运行 WebDriverAgent 的应用接收来自电脑的点按和输入：iPhone 上的 Pinky，也就是 Pinky 自己的 App，要在装有 Xcode 的 Mac 上用你自己的 Apple ID 签名并安装一次：插上 iPhone，在 Pinky 里它的页面上点「安装 iPhone 上的 Pinky」（或者在「添加手机 › 连接旧款 iPhone」里点），或者在「终端」运行 `pinkyctl helper install`。两种方式都会构建、签名并装好；在 Pinky 窗口里装时，每一步都会显示出来，Xcode 等手机解锁时也会提醒你（[怎么装](docs/notes/ios.md#installing-pinky-on-the-iphone)）。电脑上的 Pinky 使用这台手机时，iPhone 上的 App 会显示出来。2026 年 11 月之前 Pinky 装的是「Pinky 助手」，它照样能用；构建不了 iPhone 上的 Pinky 时，Pinky 仍会装 Pinky 助手（`pinkyctl helper install --helper-only` 指定装它）。用免费 Apple ID 的话，每 7 天要重新安装一次：到期前两天，手机页面和体检会提醒你，点「重新安装」即可；到期后，手机会显示为「需要设置」并说明原因（[怎么重新安装](docs/notes/ios.md#when-the-signature-of-pinky-on-the-iphone-runs-out)）。Pinky 助手已经在 Windows 上、用一台 iOS 18.7.11 的 iPhone XS Max 试过（有线和 Wi-Fi）；iPhone 上的 Pinky 已在 iOS 27.0.1 的 iPhone 13 mini 上覆盖 Pinky 助手装好，电脑能启动和停止它的测试服务；在 iOS 17.4 到 26 上还没试过。不装它的话，Pinky 只能显示和读取屏幕（限 Mac）、打开 App，不能点按、滑动或输入。
+
+#### iOS 16 到 17.3 的 iPhone
+
+用 USB 连接 iPhone。iOS 16 上，在装有 Xcode 的 Mac 上打开「添加手机 › iPhone」，点击「安装 iPhone 上的 Pinky」。Pinky 会用你的 Apple 开发团队构建、签名并安装 Pinky 助手。iOS 17.0 到 17.3 上，先在 Xcode 的测试方案中设置 `USE_IP=127.0.0.1`，再启动已签名的 WebDriverAgentRunner 测试；否则，同一 Wi-Fi 上的其他人可能连接 WebDriverAgent 的控制和屏幕端口。使用 Pinky 时保持测试运行，用完后在 Xcode 中停止测试。iOS 17.0 到 17.3 尚未在真机上验证。[设置与验证方法](docs/notes/ios.md#iphones-on-ios-16-to-173)。
 
 ### 3. 把 Pinky 接入你的 Agent
 
@@ -155,7 +159,7 @@ iOS 27 以下的 iPhone，只能通过手机上一个运行 WebDriverAgent 的�
 
 <p align="center"><img src="assets/readme/agents-zh.png" width="620" alt="「设置 › 智能体 › 接入智能体」：Claude Code 已接入；Claude Desktop、Codex、Cursor 和 VS Code 旁边是「接入」按钮"></p>
 
-- **Claude Desktop**：「接入」会在 Claude Desktop 里打开 Pinky 的扩展，在那里点「Install」。双击[发布页](https://github.com/DIYgod/pinky/releases/latest)上的 `pinky-<version>.mcpb` 效果一样。
+- **Claude Desktop**：「接入」会在 Claude Desktop 里打开 Pinky 的扩展，在那里点「Install」。双击[发布页](https://github.com/DIYgod/pinky/releases/latest)上的 `pinky-<version>.mcpb` 效果一样。在 Windows 上，如果 Claude Desktop 没有被设为打开这类文件（比如从 Microsoft Store 安装的版本），「接入」会改为在文件资源管理器中显示 `Pinky.mcpb`，请把它拖到 Claude Desktop 的「设置 › 扩展」里。
 - **其他 Agent**：「设置 › 智能体 › 手动添加智能体」会给出适用于你这份 Pinky 的命令，旁边有复制按钮。添加一个运行这条命令的 MCP 服务器（stdio）。用 Homebrew cask 或 Linux 软件包安装时，JSON 配置写成：
 
   ```json
@@ -185,12 +189,13 @@ iOS 27 以下的 iPhone，只能通过手机上一个运行 WebDriverAgent 的�
   | 27 及以上 | Xcode 的 Device Hub 协议；手机上什么都不装 | 除双指缩放外的全部功能。输入文字时会先粘贴，再把你的剪贴板恢复原样 | iPhone 13 mini，iOS 27.0.1 |
   | 17.4 及以上，装了 iPhone 上的 Pinky | 内含 WebDriverAgent 的 iPhone 上的 Pinky（或以前装的 Pinky 助手），在装有 Xcode 的 Mac 上从 Pinky 窗口或用 `pinkyctl helper install` 装一次（[怎么装](docs/notes/ios.md#installing-pinky-on-the-iphone)）：iOS 17.4 到 26 自动使用，iOS 27 上由你选 | 全部功能，而且手机不共享屏幕，所以拒绝屏幕共享的银行 App 照常能用（测试中有星展银行 digibank 和招商银行）。比 Device Hub 慢：读一次主屏幕约 7 秒（Device Hub 不到 0.5 秒），点一下要 0.5 到 0.8 秒。它启动前，iOS 偶尔会要求在手机上输入锁屏密码。实时画面在 macOS 和 Windows 上都能用 | 用 iPhone 上的 Pinky：iPhone 13 mini，iOS 27.0.1，已装好，电脑能启动和停止它的测试服务。用 Pinky 助手：iPhone 13 mini，iOS 27.0.1，选了它；iPhone XS Max，iOS 18.7.11，在 Windows 上试过实时画面（有线和 Wi-Fi），以及它的按键和滑动；iOS 18.5 和 26.5 模拟器 |
   | 17.4 到 26，不装 iPhone 上的 Pinky | 只用开发者服务；什么都不装 | 看画面（每秒几帧，限 macOS 和 Windows）、读屏幕（位置靠 OCR，限 macOS）、打开 App 和链接。不能点按、滑动、输入或回到主屏幕：没有 iPhone 上的 Pinky，手机不接受输入 | 同样的服务在 iOS 27.0.1 上测过；还没在 iOS 27 以下的真机上试过 |
-  | 17.3 及更早 | | 不支持：17.4 之前的连接需要管理员权限，iOS 16 及更早还需要当前 Xcode 已不再包含的开发者磁盘映像 | |
+  | 16 到 17.3 | [借助 Xcode 设置](#ios-16-到-173-的-iphone)，再通过 USB 连接 WebDriverAgent | 通过 WebDriverAgent 读屏、截图和输入 | 已在 iOS 16.5.1 的 iPhone 12 Pro 上验证；iOS 17.0 到 17.3 尚未在真机上验证（[验证记录](docs/notes/ios.md#iphones-on-ios-16-to-173)） |
 
   iPhone 上的 Pinky 内含 Appium 的 WebDriverAgent，用你自己的 Apple ID 签名。用免费 Apple ID 签名可以用 7 天，付费开发者账户可以用一年。Pinky 会在 iPhone 上读取签名的到期时间：到期前两天，手机页面和体检会提醒你重新安装（在装有 Xcode 的 Mac 上点 Pinky 里的「重新安装」，或运行 `pinkyctl helper install`）；到期后，手机会显示为「需要设置」并说明原因，而不是启动失败（[怎么重新安装](docs/notes/ios.md#when-the-signature-of-pinky-on-the-iphone-runs-out)）。
 - **iPhone 的屏幕共享**：Pinky 串流 iPhone 的画面时，iOS 会告诉各个 App 屏幕正在共享，有些银行 App（比如星展银行 digibank 和招商银行）会拒绝运行或者发出警告。这时 iOS 也不让 App 使用相机和麦克风，所以相机里是黑的，扫不了码。反过来也一样：有 App 正在使用相机或麦克风时（比如通话、FaceTime、相机、语音备忘录），iOS 27 不让 Pinky 通过 Device Hub 显示这台 iPhone。这时它的页面会显示「相机或麦克风正在使用中」和处理方法，通话结束或那个 App 关掉后，Pinky 会自动连接。Pinky 只在这些时候串流：手机页面或卡片在 Pinky 里打开着、有 Agent 在操作它，以及之后的 30 秒；过后这些 App 就恢复正常。通过 CoreDevice 连接时，Agent 用不了这些 App。再装上 iPhone 上的 Pinky，连接方式保持「自动」（「设置 › 手机」）：任务平时走 CoreDevice，打开星展银行 digibank、招商银行或相机时，或者 Agent 要求时（在别的 App 里扫码，比如微信扫一扫，要 Agent 自己要求），Pinky 会把这个任务临时切到不共享屏幕的 iPhone 上的 Pinky，任务结束后再切回 CoreDevice。也可以让这台 iPhone 的所有任务都通过 iPhone 上的 Pinky 连接。
 - **模拟器**：iOS 模拟器（Mac 上要装 Xcode）和 Android 模拟器（来自 Android Studio）也能当手机用。「添加手机 › 虚拟手机」列出这台电脑上的模拟器：点「启动」启动一台，运行起来后它就作为手机出现，标着「模拟器」；点「关闭」关掉它。Pinky 启动的 Android 模拟器没有声音，这样蓝牙耳机不会被切到麦克风模式。只有你能启动模拟器，Agent 没有这个工具。实时画面、录屏、审批和规则都和真机一样。Pinky 像 Android Studio 那样找 Android SDK（先看 `ANDROID_HOME`，再看 `ANDROID_SDK_ROOT`，最后是 Android Studio 默认的安装位置），找到后 Android 模拟器用起来就像一台插着线的 Android 手机。iOS 模拟器第一次用时，Pinky 会用你的 Xcode 构建 Appium 的 WebDriverAgent：源码来自固定的一个版本，构建前先校验文件，不签名，也不需要 Apple ID。这需要 20 秒到几分钟，构建结果一直沿用到 Xcode 更新。Pinky 不会创建模拟器，也不会下载系统映像：请在 Xcode（Window › Devices and Simulators）或 Android Studio 的 Device Manager 里创建（[详情](docs/notes/ios.md#ios-simulators)）。
 - **锁着的手机**：Pinky 从不让手机一直亮着，只在每一步之前唤醒屏幕。在「设置 › 手机」里保存手机的 PIN 码，就能在电脑上用 Touch ID 解锁。Agent 永远看不到 PIN 码。Android 上，这在 AOSP 风格的锁屏上验证过（Mi 10 Pro 上的 LineageOS，Android 10、16 和 17 模拟器）；小米、三星、OPPO、一加、vivo、荣耀和华为的锁屏只有根据已知信息写的测试覆盖，Pinky 读不准 PIN 码键盘时什么都不会输入（[详情](docs/notes/integration.md#unlocking-other-android-phones)）。
+- **免确认解锁**：任务很长时，可以让 Pinky 替 Agent 解锁手机，不用每次都问你。在「设置 › 手机」或手机画面下方的 ⋯ 菜单里，为这台手机打开「免确认解锁」，选 1、4、8、12 或 24 小时，再用 Touch ID、Windows Hello 或密钥环密码确认一次。每台手机默认都是关的；要打开，得先保存这台手机的 PIN 码，并在「设置 › 安全」里打开「从这台电脑解锁」。在这段时间里，Agent 的任务（包括「交给 Pinky」的任务）有一步要用手机自己的屏幕、却发现手机锁着时，Pinky 会在锁屏上输入 PIN 码，任务接着进行，不用停下来等你解锁；Agent 调用 `phone_handoff` 只是请你解锁时，Pinky 也会当场解锁。每次这样的解锁，不论成败，都作为一步记进这个任务的「活动」，比如「免确认解锁（到 18:30）」。以下情况它不会解锁：手机上没有任务在跑，你接管或暂停了手机，有一步在等你审批，Agent 只有「仅观看」权限，任务在后台显示器上跑，或者是到点自动运行的定时任务。授权按手机给，不按 Agent 给，因为 Agent 的名字只是它自己报的：你允许使用这台手机的每个 Agent（包括远程 Agent）都会触发解锁，但它们看不到 PIN 码，有风险的步骤照样等你审批。PIN 码只留在 Pinky 的内存里，不写硬盘，也不进日志。Pinky 不会让手机一直亮着：手机照常自动锁屏，下一步要用时再解锁；手机重启后的第一次解锁仍然要你在手机上完成。打开期间，手机画面下方会显示「免确认解锁 · 还剩 3 小时 12 分钟」和「结束」按钮，「设置 › 手机」和 ⋯ 菜单里也会显示剩余时间。它在这些时候结束：时间到，你点「结束」或关掉开关，Pinky 退出（自动更新会等它结束再装），你关掉「从这台电脑解锁」，你修改或删除这台手机的 PIN 码，你移除这台手机；解锁一旦失败（比如手机不接受 PIN 码），也会立刻结束。Pinky 绝不会再输一次被拒的 PIN 码，因为连续输错可能让手机被锁甚至被清空，这时「待你处理」里会出现解锁卡片（[详情](docs/notes/gateway.md#unlock-without-asking)）。
 - **双指缩放**：Agent 可以用两根手指放大、缩小地图、照片和网页，也可以双指旋转它们。你在 Pinky 的手机画面上也可以：在触控板上双指捏合（Linux 上仅限 Wayland），或者像 Xcode 的 Simulator 那样按住 Option（Windows 和 Linux 上是 Alt）拖动，第二根手指会出现在屏幕中心另一侧、和指针相对的位置。和你的其他触摸一样，这会让 Agent 暂停。iPhone 通过 iPhone 上的 Pinky 双指缩放。iOS 27 选「自动」时，无论是 Agent 还是你双指缩放，Pinky 都会换到 iPhone 上的 Pinky（你的第一次捏合只会触发切换，要等几秒），用完再换回来；没装 iPhone 上的 Pinky 时不能双指缩放，Agent 会收到说明。
 - **拖动**：Agent 可以用 `phone_drag` 拖动：先按住把东西拿起来，经过它指定的几个点移动，需要时停一停，再松手。这样就能把 App 图标移到主屏幕的其他页面（在屏幕边缘停一下就会翻页）或文件夹里，也能调整列表顺序、拖动滑块。规则和审批把拖动当作滑动来判断，手指碰到的每个点下面的东西都会检查，审批里的截图会画出整条路线。Android 和 iPhone（通过 Device Hub 或 iPhone 上的 Pinky）都能拖动。已在 Android 模拟器和 iOS 模拟器上试过，还没在真机上试过。
 - **文件**：在 Android 上，Agent 可以在手机的 Pinky 文件夹（`/sdcard/Pinky`，手机上它们唯一能碰到的地方）和电脑上的一个文件夹之间拷贝文件，往手机上拷贝之前会先问你。拷到那里的图片会出现在手机的相册和图片选择器里，Agent 可以在聊天应用里把它发出去。另一台电脑上的 Agent 碰不到电脑上的那个文件夹，所以它会先把文件发给 Pinky：小文件直接放在调用里，大一些的发到 Pinky 给它的一次性链接。之后把文件拷到手机上，照样要你同意（[详情](docs/mcp.md#uploading-a-file)）。iPhone 上没有这个功能。
@@ -248,7 +253,7 @@ Android 手机不必和电脑在同一个网络里。电脑和手机都装上 [T
 
 ### 更新
 
-Pinky 在启动时和之后每隔几小时检查一次新版本，有新版本时会显示一张卡片，写着更新了什么，附「立即更新」和「以后再说」。打开「设置 › 高级 › 自动更新」时（默认打开），它会在没有 Agent 在干活、你也有十分钟没用 Pinky 时自己装好，还会更新空闲手机上的 Pinky 应用，更新后它的无障碍服务保持关闭，直到下一个任务。截至 2026 年 11 月 8 日的版本都用公开的密钥签名，遇到这样的手机上的 Pinky，Pinky 会卸载它，重新安装用 Pinky 私有密钥签名的版本，并告诉你；如果手机在通过 USB 安装应用前会询问，手机页面会说明原因，等你点「更新」；手机不让通过 USB 安装应用时，每个新版本侧栏都会有一张卡片告诉你一次，由你手动安装（[怎么装](#install-companion-by-hand)）。更新之后，「新功能」会列出自你原来的版本以来的变化（Pinky 显示中文时来自 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)，否则来自英文的 [CHANGELOG.md](CHANGELOG.md)）。
+Pinky 在启动时和之后每隔几小时检查一次新版本，有新版本时会显示一张卡片，写着更新了什么，附「立即更新」和「以后再说」。打开「设置 › 高级 › 自动更新」时（默认打开），它会在没有 Agent 在干活、没有手机开着「免确认解锁」、你也有十分钟没用 Pinky 时自己装好，还会更新空闲手机上的 Pinky 应用，更新后它的无障碍服务保持关闭，直到下一个任务。截至 2026 年 11 月 8 日的版本都用公开的密钥签名，遇到这样的手机上的 Pinky，Pinky 会卸载它，重新安装用 Pinky 私有密钥签名的版本，并告诉你；如果手机在通过 USB 安装应用前会询问，手机页面会说明原因，等你点「更新」；手机不让通过 USB 安装应用时，每个新版本侧栏都会有一张卡片告诉你一次，由你手动安装（[怎么装](#install-companion-by-hand)）。更新之后，「新功能」会列出自你原来的版本以来的变化（Pinky 显示中文时来自 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)，否则来自英文的 [CHANGELOG.md](CHANGELOG.md)）。
 
 - **macOS**：Pinky.app 会先核对下载文件的校验和、确认它由 Pinky 的开发者签名并经过 Apple 公证，再替换自己；新版本启动不了就退回旧版本。Homebrew cask 装的那份也会这样自己更新，它已经是最新时 `brew upgrade` 不会动它。直接从磁盘映像里运行的、或者放在你没有写权限的文件夹里的 Pinky，会告诉你怎么更新。
 - **Windows**：用安装程序装的 Pinky 会在核对校验和后静默运行新的安装程序，启动新版本，新版本启动不了就退回旧版本。免安装版会帮你下载安装程序。

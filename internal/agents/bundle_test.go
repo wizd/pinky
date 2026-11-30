@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -65,6 +66,64 @@ func TestWriteBundle(t *testing.T) {
 	WriteBundle(&again, BundleOptions{Version: "2026.1108.3", Icon: []byte("\x89PNG"), Tools: tools})
 	if !bytes.Equal(again.Bytes(), b.Bytes()) {
 		t.Error("two bundles differ")
+	}
+}
+
+// TestOpensOnWindows tells Claude Desktop from the other apps Windows may
+// open .mcpb files with, in a home folder that bears the person's name,
+// Claude.
+func TestOpensOnWindows(t *testing.T) {
+	const home = `C:\Users\Claude`
+	const vscode = `\AppData\Local\Programs\Microsoft VS Code\Code.exe`
+	app := &bundleApp{winName: "claude"}
+	for _, tc := range []struct {
+		o    Opener
+		want bool
+	}{
+		// No app, Windows' Open with dialog, Notepad, Notepad from the
+		// Store, and an app whose path holds only the person's name.
+		{Opener{}, false},
+		{Opener{Name: "Pick an app", Program: `C:\Windows\System32\OpenWith.exe`}, false},
+		{Opener{Name: "Notepad", Program: `C:\Windows\System32\notepad.exe`}, false},
+		{Opener{Name: "Notepad", AppID: "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"}, false},
+		{Opener{Name: "Visual Studio Code", Program: home + vscode}, false},
+		{Opener{Program: `c:\users\CLAUDE` + vscode}, false},
+		// Claude, by any of its names, in any case.
+		{Opener{Name: "Claude"}, true},
+		{Opener{Name: "CLAUDE"}, true},
+		{Opener{Program: home + `\AppData\Local\AnthropicClaude\claude.exe`}, true},
+		{Opener{Program: home + `\AppData\Local\AnthropicClaude\Update.exe`}, true},
+		{Opener{AppID: "Claude_pzs8sxrjxfjjc!Claude"}, true},
+	} {
+		var asked []string
+		e := &Env{GOOS: "windows", Home: home, OpensWith: func(ext string) Opener {
+			asked = append(asked, ext)
+			return tc.o
+		}}
+		if got := app.opensOnWindows(e); got != tc.want || !slices.Equal(asked, []string{".mcpb"}) {
+			t.Errorf("%+v: %v (asked about %q), want %v", tc.o, got, asked, tc.want)
+		}
+	}
+	// Nobody to ask, or no name to look for: not the app.
+	if app.opensOnWindows(&Env{GOOS: "windows", Home: home}) {
+		t.Error("the app, without OpensWith")
+	}
+	claude := func(string) Opener { return Opener{Name: "Claude"} }
+	if (&bundleApp{}).opensOnWindows(&Env{GOOS: "windows", Home: home, OpensWith: claude}) {
+		t.Error("the app, without winName")
+	}
+	// Only the home folder itself goes, not another that starts the same.
+	for _, tc := range []struct{ home, path, want string }{
+		{home, home + `\AppData\x.exe`, `AppData\x.exe`},
+		{home + `\`, `C:\USERS\claude\AppData\x.exe`, `AppData\x.exe`},
+		{home, home + `/AppData/x.exe`, `AppData/x.exe`},
+		{home, `C:\Users\Claudette\x.exe`, `C:\Users\Claudette\x.exe`},
+		{home, home, home},
+		{"", `C:\x.exe`, `C:\x.exe`},
+	} {
+		if got := belowHome(tc.home, tc.path); got != tc.want {
+			t.Errorf("belowHome(%q, %q) = %q, want %q", tc.home, tc.path, got, tc.want)
+		}
 	}
 }
 

@@ -29,7 +29,9 @@ type agent struct {
 	restart RestartKind
 	// bundle: without an entry, Connect opens Pinky's MCP bundle in the
 	// agent's app, which asks the person to install it (Claude Desktop),
-	// and extension finds it installed.
+	// or, when Windows would open the bundle with another app or none,
+	// leaves it for the person to drag into the app; extension finds it
+	// installed.
 	bundle    *bundleApp
 	extension func(s *Setup) (installed, enabled bool)
 }
@@ -76,8 +78,13 @@ func (a *agent) connect(ctx context.Context, s *Setup) (Result, error) {
 		return res, fmt.Errorf("Pinky does not know where %s keeps its settings here", a.name(s.Env))
 	}
 	if !ok && a.bundle != nil {
-		path, err := s.openBundle(ctx, a.bundle)
-		res.Opened, res.Restart = path, RestartNone
+		path, byHand, err := s.openBundle(ctx, a.bundle)
+		if byHand {
+			res.ByHand = path
+		} else {
+			res.Opened = path
+		}
+		res.Restart = RestartNone
 		return res, err
 	}
 	if a.cli != nil && pl.file == a.places(s.Env)[0].file {

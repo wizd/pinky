@@ -32,6 +32,24 @@ type Env struct {
 	// /Applications and ~/Applications).
 	Apps []string
 	Now  func() time.Time
+	// OpensWith says which app Windows opens files of an extension (such as
+	// .mcpb) with, as the shell would open one; the zero Opener, or a nil
+	// OpensWith, is no app. Only Windows asks.
+	OpensWith func(ext string) Opener
+}
+
+// Opener is the app that Windows opens a type of file with, by the names
+// its associations give it; any of them may be empty.
+type Opener struct {
+	// Name is the app's friendly name, such as Notepad.
+	Name string
+	// Program is the program it runs, such as
+	// C:\Windows\System32\notepad.exe.
+	Program string
+	// AppID is its AppUserModelID, which names a packaged app such as one
+	// from the Microsoft Store (Microsoft.WindowsNotepad_8wekyb3d8bbwe!App):
+	// such an app may have no Program.
+	AppID string
 }
 
 // PathEnv, when set, is the whole search path for agents' commands, and
@@ -42,7 +60,7 @@ const PathEnv = "PINKY_AGENTS_PATH"
 // SystemEnv is this computer, for the app.
 func SystemEnv() *Env {
 	home, _ := os.UserHomeDir()
-	e := &Env{GOOS: runtime.GOOS, Home: home, Getenv: os.Getenv, Now: time.Now}
+	e := &Env{GOOS: runtime.GOOS, Home: home, Getenv: os.Getenv, Now: time.Now, OpensWith: opensWith}
 	if runtime.GOOS == "darwin" {
 		e.Apps = []string{"/Applications", filepath.Join(home, "Applications")}
 	}

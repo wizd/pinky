@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -94,7 +95,11 @@ type fakeSetup struct {
 	err     error
 	restart agents.RestartKind
 	opens   map[string]bool // agents whose Connect opens Pinky's extension in their app
+	byHand  map[string]bool // agents whose Connect leaves Pinky's extension to drag into their app
 }
+
+// fakeBundle is where fakeSetup's Connect puts Pinky's extension.
+const fakeBundle = "/data/agents/Pinky.mcpb"
 
 func (f *fakeSetup) Find(context.Context) []agents.Status {
 	f.mu.Lock()
@@ -110,7 +115,10 @@ func (f *fakeSetup) change(id string, state agents.State, what string) (agents.R
 		return agents.Result{}, f.err
 	}
 	if what == "connect" && f.opens[id] {
-		return agents.Result{Opened: "/data/agents/Pinky.mcpb"}, nil
+		return agents.Result{Opened: fakeBundle}, nil
+	}
+	if what == "connect" && f.byHand[id] {
+		return agents.Result{ByHand: fakeBundle}, nil
 	}
 	for i := range f.list {
 		if f.list[i].ID == id {
@@ -475,6 +483,23 @@ func TestAgentSetupScreenshots(t *testing.T) {
 		ta.setup.byHand = true
 		save(ta, "agents-settings-by-hand-"+lang)
 
+		// Claude Desktop, whose extension Windows would not open in it: in
+		// Settings › Agents, and on the card.
+		desktop := []agents.Status{{ID: "claude-desktop", Name: "Claude Desktop", Found: true, Opens: true}}
+		for name, start := range map[string]func(*testing.T, fakeapi.Scenario, []agents.Status) (*testApp, *fakeSetup){
+			"agents-settings-drag-": setupApp, "agents-card-drag-": firstRun,
+		} {
+			ta, f := start(t, fakeapi.NoPhones, desktop)
+			f.byHand = map[string]bool{"claude-desktop": true}
+			if name == "agents-settings-drag-" {
+				ta.page, ta.set.sec = pageSettings, secAgents
+			}
+			loaded(ta)
+			ta.changeAgent("claude-desktop", false)
+			ta.waitFor(t, "the extension", func() bool { return len(ta.setup.done) == 1 })
+			save(ta, name+lang)
+		}
+
 		ta, _ = setupApp(t, fakeapi.OnePhone, []agents.Status{{ID: "claude-code", Name: "Claude Code"}, {ID: "claude-desktop", Name: "Claude Desktop"},
 			{ID: "codex", Name: "Codex"}, {ID: "cursor", Name: "Cursor"}, {ID: "vscode", Name: "VS Code"}})
 		ta.page, ta.set.sec = pageSettings, secAgents
@@ -521,5 +546,93 @@ func TestConnectClaudeDesktop(t *testing.T) {
 	}
 	if hasText(tt, "click Install there") {
 		t.Error("still says to install it")
+	}
+}
+
+// TestConnectClaudeDesktopByHand: on Windows, when Windows doesn't open
+// Pinky's extension with Claude Desktop (as with its Microsoft Store
+// version), Connect shows the file in File Explorer and says to drag it
+// into Claude Desktop, never that it opened, until Claude Desktop has it.
+func TestConnectClaudeDesktopByHand(t *testing.T) {
+	ta, f := setupApp(t, fakeapi.OnePhone, []agents.Status{{ID: "claude-desktop", Name: "Claude Desktop", Found: true, Opens: true}})
+	f.byHand = map[string]bool{"claude-desktop": true}
+	var revealed []string
+	ta.reveal = func(p string) { revealed = append(revealed, p) }
+	ta.page, ta.set.sec = pageSettings, secAgents
+	tt := mg.NewTester(ta.view, 1280, 820)
+	ta.waitFor(t, "the agents", func() bool { tt.Frame(); return ta.setup.loaded })
+	if err := tt.Click("Connect Claude Desktop"); err != nil {
+		t.Fatal(err)
+	}
+	// Without frames, which show the toasts and let go of them.
+	ta.waitFor(t, "the connection", func() bool { _, ok := ta.setup.done["claude-desktop"]; return ok })
+	if !slices.Equal(revealed, []string{fakeBundle}) {
+		t.Errorf("showed %q, want the extension", revealed)
+	}
+	if !slices.Contains(ta.toasts, locales.ConnectToastByHand("Claude Desktop")) ||
+		slices.Contains(ta.toasts, locales.ConnectToastOpened("Claude Desktop")) {
+		t.Errorf("toasts %q", ta.toasts)
+	}
+	tt.Frame()
+	line := locales.ConnectDoneByHand("Claude Desktop", "Pinky.mcpb")
+	if !hasText(tt, line) || hasText(tt, "click Install there") {
+		t.Fatalf("lacks the line, or says the extension opened: %q", tt.Texts())
+	}
+	// The link shows it again.
+	if err := tt.Click("Show Pinky.mcpb"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(revealed, []string{fakeBundle, fakeBundle}) {
+		t.Errorf("showed %q", revealed)
+	}
+	// Installed there: the line and the link go, as for one that opened.
+	f.mu.Lock()
+	f.list[0].State, f.list[0].Extension = agents.Connected, true
+	f.mu.Unlock()
+	ta.setup.lastLoad = time.Time{}
+	ta.waitFor(t, "the installed extension", func() bool {
+		tt.Frame()
+		return hasText(tt, "Connected as an extension. Remove it in Claude Desktop's Settings › Extensions.")
+	})
+	if hasText(tt, line) {
+		t.Error("still says to drag it")
+	}
+	if _, ok := tt.Find("Show Pinky.mcpb"); ok {
+		t.Error("still a link to the extension")
+	}
+}
+
+// TestAgentCardByHand: the sidebar's card for the one agent found says the
+// same, with the link, until Claude Desktop has Pinky's extension.
+func TestAgentCardByHand(t *testing.T) {
+	ta, f := firstRun(t, fakeapi.NoPhones, []agents.Status{{ID: "claude-desktop", Name: "Claude Desktop", Found: true, Opens: true}})
+	f.byHand = map[string]bool{"claude-desktop": true}
+	var revealed []string
+	ta.reveal = func(p string) { revealed = append(revealed, p) }
+	tt := mg.NewTester(ta.view, 1280, 820)
+	ta.waitFor(t, "the agents", func() bool { tt.Frame(); return ta.setup.loaded && ta.agents.loaded })
+	tt.Frame()
+	if err := tt.Click("Connect Claude Desktop"); err != nil {
+		t.Fatal(err)
+	}
+	line := locales.ConnectDoneByHand("Claude Desktop", "Pinky.mcpb")
+	ta.waitFor(t, "the line", func() bool { tt.Frame(); return hasText(tt, line) })
+	if hasText(tt, "click Install there") {
+		t.Error("says the extension opened")
+	}
+	if err := tt.Click("Show Pinky.mcpb"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(revealed, []string{fakeBundle, fakeBundle}) {
+		t.Errorf("showed %q", revealed)
+	}
+	// Installed there: an agent can reach Pinky, and the card goes.
+	f.mu.Lock()
+	f.list[0].State, f.list[0].Extension = agents.Connected, true
+	f.mu.Unlock()
+	ta.setup.lastLoad = time.Time{}
+	ta.waitFor(t, "the installed extension", func() bool { tt.Frame(); return !hasText(tt, line) })
+	if _, ok := tt.Find("Show Pinky.mcpb"); ok {
+		t.Error("still a link to the extension")
 	}
 }

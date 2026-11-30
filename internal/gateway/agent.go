@@ -58,6 +58,10 @@ type AgentInfo struct {
 	// its approvals neither offer nor keep Always allow. Used for
 	// organization-member tasks relayed through VCorp.
 	NoAlwaysAllow bool
+	// Unattended marks a run nobody started: a scheduled task of Pinky's
+	// own agent that ran by itself. An unlock window never unlocks the
+	// phone for it (unlockwindow.go). Only Pinky's MCP server sets it.
+	Unattended bool
 }
 
 // Status is the outcome of a call, from DESIGN.md's Results table.
@@ -851,10 +855,12 @@ const deviceServiceHelp = "Only a person at this computer can fix it: they click
 
 // ownHotspotHelp is what an agent can do about a phone the computer's
 // device service does not reach because the computer is on the phone's own
-// Personal Hotspot (driver.SetupOwnHotspot): restarting the service does
-// not help, and only a person can bring the phone back.
+// Personal Hotspot, and that does not answer Pinky there either
+// (driver.SetupOwnHotspot): restarting the service does not help, and only
+// a person can bring the phone back.
 const ownHotspotHelp = "This computer is on the phone's own Personal Hotspot, where the computer's device service does not reach the phone, " +
-	"and restarting the service does not help. Ask the person with phone_handoff to plug the phone in with a cable, " +
+	"and the phone does not answer Pinky over the hotspot either; restarting the service does not help. " +
+	"Ask the person with phone_handoff to plug the phone in with a cable, " +
 	"or to put the computer and the phone on the same other Wi-Fi network, saying why; the handoff ends by itself once the phone is ready. " +
 	"If nobody is at the computer, as in a scheduled or unattended run, do not wait for it: release it with phone_release and use another phone, or end the task."
 
@@ -1102,6 +1108,14 @@ func (g *Gateway) firstScreen(ctx context.Context, l *lease) *Result {
 	g.startVideoLocked(l)
 	g.mu.Unlock()
 	cur, err := g.observe(ctx, l.dev, true)
+	var r windowResult
+	if err == nil {
+		// A locked phone: an unlock window unlocks it, when one may.
+		cur, r, err = g.windowRead(l, "", false, cur, func() (*screen.Screen, error) {
+			g.settleOwed(ctx, l.dev)
+			return g.observe(ctx, l.dev, true)
+		})
+	}
 	if err != nil {
 		return g.finish(l, g.readError(l, err))
 	}
@@ -1124,7 +1138,7 @@ func (g *Gateway) firstScreen(ctx context.Context, l *lease) *Result {
 		res.Message += " The person is in control of the phone; call phone_handoff to wait until they hand it back."
 	case cur.Locked:
 		res.Status = StatusLocked
-		res.Message += " The phone is locked; call phone_handoff so the person can unlock it."
+		res.Message += " " + lockedNote(r, "The phone is locked; call phone_handoff so the person can unlock it.")
 	}
 	return g.finish(l, res)
 }
@@ -1296,6 +1310,11 @@ func (g *Gateway) approveAgentWith(a AgentInfo, pick func(*agentState) Scope) {
 func (g *Gateway) scopeOf(s *Session) Scope {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.scopeOfLocked(s)
+}
+
+// scopeOfLocked is scopeOf with g.mu held.
+func (g *Gateway) scopeOfLocked(s *Session) Scope {
 	if st, ok := g.agents[s.agent.Name]; ok {
 		return st.scope
 	}
@@ -1468,6 +1487,16 @@ func (s *Session) Observe(ctx context.Context, req ObserveRequest) *Result {
 		}
 		cur, err = g.observeOCR(ctx, l.dev, mode)
 	}
+	var r windowResult
+	if err == nil {
+		// A locked phone: an unlock window unlocks it, when one may, and
+		// the agent gets the screen after the unlock.
+		cur, r, err = g.windowRead(l, "", false, cur, func() (*screen.Screen, error) {
+			g.settleOwed(ctx, l.dev)
+			readAt = time.Now()
+			return g.observeOCR(ctx, l.dev, mode)
+		})
+	}
 	if err != nil {
 		return g.finish(l, g.readError(l, err))
 	}
@@ -1479,7 +1508,7 @@ func (s *Session) Observe(ctx context.Context, req ObserveRequest) *Result {
 	}
 	if cur.Locked {
 		res.Status = StatusLocked
-		res.Message = "The phone is locked; call phone_handoff so the person can unlock it."
+		res.Message = lockedNote(r, "The phone is locked; call phone_handoff so the person can unlock it.")
 	}
 	if _, onBG := g.screenOf(l.dev); onBG && noApp(cur) {
 		res.Message = strings.TrimSpace(res.Message + " " + emptyBackgroundMessage)
@@ -2018,6 +2047,13 @@ func (s *Session) Handoff(ctx context.Context, req HandoffRequest) *Result {
 		g.mu.Lock()
 		endsOnUnlock := l.dev.locked && unlockOnly(reason)
 		g.mu.Unlock()
+		if endsOnUnlock && !waiting {
+			// An unlock window unlocks the phone now, when one may: nobody
+			// is asked.
+			if r := g.windowUnlock(l, "", false); r.unlocked() {
+				return g.unlockedHandoffResult(ctx, l, r)
+			}
+		}
 		info = g.approvals.Open(approval.Request{Kind: approval.KindHandoff, Binding: b, Rule: "Handoff",
 			Title: reason, Detail: fmt.Sprintf("%s · %s", s.agent.Name, l.task.title), Agent: s.agent.Name,
 			TaskID: l.task.id, DeviceName: l.dev.name(), App: g.appName(l.dev), Timeout: g.opt.HandoffTimeout})
@@ -2090,17 +2126,14 @@ func (g *Gateway) handedBackResult(ctx context.Context, l *lease, note string) *
 		return g.finish(l, res)
 	}
 	g.mu.Unlock()
-	g.readyScreen(ctx, l)
-	cur, err := g.observe(ctx, l.dev, true)
-	if errors.Is(err, driver.ErrOffline) {
-		// A phone on Wi-Fi may drop for a moment as it is unlocked: the
-		// unlock that ended an unlock handoff, or the person's own. Wait
-		// for it to come back, then read it.
-		g.setOffline(l.dev, "")
-		if g.waitBack(ctx, l) {
-			g.readyScreen(ctx, l)
-			cur, err = g.observe(ctx, l.dev, true)
-		}
+	cur, err := g.readBack(ctx, l)
+	var r windowResult
+	if err == nil {
+		// Handed back locked: an unlock window unlocks it, when one may.
+		cur, r, err = g.windowRead(l, "", false, cur, func() (*screen.Screen, error) {
+			g.settleOwed(ctx, l.dev)
+			return g.readBack(ctx, l)
+		})
 	}
 	if err != nil {
 		return g.finish(l, g.readError(l, err))
@@ -2112,9 +2145,48 @@ func (g *Gateway) handedBackResult(ctx context.Context, l *lease, note string) *
 	res.Message = "The person handed control back."
 	if cur.Locked {
 		res.Status = StatusLocked
-		res.Message = "The person handed control back, but the phone is locked."
+		res.Message = lockedNote(r, "The person handed control back, but the phone is locked.")
 	}
 	return g.finish(l, res)
+}
+
+// unlockedHandoffResult answers at once a phone_handoff that asked for
+// nothing but the unlock, which an unlock window did (r), with the screen.
+func (g *Gateway) unlockedHandoffResult(ctx context.Context, l *lease, r windowResult) *Result {
+	g.settleOwed(ctx, l.dev)
+	cur, err := g.readBack(ctx, l)
+	if err != nil {
+		return g.finish(l, g.readError(l, err))
+	}
+	res := g.screenResult(l, cur, true)
+	g.startShot(l.dev, cur)
+	res.Status = StatusSettled
+	res.Message = "Pinky unlocked the phone with its saved PIN, as the person allows for now. Nobody was asked; go on with the task."
+	if r == windowNoNeed {
+		res.Message = "The phone is no longer locked. Nobody was asked; go on with the task."
+	}
+	if cur.Locked {
+		res.Status = StatusLocked
+		res.Message = "Pinky unlocked the phone with its saved PIN, but it is locked again. Call phone_handoff so the person can unlock it."
+	}
+	return g.finish(l, res)
+}
+
+// readBack reads the phone's screen once it is back from the person or an
+// unlock. A phone on Wi-Fi may drop for a moment as it is unlocked: the
+// unlock that ended an unlock handoff, or the person's own. It waits for
+// the phone to come back, then reads it.
+func (g *Gateway) readBack(ctx context.Context, l *lease) (*screen.Screen, error) {
+	g.readyScreen(ctx, l)
+	cur, err := g.observe(ctx, l.dev, true)
+	if errors.Is(err, driver.ErrOffline) {
+		g.setOffline(l.dev, "")
+		if g.waitBack(ctx, l) {
+			g.readyScreen(ctx, l)
+			cur, err = g.observe(ctx, l.dev, true)
+		}
+	}
+	return cur, err
 }
 
 // Batch implements phone_batch: steps run in order and stop at the first

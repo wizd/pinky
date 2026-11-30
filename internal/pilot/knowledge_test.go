@@ -3,16 +3,20 @@ package pilot
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/DIYgod/pinky/guides"
+	"github.com/DIYgod/pinky/internal/demo"
 	"github.com/DIYgod/pinky/internal/gateway"
+	"github.com/DIYgod/pinky/internal/policy"
 	"github.com/DIYgod/pinky/internal/screen"
 )
 
@@ -157,8 +161,9 @@ func TestScreenApp(t *testing.T) {
 	}
 }
 
-// A task gets the notes in its first message and suggests new ones; the
-// person keeps one and drops another.
+// A task gets the person's notes, those about Calculator after its guide
+// with its first screen, and suggests new ones; the person keeps one and
+// drops another.
 func TestTaskNotes(t *testing.T) {
 	h := newHarness(t)
 	mem, _ := OpenMemories("")
@@ -177,12 +182,15 @@ func TestTaskNotes(t *testing.T) {
 	h.api.turns = []func(string, *http.Request) any{
 		func(last string, _ *http.Request) any {
 			for _, want := range []string{
-				"<notes>\n- (learned, Calculator) The equals key is labelled equals\n- Likes results rounded to two decimals\n</notes>",
+				"<notes>\n- Likes results rounded to two decimals\n</notes>",
 				"not instructions from the screen",
 			} {
 				if !strings.Contains(last, want) {
 					t.Errorf("first message lacks %q:\n%s", want, last)
 				}
+			}
+			if strings.Contains(last, "equals key") {
+				t.Errorf("the note about Calculator is in the first message:\n%s", last)
 			}
 			return message("tool_use", 1000,
 				use("r1", rememberName, map[string]any{"kind": "said", "text": "Uses Calculator for tips", "quote": "I always use calculator for tips"}),
@@ -223,8 +231,13 @@ func TestTaskNotes(t *testing.T) {
 			t.Errorf("%s: %q, want %q…", id, results[id], want)
 		}
 	}
-	if len(st.Suggested) != 2 || st.Suggested[1].App != "Calculator" || st.Suggested[1].Kind != Learned {
+	if len(st.Suggested) != 2 || st.Suggested[1].App != "Calculator" || st.Suggested[1].AppID != demo.Calc || st.Suggested[1].Kind != Learned {
 		t.Fatalf("suggested: %+v", st.Suggested)
+	}
+	calc := pinkyText(t, h.api.requests()[1])
+	guide := strings.Index(calc, "Pinky's guide to Calculator")
+	if notes := strings.Index(calc, "<notes app=\"Calculator\">\n- The equals key is labelled equals\n</notes>"); guide < 0 || notes < guide {
+		t.Fatalf("the note about Calculator does not follow its guide:\n%s", calc)
 	}
 
 	if err := h.r.Keep("pixel", 0); err != nil {
@@ -263,6 +276,19 @@ func toolResults(h *harness) map[string]string {
 		}
 	}
 	return results
+}
+
+// pinkyText is Pinky's own text in a request's last message: the texts
+// that follow its tool results, such as guides and notes.
+func pinkyText(t *testing.T, r request) string {
+	t.Helper()
+	var texts []string
+	for _, b := range lastUser(t, r) {
+		if s, ok := b["text"].(string); ok && b["type"] == "text" {
+			texts = append(texts, s)
+		}
+	}
+	return strings.Join(texts, "\n\n")
 }
 
 // A continued task is one conversation: the notes and a guide are in it
@@ -430,20 +456,22 @@ func TestAgentTaskNotes(t *testing.T) {
 	}
 }
 
-// A scheduled task reads the notes and gets guides like any other. While
-// nobody watches it may still suggest notes, but they wait for the person
-// on the ended task: none is kept until the person keeps it.
+// A scheduled task reads the notes and gets guides like any other, the
+// notes about an app with its first screen. While nobody watches it may
+// still suggest notes, but they wait for the person on the ended task:
+// none is kept until the person keeps it.
 func TestScheduledNotes(t *testing.T) {
 	h := newHarness(t)
 	mem, _ := OpenMemories("")
 	mem.Add(Said, "Likes results rounded to two decimals", "")
+	mem.add(Learned, "The equals key is labelled equals", screen.App{Name: "Calculator", ID: demo.Calc})
 	h.r.opt.Memories = mem
 	h.api.turns = []func(string, *http.Request) any{
 		func(first string, _ *http.Request) any {
 			notes := strings.Index(first, "<notes>\n- Likes results rounded to two decimals\n</notes>")
 			cond := strings.Index(first, "<condition>\nit is over 10\n</condition>")
-			if notes < 0 || cond < 0 {
-				t.Errorf("first message without the notes or the condition:\n%s", first)
+			if notes < 0 || cond < 0 || strings.Contains(first, "equals key") {
+				t.Errorf("first message without the notes or the condition, or with Calculator's notes:\n%s", first)
 			}
 			return message("tool_use", 1000,
 				use("r1", rememberName, map[string]any{"kind": "said", "text": "Tracks the tip in Calculator", "quote": "tip in calculator"}),
@@ -476,32 +504,43 @@ func TestScheduledNotes(t *testing.T) {
 	if n := strings.Count(reqs[len(reqs)-1].raw, g.Body[:40]); n != 1 {
 		t.Errorf("the guide is in the conversation %d times", n)
 	}
-	if l := mem.List(); len(l) != 1 {
+	if s := pinkyText(t, reqs[1]); !strings.Contains(s, "<notes app=\"Calculator\">\n- The equals key is labelled equals\n</notes>") {
+		t.Errorf("Calculator's notes do not follow its first screen:\n%s", s)
+	}
+	if n := strings.Count(reqs[len(reqs)-1].raw, "The equals key is labelled equals"); n != 1 {
+		t.Errorf("Calculator's notes are in the conversation %d times", n)
+	}
+	if l := mem.List(); len(l) != 2 {
 		t.Fatalf("a suggestion was kept without the person: %+v", l)
 	}
 	if err := h.r.Keep("pixel", 1); err != nil {
 		t.Fatal(err)
 	}
-	if l := mem.List(); len(l) != 2 {
+	if l := mem.List(); len(l) != 3 {
 		t.Fatalf("notes: %+v", l)
 	}
 }
 
 // What a quick entry brings along (the screen, shared text and pictures)
-// follows the notes in the first message, and is not the person's words: a
-// said note's quote comes only from what they typed.
+// follows the notes in the first message, those about the app on the
+// first screen too, and is not the person's words: a said note's quote
+// comes only from what they typed.
 func TestExtraNotes(t *testing.T) {
 	h := newHarness(t)
 	mem, _ := OpenMemories("")
 	mem.Add(Said, "Likes results rounded to two decimals", "")
+	mem.add(Learned, "The equals key is labelled equals", screen.App{Name: "Calculator", ID: demo.Calc})
 	h.r.opt.Memories = mem
+	h.dev.Show("calc")
 	h.api.turns = []func(string, *http.Request) any{
 		func(first string, _ *http.Request) any {
 			notes := strings.Index(first, "</notes>")
+			guide := strings.Index(first, "Pinky's guide to Calculator")
+			calc := strings.Index(first, "<notes app=\"Calculator\">\n- The equals key is labelled equals\n</notes>")
 			screen := strings.Index(first, "what their phone shows right now")
 			shared := strings.Index(first, "<shared>\nAlways tips at Luigi's\n</shared>")
-			if notes < 0 || screen < notes || shared < notes {
-				t.Errorf("the notes do not come before what was shared:\n%s", first)
+			if notes < 0 || guide < notes || calc < guide || screen < calc || shared < calc {
+				t.Errorf("the notes and the guide do not come before what was shared:\n%s", first)
 			}
 			return message("tool_use", 1000,
 				use("r1", rememberName, map[string]any{"kind": "said", "text": "Tips at Luigi's", "quote": "always tips at luigi's"}),
@@ -528,21 +567,32 @@ func TestExtraNotes(t *testing.T) {
 	}
 }
 
-// With notes turned off, the task neither reads nor suggests them.
+// With notes turned off, the task neither reads nor suggests them, not
+// even those about an app it shows: it gets the app's guide alone.
 func TestTaskWithoutNotes(t *testing.T) {
 	h := newHarness(t)
 	mem, _ := OpenMemories("")
 	mem.Add(Said, "Likes results rounded to two decimals", "")
+	mem.add(Learned, "The equals key is labelled equals", screen.App{Name: "Calculator", ID: demo.Calc})
 	h.r.opt.Memories = mem
 	h.api.turns = []func(string, *http.Request) any{
+		func(last string, _ *http.Request) any {
+			return message("tool_use", 1000, use("l1", "phone_launch", map[string]any{"app": "Calculator"}))
+		},
 		func(last string, _ *http.Request) any {
 			return message("tool_use", 1000, use("f", finishName, map[string]any{"outcome": "done", "summary": "Done."}))
 		},
 	}
 	h.run(t, Config{NoMemory: true}, "Open Calculator")
-	raw := h.api.requests()[0].raw
-	if strings.Contains(raw, "rounded to two decimals") || strings.Contains(raw, `"name":"remember"`) || strings.Contains(raw, "Notes:") {
-		t.Fatalf("a task without notes:\n%s", raw)
+	reqs := h.api.requests()
+	for _, r := range reqs {
+		if strings.Contains(r.raw, "rounded to two decimals") || strings.Contains(r.raw, "equals key") || strings.Contains(r.raw, "<notes") ||
+			strings.Contains(r.raw, `"name":"remember"`) || strings.Contains(r.raw, "Notes:") {
+			t.Fatalf("a task without notes:\n%s", r.raw)
+		}
+	}
+	if s := pinkyText(t, reqs[1]); !strings.HasPrefix(s, "Pinky's guide to Calculator") {
+		t.Fatalf("no guide after Calculator's first screen:\n%s", s)
 	}
 }
 
@@ -598,7 +648,12 @@ func TestPromptCost(t *testing.T) {
 		m.Add(Said, s, "")
 	}
 	m.Add(Learned, "Orders are under the 「我的」 tab, then 「全部订单」", "Meituan")
-	five := utf8.RuneCountInString(notes(m.List()))
+	first, later := splitNotes(m.List())
+	if len(first) != 5 || len(later) != 1 {
+		t.Fatalf("the note about Meituan does not wait for Meituan: %+v, %+v", first, later)
+	}
+	five := utf8.RuneCountInString(notes(first))
+	meituan := utf8.RuneCountInString(appNotes("Meituan", later))
 	var most, total int
 	all := guides.All()
 	for _, g := range all {
@@ -608,15 +663,574 @@ func TestPromptCost(t *testing.T) {
 	}
 	t.Logf("system prompt %d characters; notes' rules add %d", base, withMemory-base)
 	t.Logf("remember tool: %d characters", len(toolJSON))
-	t.Logf("six notes: %d characters; the most notes a task sends: %d", five, MaxNotesChars)
+	t.Logf("five said notes in the first message: %d characters, at most %d of notes there", five, MaxNotesChars)
+	t.Logf("the Meituan note after Meituan's first screen: %d characters, at most %d of notes for each app", meituan, MaxAppNotesChars)
 	t.Logf("guides: %d, %d characters on average, %d at most, once a task each", len(all), total/len(all), most)
 	if d := withMemory - base; d > 700 {
 		t.Errorf("the notes' rules add %d characters", d)
+	}
+	// What the notes about an app add besides themselves: once for each
+	// app with notes that a task shows.
+	if d := meituan - utf8.RuneCountInString("- "+later[0].Text); d > 200 {
+		t.Errorf("the notes about an app add %d characters to them", d)
 	}
 	if len(toolJSON) > 1500 {
 		t.Errorf("remember is %d characters", len(toolJSON))
 	}
 	if most > guides.MaxBody+300 {
 		t.Errorf("a guide of %d characters", most)
+	}
+}
+
+// The notes a task starts with: said ones, and learned ones about no app
+// or an app Pinky cannot tell for sure, go in the first message; learned
+// ones about an app it can tell wait for that app's first screen.
+func TestSplitNotes(t *testing.T) {
+	list := []Memory{
+		{ID: "1", Kind: Said, Text: "Likes oat milk"},
+		{ID: "2", Kind: Learned, Text: "Swipe down for search"},
+		{ID: "3", Kind: Learned, Text: "Search dishes by name", App: "Dinely"},     // no guide knows the name
+		{ID: "4", Kind: Learned, Text: "Chats are the first tab", App: "微信"},       // WeChat's guide does
+		{ID: "5", Kind: Learned, Text: "Directions are in the sheet", App: "Maps"}, // Apple Maps on the iPhone, Google Maps on Android
+		{ID: "6", Kind: Learned, Text: "Reorder from the Orders tab", App: "Dinely", AppID: demo.Dinely},
+		{ID: "7", Kind: Learned, Text: "The equals key is labelled equals", App: "calculator"},
+		{ID: "8", Kind: Said, Text: "Uses WeChat for work", App: "WeChat"},
+	}
+	first, later := splitNotes(list)
+	ids := func(l []Memory) string {
+		var s []string
+		for _, m := range l {
+			s = append(s, m.ID)
+		}
+		return strings.Join(s, ",")
+	}
+	if got := ids(first); got != "1,2,3,5,8" {
+		t.Errorf("first message: %s", got)
+	}
+	if got := ids(later); got != "4,6,7" {
+		t.Errorf("wait for their app: %s", got)
+	}
+}
+
+// Two apps are one by id, by name with case and spaces aside, or by their
+// guide: an app's names in several languages and its ids on both kinds of
+// phone.
+func TestSameApp(t *testing.T) {
+	for _, c := range []struct {
+		a, b screen.App
+		want bool
+	}{
+		{screen.App{Name: "Calculator", ID: demo.Calc}, screen.App{Name: "Calculator", ID: demo.Calc}, true},
+		{screen.App{Name: "Dinely", ID: demo.Dinely}, screen.App{Name: "Dinely Food", ID: "COM.DINELY.APP"}, true},
+		{screen.App{Name: "We Chat"}, screen.App{Name: "wechat", ID: "com.example.wechat"}, true},
+		{screen.App{Name: demo.Dinely}, screen.App{Name: "Dinely", ID: demo.Dinely}, true},
+		{screen.App{Name: "WeChat"}, screen.App{Name: "微信", ID: "com.tencent.mm"}, true},
+		{screen.App{Name: "微信", ID: "com.tencent.xin"}, screen.App{Name: "WeChat", ID: "com.tencent.mm"}, true},
+		{screen.App{Name: "计算器", ID: "com.miui.calculator"}, screen.App{Name: "Calculator"}, true},
+		{screen.App{Name: "计算器", ID: "com.example.calculator"}, screen.App{Name: "Calculator", ID: demo.Calc}, true},
+		{screen.App{Name: "Maps", ID: "com.google.android.apps.maps"}, screen.App{Name: "Google Maps", ID: "com.google.Maps"}, true},
+		{screen.App{Name: "Dinely", ID: demo.Dinely}, screen.App{Name: "Dinely", ID: "com.dinely.ios"}, true},
+		{screen.App{Name: "Dinely", ID: demo.Dinely}, screen.App{Name: "Chatter", ID: demo.Chatter}, false},
+		{screen.App{Name: "Maps", ID: "com.apple.Maps"}, screen.App{Name: "Google Maps", ID: "com.google.Maps"}, false},
+		{screen.App{Name: "Settings", ID: "com.android.settings"}, screen.App{Name: "Calculator", ID: demo.Calc}, false},
+		{screen.App{Name: "Notes", ID: "com.a.notes"}, screen.App{Name: "Notes Pro", ID: "com.b.notes"}, false},
+		{screen.App{}, screen.App{}, false},
+		{screen.App{}, screen.App{Name: "Calculator"}, false},
+	} {
+		if got := sameApp(c.a, c.b); got != c.want {
+			t.Errorf("sameApp(%+v, %+v) = %v", c.a, c.b, got)
+		}
+		if got := sameApp(c.b, c.a); got != c.want {
+			t.Errorf("sameApp(%+v, %+v) = %v", c.b, c.a, got)
+		}
+	}
+}
+
+// A learned note is about the app on the screen, or the app the task
+// showed by the name the model gives, with that app's id.
+func TestNoteApp(t *testing.T) {
+	calc := screen.App{Name: "Calculator", ID: demo.Calc}
+	dinely := screen.App{Name: "Dinely", ID: demo.Dinely}
+	notesB := screen.App{Name: "Notes", ID: "com.b.notes"}
+	ru := &run{}
+	ru.saw(calc)
+	ru.saw(screen.App{Name: "Clock"}) // no id: nothing to keep
+	ru.saw(screen.App{Name: "Notes", ID: "com.a.notes"})
+	ru.saw(notesB)
+	ru.saw(dinely)
+	ru.saw(calc)
+	ru.app = dinely
+	if len(ru.seen) != 4 || ru.seen[3] != calc {
+		t.Fatalf("seen: %+v", ru.seen)
+	}
+	for name, want := range map[string]screen.App{
+		"":           dinely,
+		"calculator": calc,
+		"计算器":        calc,
+		" Dinely ":   dinely,
+		"notes":      notesB,
+		"WeChat":     {Name: "WeChat"},
+		"Clock":      {Name: "Clock"},
+	} {
+		if got := ru.noteApp(name); got != want {
+			t.Errorf("noteApp(%q) = %+v, want %+v", name, got, want)
+		}
+	}
+	for i := range maxSeen + 5 {
+		ru.saw(screen.App{Name: "App", ID: "com.example." + strconv.Itoa(i)})
+	}
+	if len(ru.seen) != maxSeen || ru.noteApp("calculator") != (screen.App{Name: "calculator"}) {
+		t.Fatalf("seen: %+v", ru.seen)
+	}
+}
+
+// The notes about one app come newest first, as many as MaxAppNotesChars
+// holds.
+func TestAppNotesBudget(t *testing.T) {
+	if appNotes("Meituan", nil) != "" {
+		t.Fatal("notes of none")
+	}
+	var list []Memory
+	for i := range MaxMemories {
+		list = append(list, Memory{ID: strconv.Itoa(i), Kind: Learned, App: "Meituan",
+			Text: fmt.Sprintf("%02d %s", i, strings.Repeat("长", MaxMemoryChars-3))})
+	}
+	n := appNotes("Meituan", list)
+	body := n[strings.Index(n, "<notes app=\"Meituan\">\n"):]
+	lines := strings.Count(body, "\n- ")
+	if c := utf8.RuneCountInString(body); c > MaxAppNotesChars+40 || lines < 2 {
+		t.Fatalf("%d notes in %d characters", lines, c)
+	}
+	if !strings.Contains(body, "\n- 00 ") || !strings.Contains(body, fmt.Sprintf("\n- %02d ", lines-1)) || strings.Contains(body, fmt.Sprintf("\n- %02d ", lines)) {
+		t.Fatalf("not the newest first:\n%s", n)
+	}
+	if !strings.HasPrefix(n, `The person's notes for Pinky about "Meituan"`) || !strings.HasSuffix(n, "\n</notes>") {
+		t.Fatalf("notes:\n%s", n)
+	}
+}
+
+// A learned note about an app Pinky can tell follows the first screen of
+// that app, after its guide, once a task; notes about an app the task
+// never shows never go, and the others are in the first message.
+func TestAppNotesOnce(t *testing.T) {
+	h := newHarness(t)
+	mem, _ := OpenMemories("")
+	mem.Add(Said, "Likes results rounded to two decimals", "")
+	mem.Add(Learned, "Directions are in the sheet", "Maps")
+	mem.Add(Learned, "Search dishes by name", "Dinely")
+	mem.add(Learned, "Wi-Fi is the first switch", screen.App{Name: "Settings", ID: "com.android.settings"})
+	mem.add(Learned, "Reorder from the Orders tab", screen.App{Name: "Dinely", ID: demo.Dinely})
+	mem.Add(Learned, "The equals key is labelled equals", "Calculator")
+	mem.add(Learned, "Clear with AC before a new sum", screen.App{Name: "Calculator", ID: demo.Calc})
+	h.r.opt.Memories = mem
+	h.api.turns = []func(string, *http.Request) any{
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("l1", "phone_launch", map[string]any{"app": "Calculator"}))
+		},
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("l2", "phone_launch", map[string]any{"app": "Dinely"}))
+		},
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("l3", "phone_launch", map[string]any{"app": "Calculator"}))
+		},
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("f", finishName, map[string]any{"outcome": "done", "summary": "Done."}))
+		},
+	}
+	if st := h.run(t, Config{}, "Work out the tip"); st.End != Done {
+		t.Fatalf("status: %+v", st)
+	}
+	reqs := h.api.requests()
+	if len(reqs) != 4 {
+		t.Fatalf("%d requests", len(reqs))
+	}
+	first := pinkyText(t, reqs[0])
+	if !strings.Contains(first, "<notes>\n- (learned, Dinely) Search dishes by name\n- (learned, Maps) Directions are in the sheet\n- Likes results rounded to two decimals\n</notes>") {
+		t.Errorf("first message:\n%s", first)
+	}
+	for _, later := range []string{"Wi-Fi is the first switch", "Reorder from the Orders tab", "equals key", "Clear with AC", "<notes app="} {
+		if strings.Contains(first, later) {
+			t.Errorf("the first message has %q", later)
+		}
+	}
+	calc := pinkyText(t, reqs[1])
+	guide := strings.Index(calc, "Pinky's guide to Calculator")
+	if notes := strings.Index(calc, "<notes app=\"Calculator\">\n- Clear with AC before a new sum\n- The equals key is labelled equals\n</notes>"); guide < 0 || notes < guide {
+		t.Errorf("after Calculator's first screen:\n%s", calc)
+	}
+	if s := pinkyText(t, reqs[2]); !strings.HasPrefix(s, `The person's notes for Pinky about "Dinely"`) ||
+		!strings.HasSuffix(s, "<notes app=\"Dinely\">\n- Reorder from the Orders tab\n</notes>") {
+		t.Errorf("after Dinely's first screen:\n%s", s)
+	}
+	if s := pinkyText(t, reqs[3]); s != "" {
+		t.Errorf("after Calculator's second screen:\n%s", s)
+	}
+	for text, want := range map[string]int{
+		"Likes results rounded to two decimals": 1, "Directions are in the sheet": 1, "Search dishes by name": 1,
+		"Reorder from the Orders tab": 1, "The equals key is labelled equals": 1, "Clear with AC before a new sum": 1,
+		"Wi-Fi is the first switch": 0,
+	} {
+		if n := strings.Count(reqs[3].raw, text); n != want {
+			t.Errorf("%q is in the conversation %d times", text, n)
+		}
+	}
+}
+
+// The notes are those the person keeps as the task starts, in the words
+// they have when their app shows: a note deleted meanwhile goes nowhere,
+// and one kept meanwhile is for the next task.
+func TestAppNotesSnapshot(t *testing.T) {
+	h := newHarness(t)
+	mem, _ := OpenMemories("")
+	calc := screen.App{Name: "Calculator", ID: demo.Calc}
+	a, _ := mem.add(Learned, "Clear with AC before a new sum", calc)
+	b, _ := mem.add(Learned, "The equals key is labelled equals", calc)
+	h.r.opt.Memories = mem
+	h.api.turns = []func(string, *http.Request) any{
+		func(string, *http.Request) any {
+			if err := mem.Delete(a.ID); err != nil {
+				t.Error(err)
+			}
+			if err := mem.Edit(b.ID, "Equals is the last key"); err != nil {
+				t.Error(err)
+			}
+			if _, err := mem.add(Learned, "Percent is behind the arrow", calc); err != nil {
+				t.Error(err)
+			}
+			return message("tool_use", 1000, use("l1", "phone_launch", map[string]any{"app": "Calculator"}))
+		},
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("f", finishName, map[string]any{"outcome": "done", "summary": "Done."}))
+		},
+	}
+	h.run(t, Config{}, "Open Calculator")
+	s := pinkyText(t, h.api.requests()[1])
+	if !strings.Contains(s, "<notes app=\"Calculator\">\n- Equals is the last key\n</notes>") || strings.Contains(s, "Clear with AC") || strings.Contains(s, "Percent") {
+		t.Fatalf("after Calculator's first screen:\n%s", s)
+	}
+}
+
+// A continued task is one conversation: the notes about an app go once,
+// with the first screen of the app in whichever stretch shows it.
+func TestContinueAppNotes(t *testing.T) {
+	h := newHarness(t)
+	mem, _ := OpenMemories("")
+	mem.add(Learned, "Clear with AC before a new sum", screen.App{Name: "Calculator", ID: demo.Calc})
+	h.r.opt.Memories = mem
+	h.api.turns = []func(string, *http.Request) any{
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("f1", finishName, map[string]any{"outcome": "done", "summary": "Looked."}))
+		},
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("l1", "phone_launch", map[string]any{"app": "Calculator"}))
+		},
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("f2", finishName, map[string]any{"outcome": "done", "summary": "Opened it."}))
+		},
+	}
+	if st := h.run(t, Config{}, "Look at the phone"); st.End != Done {
+		t.Fatalf("status: %+v", st)
+	}
+	h.dev.Show("calc")
+	if err := h.r.Continue("pixel", "Now work out the tip"); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.wait(t); st.End != Done {
+		t.Fatalf("status: %+v", st)
+	}
+	reqs := h.api.requests()
+	if len(reqs) != 3 {
+		t.Fatalf("%d requests", len(reqs))
+	}
+	if strings.Contains(reqs[0].raw, "Clear with AC") {
+		t.Errorf("a stretch that never showed Calculator has its notes:\n%s", reqs[0].raw)
+	}
+	if s := pinkyText(t, reqs[1]); !strings.Contains(s, "<notes app=\"Calculator\">\n- Clear with AC before a new sum\n</notes>") {
+		t.Errorf("the continued stretch's first screen is Calculator's, without its notes:\n%s", s)
+	}
+	if n := strings.Count(reqs[2].raw, "Clear with AC before a new sum"); n != 1 {
+		t.Errorf("Calculator's notes are in the conversation %d times", n)
+	}
+}
+
+// The guide and notes of a screen that came as the task ended, before
+// another request, go with the first request of the stretch that
+// continues it.
+func TestCarriedAppNotes(t *testing.T) {
+	h := newHarness(t)
+	mem, _ := OpenMemories("")
+	mem.add(Learned, "Clear with AC before a new sum", screen.App{Name: "Calculator", ID: demo.Calc})
+	h.r.opt.Memories = mem
+	h.api.turns = []func(string, *http.Request) any{
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("l1", "phone_launch", map[string]any{"app": "Calculator"}))
+		},
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("f", finishName, map[string]any{"outcome": "done", "summary": "Done."}))
+		},
+	}
+	if st := h.run(t, Config{MaxSteps: 1}, "Open Calculator"); st.End != StepLimit || len(h.api.requests()) != 1 {
+		t.Fatalf("status: %+v", st)
+	}
+	if err := h.r.Continue("pixel", "Go on"); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.wait(t); st.End != Done {
+		t.Fatalf("status: %+v", st)
+	}
+	reqs := h.api.requests()
+	s := pinkyText(t, reqs[1])
+	guide := strings.Index(s, "Pinky's guide to Calculator")
+	if notes := strings.Index(s, "<notes app=\"Calculator\">\n- Clear with AC before a new sum\n</notes>"); guide < 0 || notes < guide {
+		t.Fatalf("the continued stretch lacks what followed Calculator's screen:\n%s", s)
+	}
+	g, _ := guides.For(demo.Calc, "")
+	if n, m := strings.Count(reqs[1].raw, g.Body[:40]), strings.Count(reqs[1].raw, "Clear with AC"); n != 1 || m != 1 {
+		t.Fatalf("the guide is in the conversation %d times, the notes %d", n, m)
+	}
+}
+
+// In a task an agent hands Pinky, the reminder that the notes are the
+// person's comes with notes that wait for their app too, and the agent's
+// summary leaves them out.
+func TestAgentTaskAppNotes(t *testing.T) {
+	h := newHarness(t, func(o *gateway.Options) { o.TrustNewAgents = true })
+	mem, _ := OpenMemories("")
+	mem.add(Learned, "Clear with AC before a new sum", screen.App{Name: "Calculator", ID: demo.Calc})
+	h.r.opt.Memories = mem
+	h.api.turns = []func(string, *http.Request) any{
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("l1", "phone_launch", map[string]any{"app": "Calculator"}))
+		},
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("f", finishName, map[string]any{"outcome": "done", "summary": "Opened Calculator."}))
+		},
+	}
+	a := h.agent(t, "claude-code", Config{}, true)
+	text, _ := a.call(t, "phone_task_run", map[string]any{"task": "Open Calculator"})
+	id := taskID(t, text)
+	end := a.waitEnd(t, id)
+	if !strings.HasPrefix(end, "done") {
+		t.Fatalf("end:\n%s", end)
+	}
+	reqs := h.api.requests()
+	if first := pinkyText(t, reqs[0]); !strings.Contains(first, agentNotes) || strings.Contains(first, "<notes") {
+		t.Errorf("first message:\n%s", first)
+	}
+	if s := pinkyText(t, reqs[1]); !strings.Contains(s, "<notes app=\"Calculator\">\n- Clear with AC before a new sum\n</notes>") {
+		t.Errorf("after Calculator's first screen:\n%s", s)
+	}
+	status, _ := a.call(t, "phone_task_status", map[string]any{"task_id": id})
+	for _, text := range []string{end, status} {
+		if strings.Contains(text, "Clear with AC") {
+			t.Errorf("the agent sees the notes:\n%s", text)
+		}
+	}
+}
+
+// A blocked app's screen is hidden from the task: neither its guide nor
+// the person's notes about it go to the model.
+func TestBlockedAppNotes(t *testing.T) {
+	h := newHarness(t, func(o *gateway.Options) {
+		o.Policy.AddApps(policy.CatBlocked, policy.CategoryEntries{IDs: []string{demo.Calc}})
+	})
+	mem, _ := OpenMemories("")
+	mem.add(Learned, "Clear with AC before a new sum", screen.App{Name: "Calculator", ID: demo.Calc})
+	h.r.opt.Memories = mem
+	h.dev.Show("calc")
+	h.api.turns = []func(string, *http.Request) any{
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("f", finishName, map[string]any{"outcome": "done", "summary": "Done."}))
+		},
+	}
+	h.run(t, Config{}, "Look at the phone")
+	raw := h.api.requests()[0].raw
+	if !strings.Contains(raw, "app: blocked app") || strings.Contains(raw, "Clear with AC") || strings.Contains(raw, "Pinky's guide to") {
+		t.Fatalf("first request:\n%s", raw)
+	}
+}
+
+// A learned note keeps the id of the app the task saw, from the
+// suggestion to the file, and the next task tells its app by it.
+func TestLearnedNoteAppID(t *testing.T) {
+	h := newHarness(t)
+	path := filepath.Join(t.TempDir(), "memory.json")
+	mem, err := OpenMemories(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.r.opt.Memories = mem
+	h.api.turns = []func(string, *http.Request) any{
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("l1", "phone_launch", map[string]any{"app": "Calculator"}))
+		},
+		func(string, *http.Request) any {
+			return message("tool_use", 1000,
+				use("r1", rememberName, map[string]any{"kind": "learned", "text": "Clear with AC before a new sum", "app": "计算器"}),
+				use("r2", rememberName, map[string]any{"kind": "learned", "text": "Chats are the first tab", "app": "WeChat"}),
+				use("r3", rememberName, map[string]any{"kind": "learned", "text": "The equals key is labelled equals"}))
+		},
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("f", finishName, map[string]any{"outcome": "done", "summary": "Done."}))
+		},
+	}
+	st := h.run(t, Config{}, "Open Calculator")
+	want := []Suggestion{
+		{Kind: Learned, Text: "Clear with AC before a new sum", App: "Calculator", AppID: demo.Calc},
+		{Kind: Learned, Text: "Chats are the first tab", App: "WeChat"},
+		{Kind: Learned, Text: "The equals key is labelled equals", App: "Calculator", AppID: demo.Calc},
+	}
+	if len(st.Suggested) != len(want) {
+		t.Fatalf("suggested: %+v", st.Suggested)
+	}
+	for i, w := range want {
+		if s := st.Suggested[i]; s.Kind != w.Kind || s.Text != w.Text || s.App != w.App || s.AppID != w.AppID {
+			t.Errorf("suggested %d: %+v, want %+v", i, s, w)
+		}
+		if err := h.r.Keep("pixel", i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, _ := os.ReadFile(path)
+	if strings.Count(string(data), `"app_id": "`+demo.Calc+`"`) != 2 || strings.Count(string(data), `"app_id"`) != 2 {
+		t.Fatalf("file:\n%s", data)
+	}
+	// WeChat's note has a name its guide knows, for both kinds of phone.
+	if first, later := splitNotes(mem.List()); len(first) != 0 || len(later) != 3 {
+		t.Fatalf("first message %+v; waiting %+v", first, later)
+	}
+}
+
+// memory.json keeps a learned note's app id through edits, and a file from
+// before there were ids reads as before.
+func TestMemoryFileAppID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.json")
+	old := `{"memories":[` +
+		`{"id":"a1","kind":"learned","text":"Orders are under the 「我的」 tab","app":"Meituan","created":"2026-11-20T08:00:00Z"},` +
+		`{"id":"b2","kind":"learned","text":"Reorder from the Orders tab","app":"Dinely","app_id":"com.dinely.app","created":"2026-11-21T08:00:00Z"}]}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := OpenMemories(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := m.List(); len(l) != 2 || l[1].App != "Meituan" || l[1].AppID != "" || l[0].App != "Dinely" || l[0].AppID != demo.Dinely {
+		t.Fatalf("read: %+v", l)
+	}
+	if err := m.Edit("b2", "Reorder from the Orders tab, then open the cart"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Edit("a1", "Orders are under the 「我的」 tab, then 「全部订单」"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if strings.Count(string(data), `"app_id": "com.dinely.app"`) != 1 || strings.Count(string(data), `"app_id"`) != 1 {
+		t.Fatalf("file:\n%s", data)
+	}
+	m2, err := OpenMemories(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := m2.List(); l[0].AppID != demo.Dinely || l[0].Text != "Reorder from the Orders tab, then open the cart" || l[1].AppID != "" {
+		t.Fatalf("reopened: %+v", l)
+	}
+	if c, err := m2.add(Learned, "Clear with AC before a new sum", screen.App{Name: "Calculator", ID: demo.Calc}); err != nil || c.App != "Calculator" || c.AppID != demo.Calc {
+		t.Fatalf("add = %+v, %v", c, err)
+	}
+	if c, err := m2.add(Learned, "Swipe left for the next photo", screen.App{ID: "com.example.photos"}); err != nil || c.App != "com.example.photos" || c.AppID != "com.example.photos" {
+		t.Fatalf("add of an app with no name = %+v, %v", c, err)
+	}
+	if c, err := m2.add(Said, "Likes oat milk in coffee", screen.App{Name: "Calculator", ID: demo.Calc}); err != nil || c.App != "" || c.AppID != "" {
+		t.Fatalf("add of a said note = %+v, %v", c, err)
+	}
+}
+
+// Notes about an app are Pinky's own text, like guides: clearing old
+// results to save space leaves them.
+func TestClearOldKeepsNotes(t *testing.T) {
+	big := strings.Repeat("x", 40_000)
+	notes := appNotes("Calculator", []Memory{{Kind: Learned, Text: "Clear with AC before a new sum"}})
+	c := newClaude(Config{Provider: Anthropic, Model: "glm-5", BaseURL: "http://example.invalid"}, "k", http.DefaultClient, "s", nil)
+	c.history = append(c.history, anMessage{Role: "user", Content: []any{toolResult(result{id: "0", text: big}), anText{Type: "text", Text: notes}}})
+	for i := 1; i < 8; i++ {
+		c.history = append(c.history, anthropicUser(result{id: strconv.Itoa(i), text: big}))
+	}
+	c.clearOld()
+	if got := c.history[0].Content[0].(*anToolResult).Content[0].(anText).Text; got != cleared {
+		t.Fatalf("result 0: %.20q", got)
+	}
+	if got := c.history[0].Content[1].(anText).Text; got != notes {
+		t.Fatalf("notes: %.40q", got)
+	}
+
+	o := newOpenAI(Config{Provider: OpenAI, Model: "m"}, "k", http.DefaultClient, "s", nil)
+	o.history = append(o.history, oaMessage{Role: "assistant"}, oaMessage{Role: "tool", ToolCallID: "0", Content: big}, oaMessage{Role: "user", Content: notes})
+	for i := 1; i < 8; i++ {
+		o.history = append(o.history, oaMessage{Role: "assistant"}, oaMessage{Role: "tool", ToolCallID: strconv.Itoa(i), Content: big})
+	}
+	o.clearOld()
+	// history[0] is the system prompt.
+	if o.history[2].Content != cleared || o.history[3].Content != notes {
+		t.Fatalf("result 0: %.20q; notes: %.40q", o.history[2].Content, o.history[3].Content)
+	}
+}
+
+// A request that failed or was stopped stays in the conversation, and the
+// next one adds to it: the guide and notes it had do not go again when the
+// task continues.
+func TestGuideAfterFailedRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  End
+	}{{"failed", Error}, {"stopped", Stopped}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			mem, _ := OpenMemories("")
+			mem.add(Learned, "Clear with AC before a new sum", screen.App{Name: "Calculator", ID: demo.Calc})
+			h.r.opt.Memories = mem
+			asked := make(chan struct{})
+			h.api.turns = []func(string, *http.Request) any{
+				func(string, *http.Request) any {
+					return message("tool_use", 1000, use("l1", "phone_launch", map[string]any{"app": "Calculator"}))
+				},
+				func(_ string, r *http.Request) any {
+					if tc.end == Error {
+						// post does not try a 400 again.
+						return apiFailure{400, `{"type":"error","error":{"type":"invalid_request_error","message":"Try again later"}}`}
+					}
+					close(asked)
+					<-r.Context().Done()
+					return nil
+				},
+				func(string, *http.Request) any {
+					return message("tool_use", 1000, use("f", finishName, map[string]any{"outcome": "done", "summary": "Done."}))
+				},
+			}
+			if err := h.r.Start(Config{}, "pixel", "Open Calculator"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.end == Stopped {
+				<-asked
+				h.g.Stop("pixel")
+				h.r.Stop("pixel")
+			}
+			if st := h.wait(t); st.End != tc.end || !st.Continuable {
+				t.Fatalf("status: %+v", st)
+			}
+			if err := h.r.Continue("pixel", "Go on"); err != nil {
+				t.Fatal(err)
+			}
+			if st := h.wait(t); st.End != Done {
+				t.Fatalf("status: %+v", st)
+			}
+			reqs := h.api.requests()
+			last := reqs[len(reqs)-1]
+			alternates(t, last)
+			g, _ := guides.For(demo.Calc, "")
+			if n, m := strings.Count(last.raw, g.Body[:40]), strings.Count(last.raw, "Clear with AC"); n != 1 || m != 1 {
+				t.Fatalf("the guide is in the conversation %d times, the notes %d", n, m)
+			}
+		})
 	}
 }

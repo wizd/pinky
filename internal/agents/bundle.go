@@ -165,14 +165,55 @@ func WriteBundle(w io.Writer, o BundleOptions) error {
 // bundleApp is an app that installs MCP bundles: Claude Desktop.
 type bundleApp struct {
 	macID string // its bundle id, which macOS opens the bundle with
+	// winName is a word of the app's name, program or app id on Windows
+	// (in any case), by which Pinky tells that Windows opens bundles with
+	// it.
+	winName string
+}
+
+// opensOnWindows reports whether Windows opens .mcpb files with the app:
+// whether one of the names Windows gives the app it opens them with
+// mentions it. Any other answer, such as no app, Windows' Open with dialog
+// or Notepad, is not the app, as rundll32 would open the bundle there, or
+// nowhere, and still report no error. A path's part in the home folder
+// does not count: C:\Users\Claude holds the person's name.
+func (app *bundleApp) opensOnWindows(e *Env) bool {
+	if e.OpensWith == nil || app.winName == "" {
+		return false
+	}
+	o := e.OpensWith(".mcpb")
+	word := strings.ToLower(app.winName)
+	for _, name := range []string{o.Name, o.Program, o.AppID} {
+		if strings.Contains(strings.ToLower(belowHome(e.Home, name)), word) {
+			return true
+		}
+	}
+	return false
+}
+
+// belowHome is path without the home folder it starts with, if it does:
+// C:\Users\Claude\AppData\Local\… is AppData\Local\…. Windows' paths
+// ignore case, and either slash parts them.
+func belowHome(home, path string) string {
+	home = strings.TrimRight(home, `\/`)
+	if home == "" || len(path) <= len(home) || !strings.EqualFold(path[:len(home)], home) {
+		return path
+	}
+	if c := path[len(home)]; c != '\\' && c != '/' {
+		return path
+	}
+	return path[len(home)+1:]
 }
 
 // openBundle writes Pinky's MCP bundle for this computer, which starts
 // this Pinky, into Pinky's folder, and opens it in the app, which asks the
-// person to install it.
-func (s *Setup) openBundle(ctx context.Context, app *bundleApp) (string, error) {
+// person to install it. On Windows it opens the bundle only when Windows
+// opens .mcpb files with the app, which Claude Desktop from the Microsoft
+// Store doesn't register for: then it reports byHand, and no error, for
+// the person to drag the bundle into the app.
+func (s *Setup) openBundle(ctx context.Context, app *bundleApp) (path string, byHand bool, err error) {
 	if s.Dir == "" {
-		return "", errors.New("Pinky has no folder for its extension")
+		return "", false, errors.New("Pinky has no folder for its extension")
 	}
 	o := s.Bundle
 	o.Command, o.GOOS = s.Server.Command, s.Env.GOOS
@@ -181,17 +222,20 @@ func (s *Setup) openBundle(ctx context.Context, app *bundleApp) (string, error) 
 	}
 	var b bytes.Buffer
 	if err := WriteBundle(&b, o); err != nil {
-		return "", err
+		return "", false, err
 	}
-	path := filepath.Join(s.Dir, "Pinky.mcpb")
+	path = filepath.Join(s.Dir, "Pinky.mcpb")
 	if err := writeFile(path, b.Bytes()); err != nil {
-		return "", err
+		return "", false, err
 	}
 	name, args := "xdg-open", []string{path}
 	switch s.Env.GOOS {
 	case "darwin":
 		name, args = "/usr/bin/open", []string{"-b", app.macID, path}
 	case "windows":
+		if !app.opensOnWindows(s.Env) {
+			return path, true, nil
+		}
 		name, args = "rundll32.exe", []string{"url.dll,FileProtocolHandler", path}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -201,7 +245,7 @@ func (s *Setup) openBundle(ctx context.Context, app *bundleApp) (string, error) 
 		if msg == "" {
 			msg = err.Error()
 		}
-		return path, fmt.Errorf("Pinky could not open its extension in the app (%s); drag %s into the app's Settings › Extensions", msg, path)
+		return path, false, fmt.Errorf("Pinky could not open its extension in the app (%s); drag %s into the app's Settings › Extensions", msg, path)
 	}
-	return path, nil
+	return path, false, nil
 }
