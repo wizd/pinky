@@ -1,4 +1,5 @@
 import Foundation
+import Photos
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
@@ -19,6 +20,11 @@ struct FileTransferView: View {
         case file(String?)
     }
 
+    private enum Destination: String {
+        case files = "ios-local-files"
+        case photos = "ios-photos"
+    }
+
     var body: some View {
         Form {
             if enrollment != nil {
@@ -35,7 +41,7 @@ struct FileTransferView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if item.sender == "agent" && item.state == "ready" {
-                            Button("Receive in Files") { receiving = item }
+                            Button("Receive file") { receiving = item }
                                 .buttonStyle(.borderless)
                         } else if item.sender == "phone" && item.state == "waiting" {
                             Button("Choose a file to send") { choose(.file(item.id)) }
@@ -79,10 +85,17 @@ struct FileTransferView: View {
         } onCancellation: {
             picker = nil
         }
-        .alert("Receive in Files", isPresented: Binding(
+        .confirmationDialog("Receive file", isPresented: Binding(
             get: { receiving != nil }, set: { if !$0 { receiving = nil } }
         ), presenting: receiving) { item in
-            Button("Save in Pinky") { receive(item) }
+            if let saved = receipt(for: item) {
+                Button("Confirm delivery") { receive(item, to: saved.destination) }
+            } else {
+                Button("Save in Pinky") { receive(item, to: .files) }
+                if item.file?.isVideo == true {
+                    Button("Save video to Photos") { receive(item, to: .photos) }
+                }
+            }
             Button("Cancel", role: .cancel) {}
         } message: { item in
             Text(verbatim: item.file?.name ?? "")
@@ -158,27 +171,59 @@ struct FileTransferView: View {
         }
     }
 
-    private func receive(_ item: FileTransferItem) {
+    private func receipt(for item: FileTransferItem) -> (name: String, destination: Destination)? {
+        let defaults = UserDefaults.standard
+        if let saved = defaults.dictionary(forKey: item.receiptKey),
+           let name = saved["name"] as? String,
+           let location = saved["location"] as? String,
+           let destination = Destination(rawValue: location) {
+            return (name, destination)
+        }
+        if let name = defaults.string(forKey: item.receiptKey) {
+            return (name, .files)
+        }
+        return nil
+    }
+
+    private func receive(_ item: FileTransferItem, to destination: Destination) {
         guard let enrollment, let file = item.file else { return }
         work {
-            let receipt = "file-transfer.receipt." + item.id
-            if let saved = UserDefaults.standard.string(forKey: receipt) {
-                exportURL = URL.documentsDirectory.appendingPathComponent(saved)
+            let savedName: String
+            if let saved = receipt(for: item) {
+                guard saved.destination == destination else { throw CocoaError(.fileWriteUnknown) }
+                savedName = saved.name
             } else {
-                let stage = FileTransferDisk.temporary()
-                defer { try? FileManager.default.removeItem(at: stage) }
+                if destination == .photos {
+                    guard file.isVideo else { throw CocoaError(.fileReadCorruptFile) }
+                    guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else {
+                        throw FileTransferPhotosError.permissionDenied
+                    }
+                }
+                let directory = FileTransferDisk.temporary()
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                defer { try? FileManager.default.removeItem(at: directory) }
+                let stage = directory.appendingPathComponent(file.name)
                 let verified: FileTransferItem.File = try await FileTransferAPI.call(enrollment, "download", id: item.id, path: stage)
                 guard verified == file else { throw CocoaError(.fileReadCorruptFile) }
-                let saved = try FileTransferDisk.publish(stage, name: verified.name)
-                UserDefaults.standard.set(saved.lastPathComponent, forKey: receipt)
-                exportURL = saved
+                switch destination {
+                case .files:
+                    savedName = try FileTransferDisk.publish(stage, name: verified.name).lastPathComponent
+                case .photos:
+                    try await PHPhotoLibrary.shared().performChanges {
+                        PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: stage, options: nil)
+                    }
+                    savedName = verified.name
+                }
+                UserDefaults.standard.set(
+                    ["name": savedName, "location": destination.rawValue], forKey: item.receiptKey
+                )
             }
-            guard let exportURL else { throw CocoaError(.fileNoSuchFile) }
+            exportURL = destination == .files ? URL.documentsDirectory.appendingPathComponent(savedName) : nil
             let _: FileTransferItem = try await FileTransferAPI.call(
-                enrollment, "ack", id: item.id, location: "ios-local-files", name: exportURL.lastPathComponent
+                enrollment, "ack", id: item.id, location: destination.rawValue, name: savedName
             )
-            UserDefaults.standard.removeObject(forKey: receipt)
             items = try await FileTransferAPI.call(enrollment, "list")
+            UserDefaults.standard.removeObject(forKey: item.receiptKey)
         }
     }
 
@@ -199,6 +244,11 @@ private struct FileTransferItem: Decodable, Identifiable, Sendable {
         let name: String
         let size: Int64
         let sha256: String
+
+        var isVideo: Bool {
+            let ext = (name as NSString).pathExtension
+            return UTType(filenameExtension: ext)?.conforms(to: .movie) == true
+        }
     }
 
     let id: String
@@ -206,6 +256,8 @@ private struct FileTransferItem: Decodable, Identifiable, Sendable {
     let state: String
     let job: String?
     let file: File?
+
+    var receiptKey: String { "file-transfer.receipt." + id }
 
     var stateLabel: LocalizedStringKey {
         switch state {
@@ -215,6 +267,14 @@ private struct FileTransferItem: Decodable, Identifiable, Sendable {
         case "cancelled": "Cancelled"
         default: "File unavailable"
         }
+    }
+}
+
+private enum FileTransferPhotosError: LocalizedError {
+    case permissionDenied
+
+    var errorDescription: String? {
+        String(localized: "Allow Pinky to add to Photos in Settings, then try again.")
     }
 }
 

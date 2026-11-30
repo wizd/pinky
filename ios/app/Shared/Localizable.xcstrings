@@ -120,21 +120,42 @@
         }
       }
     },
-    "Receive in Files": {
+    "Receive file": {
       "comment": "File transfer screen and actions.",
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "「ファイル」に受信"
+            "value": "ファイルを受信"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "接收到系统文件"
+            "value": "接收文件"
           }
         }
+      }
+    },
+    "Save video to Photos": {
+      "comment": "Save a received video in the iOS Photos library.",
+      "localizations": {
+        "ja": { "stringUnit": { "state": "translated", "value": "動画を「写真」に保存" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "将视频存入「照片」" } }
+      }
+    },
+    "Confirm delivery": {
+      "comment": "Retry reporting a completed save to the sender.",
+      "localizations": {
+        "ja": { "stringUnit": { "state": "translated", "value": "受信を確認" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "确认交付" } }
+      }
+    },
+    "Allow Pinky to add to Photos in Settings, then try again.": {
+      "comment": "The user has not authorized adding to the Photos library.",
+      "localizations": {
+        "ja": { "stringUnit": { "state": "translated", "value": "「設定」で Pinky に「写真」への追加を許可してから、もう一度お試しください。" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请在「设置」中允许 Pinky 添加到「照片」，然后重试。" } }
       }
     },
     "Save in Pinky": {

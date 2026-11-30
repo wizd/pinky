@@ -34,10 +34,15 @@ for one phone and one Agent client.
 Configure the Agent's stdio MCP server with an absolute path to
 `pinky-files` and the arguments `mcp -enrollment /path/to/agent.json`.
 Use `phone_file_send` with a file path on that Agent host. On the phone,
-refresh the transfer screen and confirm **Receive in Files**. On iPhone,
-the result appears under Files › On My iPhone › Pinky. On Android, it
-appears under Downloads › Pinky. The phone can export another copy
-through the system document picker.
+refresh the transfer screen. On iPhone, choose **Receive file** and
+**Save in Pinky** to keep the original under Files › On My iPhone › Pinky.
+For a video, choose **Save video to Photos** to add it to the system
+library. Pinky asks only for permission to add to the library. Once
+Photos confirms the save, the sender receives `delivery.location=ios-photos`.
+If sending the receipt fails, **Confirm delivery** retries it without
+adding another copy. On Android, a received file appears under
+Downloads › Pinky. The phone can export another copy through the
+system document picker.
 
 For the other direction, call `phone_file_request`, refresh the phone,
 and choose an original in the system selector, or use **Send a file**

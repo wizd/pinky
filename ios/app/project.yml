@@ -95,6 +95,7 @@ targets:
         NSSupportsLiveActivities: true
         UIBackgroundModes: [audio]
         NSFaceIDUsageDescription: Pinky asks for Face ID before it goes ahead with a step you approve.
+        NSPhotoLibraryAddUsageDescription: Pinky adds a received video to Photos when you choose to save it there.
         # Voice input in the task box (App/Dictation.swift).
         NSSpeechRecognitionUsageDescription: Pinky turns what you say into the task you give it, on this iPhone when it can.
         NSMicrophoneUsageDescription: Pinky listens while you speak a task, after you tap the microphone.

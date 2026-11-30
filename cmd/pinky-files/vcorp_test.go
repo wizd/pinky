@@ -145,12 +145,12 @@ const server = express().post('/continue', (_req,res) => {
 		}
 		return out
 	}
-	original := filepath.Join(dir, "original.zip")
+	original := filepath.Join(dir, "original.mp4")
 	if err := os.WriteFile(original, []byte("cross-repo original file"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var sent filetransfer.Item
-	if err := json.Unmarshal(sandbox(local.First, "send", "mb_0123456789abcdef", "original.zip"), &sent); err != nil {
+	if err := json.Unmarshal(sandbox(local.First, "send", "mb_0123456789abcdef", "original.mp4"), &sent); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := other.Get(ctx, sent.ID); err == nil {
@@ -160,8 +160,16 @@ const server = express().post('/continue', (_req,res) => {
 	if _, err := p.Download(ctx, sent.ID, staged); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Acknowledge(ctx, sent.ID, filetransfer.Delivery{Name: "original.zip", Location: "ios-local-files"}); err != nil {
+	receipt := filetransfer.Delivery{Name: "original.mp4", Location: "ios-photos"}
+	if _, err := p.Acknowledge(ctx, sent.ID, receipt); err != nil {
 		t.Fatal(err)
+	}
+	var delivered filetransfer.Item
+	if err := json.Unmarshal(sandbox(local.First, "status", "mb_0123456789abcdef", sent.ID), &delivered); err != nil {
+		t.Fatal(err)
+	}
+	if delivered.State != "delivered" || delivered.Delivery == nil || *delivered.Delivery != receipt {
+		t.Fatalf("sandbox did not receive the Photos delivery receipt: %+v", delivered)
 	}
 	want, err := a.Create(ctx, filetransfer.Phone)
 	if err != nil {
