@@ -1,5 +1,8 @@
 # System file transfer
 
+For a comparison with Maker browser transfers and desktop Pinky tools, see
+[the file transfer guide (Chinese)](file-sync-guide.zh-CN.md).
+
 `pinky-files` is a separate relay and Agent MCP server. The phone clients
 are under Settings › File transfer. Both directions use the same format
 for original file bytes and require an explicit choice on the phone.
@@ -102,5 +105,6 @@ The Android 15 x86_64 emulator passed a foreground ZIP round trip using
 the stdio MCP client, the relay, and the actual Android system picker.
 The ZIP appeared in Downloads › Pinky and the picker could select it
 for the return trip. Both copies matched the source SHA-256. The
-emulator reached a loopback test relay through `adb reverse`. iPhone
-build and device acceptance are pending a Mac with Xcode and a phone.
+emulator reached a loopback test relay through `adb reverse`. An unsigned
+iPhone device build succeeded. Signed installation and iPhone device
+acceptance are pending.

@@ -433,20 +433,20 @@ Returns `settled` with `matched: true` or `matched: false` and the screen change
 
 ### phone_files
 
-Copies files between the phone's Pinky folder (`/sdcard/Pinky` on Android, the only place on the phone agents may reach) and a folder on the computer, `<data>/files/<phone id>/`, which the result names. Agents read and write that folder with their own file tools; agents that cannot (on another computer, over HTTP) upload files into it. Needs a `phone_connect` lease like the other tools. An iPhone has no Pinky folder: there `list` and `upload` work on the computer's folder only, for apps to install with `phone_app`, and `pull` and `push` return `unsupported`.
+Copies files between the phone's Pinky folder (`/sdcard/Pinky` on Android, the only place on the phone agents may reach) and a folder on the computer, `<data>/files/<phone id>/`, which the result names. Agents read and write that folder with their own file tools; agents that cannot (on another computer, over HTTP) upload files into it. Needs a `phone_connect` lease like the other tools. On iPhone, `list` and `upload` use the computer's folder, `push` imports images into Photos on supported devices, and `clipboard` puts one image on the phone's clipboard. For general iPhone files, see [the file transfer guide (Chinese)](notes/file-sync-guide.zh-CN.md).
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
-| `action` | `list` \| `pull` \| `push` \| `upload` | `list` (default) shows both sides; `pull` copies from the phone; `push` copies to the phone; `upload` saves a file the agent sends in the computer's folder. With `content` and no `action`, `upload` |
+| `action` | `list` \| `pull` \| `push` \| `upload` \| `clipboard` | `list` (default) shows both sides; `pull` copies from the phone; `push` copies to the phone; `upload` saves a file the agent sends in the computer's folder; `clipboard` copies one image to the iPhone clipboard. With `content` and no `action`, `upload` |
 | `paths` | string[] | Files or folders, relative to the Pinky folder. Default: everything; for `push`, the files that are new or changed on the computer. For `upload`: the one file's name, such as `photo.jpg` or `Pictures/photo.jpg` |
 | `content` | string | For `upload`: the file's bytes in base64 (standard or URL alphabet, padding and line breaks optional, or a `data:…;base64,` URL), up to 10 MB |
 | `replace` | boolean | For `upload`: replace a different file of the same name |
-| `intent` | string | For `push`: one sentence on why, shown on the approval panel |
+| `intent` | string | For `push` or `clipboard`: one sentence on why, shown on the approval panel |
 | `approval_id` | string | From `approval_pending`: repeat the same call with it |
 
 The result lists the folder, then one line per file: `path · size · modified · where`, where `where` is `both` (same size and time), `phone`, `computer` or `differs`. `pull` and `push` list the files they copied and skip files that are the same on both sides; copied files keep their modification time.
 
-- `push` asks the person first (rule `Files`), like an Ask action: up to 45 s, then `approval_pending`. "Allow for this task" covers later pushes in the task. Read-only mode refuses it (`blocked_by_policy`, rule `Read-only`), and read-only and watch-only agents get `scope_denied`: they may only list and pull.
+- `push` and `clipboard` ask the person first (rule `Files`), like an Ask action: up to 45 s, then `approval_pending`. "Allow for this task" covers later pushes in the task. Read-only mode refuses it (`blocked_by_policy`, rule `Read-only`), and read-only and watch-only agents get `scope_denied`: they may only list and pull.
 - Paths that leave the folder (`..`, absolute paths) are `invalid_argument`; files that are not there are `not_found`. Symbolic links in the computer's folder are not copied, and a pull replaces a link in its way instead of writing through it.
 - Each call is a step in the task's history ("Copied 2 files from the phone: a.txt, b.png").
 - Files pushed to Android show in the phone's gallery and photo pickers: Pinky asks the media scanner for them on Android 10 and earlier, and later versions find them by themselves.
