@@ -120,6 +120,23 @@
         }
       }
     },
+    "Receive all": {
+      "comment": "File transfer action to receive every ready file without confirmation.",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべて受信"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接收全部"
+          }
+        }
+      }
+    },
     "Receive file": {
       "comment": "File transfer screen and actions.",
       "localizations": {

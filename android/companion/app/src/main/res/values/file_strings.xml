@@ -7,6 +7,7 @@
     <string name="file_save_copy">Save a copy elsewhere</string>
     <string name="file_forget_pairing">Forget file pairing</string>
     <string name="file_working">Transferring…</string>
+    <string name="file_receive_all">Receive all (%1$d)</string>
     <string name="file_receive">Receive in Files</string>
     <string name="file_receive_question">Save “%1$s” in Downloads/Pinky?</string>
     <string name="file_save">Save in Pinky</string>

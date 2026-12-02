@@ -7,6 +7,7 @@
     <string name="file_save_copy">将副本存到其他位置</string>
     <string name="file_forget_pairing">忘记文件配对</string>
     <string name="file_working">正在传输…</string>
+    <string name="file_receive_all">接收全部（%1$d）</string>
     <string name="file_receive">接收到系统文件</string>
     <string name="file_receive_question">将「%1$s」保存到「下载/Pinky」？</string>
     <string name="file_save">保存到 Pinky</string>

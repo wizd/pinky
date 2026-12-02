@@ -9,7 +9,6 @@ struct FileTransferView: View {
     @State private var items: [FileTransferItem] = []
     @State private var picker: Picker?
     @State private var showingPicker = false
-    @State private var receiving: FileTransferItem?
     @State private var busy = false
     @State private var status = ""
     @State private var exportURL: URL?
@@ -25,10 +24,26 @@ struct FileTransferView: View {
         case photos = "ios-photos"
     }
 
+    private var receivableItems: [FileTransferItem] {
+        items.filter { $0.sender == "agent" && $0.state == "ready" && $0.file != nil }
+    }
+
     var body: some View {
         Form {
             if enrollment != nil {
                 Button("Refresh") { refresh() }
+                if !receivableItems.isEmpty {
+                    Button {
+                        receiveAll()
+                    } label: {
+                        HStack {
+                            Text("Receive all")
+                            Spacer()
+                            Text("\(receivableItems.count)")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 if !vcorpPairing { Button("Send a file") { choose(.file(nil)) } }
                 ForEach(items) { item in
                     VStack(alignment: .leading) {
@@ -41,8 +56,18 @@ struct FileTransferView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if item.sender == "agent" && item.state == "ready" {
-                            Button("Receive file") { receiving = item }
-                                .buttonStyle(.borderless)
+                            if let saved = receipt(for: item) {
+                                Button("Confirm delivery") { receive(item, to: saved.destination) }
+                                    .buttonStyle(.borderless)
+                            } else if item.file?.isVideo == true {
+                                Button("Save video to Photos") { receive(item, to: .photos) }
+                                    .buttonStyle(.borderless)
+                                Button("Save in Pinky") { receive(item, to: .files) }
+                                    .buttonStyle(.borderless)
+                            } else {
+                                Button("Receive file") { receive(item, to: .files) }
+                                    .buttonStyle(.borderless)
+                            }
                         } else if item.sender == "phone" && item.state == "waiting" {
                             Button("Choose a file to send") { choose(.file(item.id)) }
                                 .buttonStyle(.borderless)
@@ -84,21 +109,6 @@ struct FileTransferView: View {
             }
         } onCancellation: {
             picker = nil
-        }
-        .confirmationDialog("Receive file", isPresented: Binding(
-            get: { receiving != nil }, set: { if !$0 { receiving = nil } }
-        ), presenting: receiving) { item in
-            if let saved = receipt(for: item) {
-                Button("Confirm delivery") { receive(item, to: saved.destination) }
-            } else {
-                Button("Save in Pinky") { receive(item, to: .files) }
-                if item.file?.isVideo == true {
-                    Button("Save video to Photos") { receive(item, to: .photos) }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { item in
-            Text(verbatim: item.file?.name ?? "")
         }
         .sheet(isPresented: $showingExport) {
             if let exportURL { FileTransferExport(url: exportURL) }
@@ -185,46 +195,82 @@ struct FileTransferView: View {
         return nil
     }
 
+    private func defaultDestination(for item: FileTransferItem) -> Destination {
+        if let saved = receipt(for: item) { return saved.destination }
+        return item.file?.isVideo == true ? .photos : .files
+    }
+
     private func receive(_ item: FileTransferItem, to destination: Destination) {
-        guard let enrollment, let file = item.file else { return }
+        guard let enrollment else { return }
         work {
-            let savedName: String
-            if let saved = receipt(for: item) {
-                guard saved.destination == destination else { throw CocoaError(.fileWriteUnknown) }
-                savedName = saved.name
-            } else {
-                if destination == .photos {
-                    guard file.isVideo else { throw CocoaError(.fileReadCorruptFile) }
-                    guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else {
-                        throw FileTransferPhotosError.permissionDenied
-                    }
-                }
-                let directory = FileTransferDisk.temporary()
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-                defer { try? FileManager.default.removeItem(at: directory) }
-                let stage = directory.appendingPathComponent(file.name)
-                let verified: FileTransferItem.File = try await FileTransferAPI.call(enrollment, "download", id: item.id, path: stage)
-                guard verified == file else { throw CocoaError(.fileReadCorruptFile) }
-                switch destination {
-                case .files:
-                    savedName = try FileTransferDisk.publish(stage, name: verified.name).lastPathComponent
-                case .photos:
-                    try await PHPhotoLibrary.shared().performChanges {
-                        PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: stage, options: nil)
-                    }
-                    savedName = verified.name
-                }
-                UserDefaults.standard.set(
-                    ["name": savedName, "location": destination.rawValue], forKey: item.receiptKey
-                )
-            }
-            exportURL = destination == .files ? URL.documentsDirectory.appendingPathComponent(savedName) : nil
-            let _: FileTransferItem = try await FileTransferAPI.call(
-                enrollment, "ack", id: item.id, location: destination.rawValue, name: savedName
-            )
+            try await receiveOne(item, to: destination, enrollment: enrollment)
             items = try await FileTransferAPI.call(enrollment, "list")
-            UserDefaults.standard.removeObject(forKey: item.receiptKey)
         }
+    }
+
+    private func receiveAll() {
+        guard let enrollment else { return }
+        let pending = receivableItems
+        guard !pending.isEmpty else { return }
+        work {
+            var completed = 0
+            do {
+                for (index, item) in pending.enumerated() {
+                    if let name = item.file?.name {
+                        status = "\(index + 1)/\(pending.count) · \(name)"
+                    }
+                    try await receiveOne(item, to: defaultDestination(for: item), enrollment: enrollment)
+                    completed += 1
+                }
+                status = ""
+                items = try await FileTransferAPI.call(enrollment, "list")
+            } catch {
+                if completed > 0,
+                   let refreshed: [FileTransferItem] = try? await FileTransferAPI.call(enrollment, "list") {
+                    items = refreshed
+                }
+                throw error
+            }
+        }
+    }
+
+    private func receiveOne(_ item: FileTransferItem, to destination: Destination, enrollment: String) async throws {
+        guard let file = item.file else { return }
+        let savedName: String
+        if let saved = receipt(for: item) {
+            guard saved.destination == destination else { throw CocoaError(.fileWriteUnknown) }
+            savedName = saved.name
+        } else {
+            if destination == .photos {
+                guard file.isVideo else { throw CocoaError(.fileReadCorruptFile) }
+                guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else {
+                    throw FileTransferPhotosError.permissionDenied
+                }
+            }
+            let directory = FileTransferDisk.temporary()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let stage = directory.appendingPathComponent(file.name)
+            let verified: FileTransferItem.File = try await FileTransferAPI.call(enrollment, "download", id: item.id, path: stage)
+            guard verified == file else { throw CocoaError(.fileReadCorruptFile) }
+            switch destination {
+            case .files:
+                savedName = try FileTransferDisk.publish(stage, name: verified.name).lastPathComponent
+            case .photos:
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: stage, options: nil)
+                }
+                savedName = verified.name
+            }
+            UserDefaults.standard.set(
+                ["name": savedName, "location": destination.rawValue], forKey: item.receiptKey
+            )
+        }
+        exportURL = destination == .files ? URL.documentsDirectory.appendingPathComponent(savedName) : nil
+        let _: FileTransferItem = try await FileTransferAPI.call(
+            enrollment, "ack", id: item.id, location: destination.rawValue, name: savedName
+        )
+        UserDefaults.standard.removeObject(forKey: item.receiptKey)
     }
 
     private func work(_ op: @escaping @MainActor () async throws -> Void) {

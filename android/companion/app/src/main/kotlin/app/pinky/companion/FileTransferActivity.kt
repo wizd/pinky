@@ -1,7 +1,6 @@
 package app.pinky.companion
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
@@ -60,6 +59,12 @@ class FileTransferActivity : Activity() {
             row(group, R.string.file_import_pairing) { pick(PICK_PAIRING, "application/json") }
         } else {
             row(group, R.string.file_refresh) { refresh(config) }
+            val pending = receivableItems()
+            if (pending.isNotEmpty()) {
+                group.addView(look.row(getString(R.string.file_receive_all, pending.size)) {
+                    if (!busy) receiveAll(config, pending)
+                }.view, look.matchWrap())
+            }
             if (!JSONObject(config).optBoolean("vcorp")) row(group, R.string.file_send) { choose(null) }
             for (i in 0 until items.length()) addItem(group, config, items.getJSONObject(i))
             lastSaved?.let { uri ->
@@ -107,11 +112,7 @@ class FileTransferActivity : Activity() {
         if (name != null) group.addView(look.note(name), look.matchWrap())
         when {
             state == "ready" && fromAgent && file != null -> row(group, R.string.file_receive) {
-                AlertDialog.Builder(this).setTitle(R.string.file_receive)
-                    .setMessage(getString(R.string.file_receive_question, name))
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(R.string.file_save) { _, _ -> receive(config, id, file) }
-                    .show()
+                receive(config, id, file)
             }
             state == "waiting" && !fromAgent -> row(group, R.string.file_choose) { choose(id) }
             else -> {
@@ -221,7 +222,63 @@ class FileTransferActivity : Activity() {
         done
     }
 
+    private fun receivableItems(): List<Pair<String, JSONObject>> {
+        val out = ArrayList<Pair<String, JSONObject>>()
+        for (i in 0 until items.length()) {
+            val item = items.getJSONObject(i)
+            val file = item.optJSONObject("file") ?: continue
+            if (item.getString("sender") == "agent" && item.getString("state") == "ready") {
+                out.add(item.getString("id") to file)
+            }
+        }
+        return out
+    }
+
     private fun receive(config: String, id: String, file: JSONObject) = work {
+        val saved = receiveOne(config, id, file)
+        val list = list(config)
+        val done: () -> Unit = { lastSaved = saved; items = list }
+        done
+    }
+
+    private fun receiveAll(config: String, pending: List<Pair<String, JSONObject>>) = work {
+        var lastUri: Uri? = null
+        var completed = 0
+        try {
+            pending.forEachIndexed { index, (id, file) ->
+                val label = "${index + 1}/${pending.size} · ${file.getString("name")}"
+                runOnUiThread {
+                    if (!isDestroyed) {
+                        note = label
+                        render()
+                    }
+                }
+                lastUri = receiveOne(config, id, file)
+                completed++
+            }
+            val list = list(config)
+            val done: () -> Unit = {
+                lastUri?.let { lastSaved = it }
+                note = ""
+                items = list
+            }
+            done
+        } catch (e: Exception) {
+            if (completed > 0) {
+                val refreshed = runCatching { list(config) }.getOrNull()
+                val savedUri = lastUri
+                runOnUiThread {
+                    if (!isDestroyed) {
+                        savedUri?.let { lastSaved = it }
+                        refreshed?.let { items = it }
+                    }
+                }
+            }
+            throw e
+        }
+    }
+
+    private fun receiveOne(config: String, id: String, file: JSONObject): Uri {
         val receipts = getSharedPreferences("file-transfer-receipts", MODE_PRIVATE)
         val saved = receipts.getString(id, null)?.let(Uri::parse) ?: run {
             val stage = File(cacheDir, "pinky-receive-${UUID.randomUUID()}")
@@ -241,9 +298,7 @@ class FileTransferActivity : Activity() {
         }
         call(config, "ack", id, name = displayName(saved), location = "android-downloads-pinky")
         receipts.edit().remove(id).apply()
-        val list = list(config)
-        val done: () -> Unit = { lastSaved = saved; items = list }
-        done
+        return saved
     }
 
     private fun publish(stage: File, name: String): Uri {
