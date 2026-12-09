@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -179,6 +180,35 @@ func TestDeviceFiles(t *testing.T) {
 	}
 	if err := d.Push(ctx, dir+"/sub folder", strings.NewReader("x"), 1, time.Now()); !errors.Is(err, driver.ErrNotFound) {
 		t.Errorf("Push over a folder = %v, want ErrNotFound", err)
+	}
+
+	// A picture shows in galleries and photo pickers: the media store has
+	// it, and not as pending, which only the shell that wrote it sees
+	// (GitHub issue #265).
+	gif, _ := base64.StdEncoding.DecodeString("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+	pic := dir + "/sub folder/照片.gif"
+	if err := d.Push(ctx, pic, bytes.NewReader(gif), int64(len(gif)), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	col := "is_pending" // from Android 10
+	if d.props.SDK < 29 {
+		col = "_id"
+	}
+	query := "content query --uri content://media/external/file --projection " + col +
+		" --where " + shellArg("_data LIKE '%/Pinky/"+pic+"'")
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		out, err := d.client.Shell(ctx, d.info.ID, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := strings.TrimSpace(string(out))
+		if strings.HasPrefix(row, "Row:") && !strings.Contains(row, "is_pending=1") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the media store has %q for %s, want it there and not pending", row, pic)
+		}
+		time.Sleep(300 * time.Millisecond)
 	}
 }
 

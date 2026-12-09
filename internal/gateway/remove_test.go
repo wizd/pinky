@@ -3,7 +3,9 @@ package gateway
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -308,6 +310,64 @@ func TestRemoveDevice(t *testing.T) {
 	if got := p3.callLog(); len(got) != 0 {
 		t.Errorf("a phone added back was forgotten at start: %q", got)
 	}
+}
+
+// TestRemoveDeviceHiddenLogged: a removed phone that the provider keeps
+// listing stays off the list, and the log says so at Info with what adds
+// it back, once, and again only when that changes, so that the diagnostics
+// of a phone that never shows up say why (GitHub DIYgod/pinky#296).
+func TestRemoveDeviceHiddenLogged(t *testing.T) {
+	var buf syncBuffer
+	p, _, _ := newTwoPhones()
+	g, err := New(Options{Providers: []driver.Provider{p}, Policy: testPolicy(t), DataDir: t.TempDir(), TrustNewAgents: true,
+		PollInterval: 5 * time.Millisecond, DiscoverEvery: 20 * time.Millisecond, NoScreenshots: true,
+		Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { g.Close() })
+	ctx := context.Background()
+	hidden := func(when string, want int, has ...string) {
+		t.Helper()
+		// The provider lists it discovery after discovery meanwhile.
+		time.Sleep(200 * time.Millisecond)
+		var lines []string
+		for _, line := range strings.Split(buf.String(), "\n") {
+			if strings.Contains(line, `msg="removed device hidden"`) {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != want {
+			t.Fatalf("%s: logged %q, want %d line(s)", when, lines, want)
+		}
+		for _, s := range append([]string{"device=mi"}, has...) {
+			if !strings.Contains(lines[want-1], s) {
+				t.Errorf("%s: logged %q, want %q in it", when, lines[want-1], s)
+			}
+		}
+		if got := ids(g); !slices.Equal(got, []string{"pixel"}) {
+			t.Errorf("%s: devices %q", when, got)
+		}
+	}
+	waitOpen(t, g, "mi")
+	if err := g.RemoveDevice(ctx, "mi", RemoveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	hidden("removed over Wi-Fi", 1, "connection=wifi", "plugging it in")
+
+	// Plugged in, it is back; removed on its cable, it stays off the list
+	// with a line of its own.
+	p.set(func(p *netProvider) { p.conn["mi"] = "usb" })
+	waitIDs(t, g, "mi", "pixel")
+	waitOpen(t, g, "mi")
+	if err := g.RemoveDevice(ctx, "mi", RemoveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	hidden("removed on its cable", 2, "connection=usb", "unplugging it")
+
+	// Over Wi-Fi again: what adds it back changed.
+	p.set(func(p *netProvider) { p.conn["mi"] = "wifi" })
+	hidden("over Wi-Fi again", 3, "connection=wifi", "plugging it in")
 }
 
 // TestRemoveDeviceAddBack: a removed phone is back when the person pairs it

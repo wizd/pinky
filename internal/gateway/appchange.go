@@ -197,8 +197,11 @@ func (g *Gateway) appTarget(ctx context.Context, l *lease, am driver.AppManager,
 	t.app, t.id = screen.App{ID: pkg.ID, Name: pkg.Name}, pkg.ID
 	t.name = appLabel(t.app)
 	// An install over an app the phone ships with is refused like an
-	// uninstall of it: the phone lists it as a system app.
-	if apps, err := g.driverOf(d).Apps(ctx); err == nil {
+	// uninstall of it: the phone lists it as a system app. An app the
+	// phone ships with is one in an old list too, so the list the driver
+	// has at once serves (appsNow): an iPhone's is not read again first
+	// (GitHub issue #276).
+	if apps, _, err := appsNow(ctx, g.driverOf(d)); err == nil {
 		for _, a := range apps {
 			if a.ID == pkg.ID && a.CloneOf == nil && a.System {
 				return t, systemApp(op, t.name)

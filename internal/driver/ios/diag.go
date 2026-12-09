@@ -108,7 +108,10 @@ type OrientationElement struct {
 // Orientation reads what OrientationReport describes. It only reads.
 func (d *Device) Orientation(ctx context.Context) (OrientationReport, error) {
 	var r OrientationReport
-	svc := d.infoSvc()
+	svc, err := d.infoService() // below iOS 27, or when it does not connect, there is none
+	if err != nil {
+		return r, err
+	}
 	disp, err := readDisplay(ctx, svc)
 	if err != nil {
 		return r, err

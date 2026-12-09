@@ -12,8 +12,10 @@ import (
 )
 
 // Checkups. A fake phone's checkup starts with the gateway's connection
-// items; an online Android phone then gets items drawn from what the fake
-// knows of it (its companion app), or the ones SetCheckup gave it.
+// items, after the computer's for an Android phone while the adb server
+// cannot reach a phone on the network (adbserver.go); an online Android
+// phone then gets items drawn from what the fake knows of it (its
+// companion app), or the ones SetCheckup gave it.
 
 // checkupDelay is how long a fake checkup takes at Speed 1.
 const checkupDelay = 1200 * time.Millisecond
@@ -27,13 +29,19 @@ func (a *API) Checkup(ctx context.Context, deviceID string) (gateway.CheckupView
 		return gateway.CheckupView{}, fmt.Errorf("fakeapi: no device %q: %w", deviceID, driver.ErrNotFound)
 	}
 	info, comp, set := d.info, d.companion, d.checkup
+	cut := info.Platform == driver.Android && a.serverCutOffLocked()
 	a.mu.Unlock()
 	select {
 	case <-ctx.Done():
 		return gateway.CheckupView{}, ctx.Err()
 	case <-time.After(time.Duration(float64(checkupDelay) / a.opt.Speed)):
 	}
-	v := gateway.CheckupView{DeviceID: info.ID, Platform: info.Platform, At: a.opt.Now(), Checks: gateway.ConnectionChecks(info)}
+	v := gateway.CheckupView{DeviceID: info.ID, Platform: info.Platform, At: a.opt.Now()}
+	if cut {
+		// What the computer lacks comes first, as from the gateway.
+		v.Checks = append(v.Checks, serverHostCheck)
+	}
+	v.Checks = append(v.Checks, gateway.ConnectionChecks(info)...)
 	if c, ok := gateway.WiFiCheck(info); ok {
 		v.Checks = append(v.Checks, c)
 	}
@@ -109,10 +117,12 @@ func companionCheck(cs driver.CompanionState) driver.Check {
 		c.Status, c.Fix = driver.CheckFail, driver.FixTurnOnCompanionByHand
 	case driver.CompanionMissing:
 		c.Status, c.Fix = driver.CheckFail, driver.FixInstallCompanion
-	case driver.CompanionOutdated, driver.CompanionPublicKey:
+	case driver.CompanionOutdated, driver.CompanionPublicKey, driver.CompanionSignedElsewhere:
 		c.Status, c.Fix = driver.CheckWarn, driver.FixUpdateCompanion
 	case driver.CompanionOldAndroid:
 		c.Status, c.Fix = driver.CheckSkip, driver.FixNewerAndroid
+	case driver.CompanionNewerElsewhere:
+		c.Status, c.Fix = driver.CheckWarn, driver.FixReinstallCompanionByHand
 	default:
 		c.Status = driver.CheckSkip
 	}
@@ -145,6 +155,17 @@ func (a *API) Unplug(deviceID string) {
 	d := a.device(deviceID)
 	if d != nil {
 		d.info.State, d.info.Setup, d.info.Detail = driver.StateOffline, "", ""
+	}
+	a.mu.Unlock()
+	a.emit(gateway.Event{Kind: gateway.EventDevices, DeviceID: deviceID})
+}
+
+// Reconnect brings a phone Unplug took offline back online, as when Pinky
+// reaches it again the way it was connected.
+func (a *API) Reconnect(deviceID string) {
+	a.mu.Lock()
+	if d := a.device(deviceID); d != nil {
+		d.info.State = driver.StateOnline
 	}
 	a.mu.Unlock()
 	a.emit(gateway.Event{Kind: gateway.EventDevices, DeviceID: deviceID})

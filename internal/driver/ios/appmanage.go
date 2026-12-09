@@ -237,8 +237,17 @@ func (d *Device) InstallPackage(ctx context.Context, paths []string) error {
 	if err != nil {
 		return d.gone(err)
 	}
-	slog.Info("installed an app", "device", d.info.ID, "app", p.ID, "version", p.Version, "took", time.Since(start).Round(time.Millisecond))
+	logInstalled(d.log, d.info.ID, p.ID, time.Since(start))
 	return nil
+}
+
+// logInstalled writes an install from the computer to the phone's log,
+// which is pinky.log, the log feedback carries into public issues. The
+// bundle id goes in app=, whose value telemetry.Redactor takes out, as in
+// every line of the log that names an app; the version stays out, as
+// words of the app's developer that the Redactor would leave in.
+func logInstalled(log *slog.Logger, device, app string, took time.Duration) {
+	logTo(log).Info("iphone: installed an app", "device", device, "app", app, "took", took.Round(time.Millisecond))
 }
 
 // UninstallApp implements driver.AppManager.
@@ -252,7 +261,11 @@ func (d *Device) UninstallApp(ctx context.Context, id string) error {
 // found by its executable in the app's bundle, as swiping it away ends it.
 // Its extensions (widgets, keyboards) run on.
 func (d *Device) StopApp(ctx context.Context, id string) error {
-	return d.gone(d.stopApp(ctx, id))
+	err := d.stopApp(ctx, id)
+	if err == nil {
+		d.stoppedApp(id) // its web page is gone (observe.go)
+	}
+	return d.gone(err)
 }
 
 func (d *Device) stopApp(ctx context.Context, id string) error {
@@ -321,15 +334,14 @@ func appProcesses(bundles []string, procs map[uint64]string) []uint64 {
 	return pids
 }
 
-// appsChanged has the app list read again after an install or uninstall.
+// appsChanged has the app list read again after an install or uninstall,
+// and drops a read of it that began before (appCatalog.invalidate).
 func (d *Device) appsChanged() {
-	d.svcMu.Lock()
+	d.appMu.Lock()
 	c := d.apps
-	d.svcMu.Unlock()
+	d.appMu.Unlock()
 	if c != nil {
-		c.mu.Lock()
-		c.at = time.Time{}
-		c.mu.Unlock()
+		c.invalidate()
 	}
 }
 
@@ -355,10 +367,11 @@ func (d *WDADevice) InstallPackage(ctx context.Context, paths []string) error {
 	if err != nil {
 		return err
 	}
+	start := time.Now()
 	err = installIPA(ctx, d.entry, a.File, p.Name)
 	d.appsChanged()
 	if err == nil {
-		slog.Info("installed an app", "device", d.info.ID, "app", p.ID, "version", p.Version)
+		logInstalled(d.log, d.info.ID, p.ID, time.Since(start))
 	}
 	return err
 }
@@ -387,8 +400,6 @@ func (d *WDADevice) appsChanged() {
 	c := d.apps
 	d.appMu.Unlock()
 	if c != nil {
-		c.mu.Lock()
-		c.at = time.Time{}
-		c.mu.Unlock()
+		c.invalidate()
 	}
 }

@@ -41,7 +41,10 @@ import (
 // that the phone's own tasks wait and its pill says a computer is using
 // it; the agent's calls fail with driver.BusyError while Pinky on the phone
 // holds it, and with driver.ErrStoppedOnPhone once the person pressed Stop
-// there. A service that on-phone mode keeps on stays on. Apps from before
+// there. A service that on-phone mode keeps on stays on: before the driver
+// turns off a service that does not answer and is still listed, it gives
+// the app a few seconds to answer again (companionKept), since its process
+// may be starting again, as after an update in place. Apps from before
 // claims (2026-11-12) work as before.
 //
 // Without the app, or when it is too old or does not answer, the driver
@@ -71,6 +74,13 @@ const (
 // for tests.
 var companionRest = 5 * time.Second
 
+// companionBack is how long the driver waits for the companion app to
+// answer again before it decides whether a service that does not answer,
+// and is still listed, stays on (companionKept): the app's process may be
+// starting again, as after an update in place, or be busy for a moment. A
+// variable for tests.
+var companionBack = 10 * time.Second
+
 // companionLink is a device's connection to its companion app.
 type companionLink struct {
 	mu      sync.Mutex // serializes turning the service on and off
@@ -84,6 +94,10 @@ type companionLink struct {
 	// failed is why the service did not come on the last time the driver
 	// tried, for CompanionState; nil once it came on.
 	failed error
+	// notUnlocked is set while failed says the phone has not been unlocked
+	// since it started (CompanionStartNotUnlocked), so that Locked can see
+	// it without taking mu, which turning the service on holds for seconds.
+	notUnlocked atomic.Bool
 	// manual: the phone took the driver's last change to
 	// enabled_accessibility_services without an error and did not keep it
 	// (vivo's OriginOS 6, issue #94), so only the person can turn the
@@ -121,6 +135,22 @@ type companionLink struct {
 	// the pill), so the agent's task must end; until the next one starts.
 	// lost: the claim ended that way, and claimed is out of date.
 	stopped, lost bool
+
+	// incompatible is the installed build that refused an update in place
+	// to the bundled build incompatibleWith as signed with another key
+	// (INSTALL_FAILED_UPDATE_INCOMPATIBLE) where Android did not show its
+	// key: CompanionState reports it as signed elsewhere while both are
+	// still the same (refusedInPlace). Under mu. Only memory keeps it: after
+	// a restart, the check of the installed APK's certificate tells again
+	// (checkSigner), and where that cannot read it, the next update in
+	// place finds out again.
+	incompatible, incompatibleWith companion.Version
+
+	// signer is the last check of the installed build's certificate on the
+	// phone (checkSigner), for the build it read. Under signerMu, which a
+	// check holds while it reads.
+	signerMu sync.Mutex
+	signer   *signerCheck
 }
 
 // companionUse is what a caller wants the companion for.
@@ -210,6 +240,7 @@ func (d *Device) companionOnLocked(ctx context.Context) error {
 	if err := k.client.Enable(ctx); err != nil {
 		if ctx.Err() == nil {
 			k.failed = err
+			k.notUnlocked.Store(isNotUnlocked(err))
 		}
 		if settingIgnored(err) {
 			if !k.manual {
@@ -236,6 +267,7 @@ func (d *Device) companionOnLocked(ctx context.Context) error {
 		d.disableLocked()
 		if ctx.Err() == nil {
 			k.failed = err
+			k.notUnlocked.Store(false)
 		}
 		return fmt.Errorf("version %s: %w", k.version, err)
 	}
@@ -248,6 +280,7 @@ func (d *Device) companionOnLocked(ctx context.Context) error {
 	k.info = info
 	k.reason = ""
 	k.failed = nil
+	k.notUnlocked.Store(false)
 	d.used()
 	if k.idle == nil {
 		k.idle = time.AfterFunc(d.companionLimit(), d.companionIdleCheck)
@@ -322,8 +355,10 @@ func (d *Device) AgentWorking(on bool) {
 		k.stopped = false
 		k.evMu.Unlock()
 		go d.warmCompanion()
-		// The task's first read may need OCR: load its models meanwhile.
-		ocrWarm()
+		// The task's first read may need OCR: read the phone's language,
+		// which the person may have changed, and load the models for it
+		// meanwhile.
+		d.lang.Refresh()
 	} else {
 		go d.restCompanion(first)
 	}
@@ -478,7 +513,9 @@ func (d *Device) releaseLocked() {
 // a phone where only they can (manual).
 func (d *Device) quietLocked() {
 	k := &d.comp
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	// The wait for an app that does not answer at first (companionKept)
+	// comes on top.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second+companionBack)
 	defer cancel()
 	if time.Now().Before(k.retryAt) {
 		return
@@ -490,7 +527,7 @@ func (d *Device) quietLocked() {
 	if err != nil || !listed {
 		return
 	}
-	if why := companionKept(ctx, k.client); why != "" {
+	if why := d.companionKept(ctx, k.client); why != "" {
 		d.cfg.logf("android: %s: %s; leaving its service on", d.info.ID, why)
 		return
 	}
@@ -665,6 +702,50 @@ func (d *Device) companionUnusableLocked(wait time.Duration, reason string) {
 	}
 }
 
+// companionRetryIfNotUnlocked clears a Direct Boot failure backoff once
+// the phone has been unlocked, so subsequent reads use the companion at
+// once instead of waiting companionFailRetry on uiautomator.
+func (d *Device) companionRetryIfNotUnlocked() {
+	k := &d.comp
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	d.companionRetryLocked()
+}
+
+// companionRetryLocked clears a Direct Boot failure backoff; the caller
+// holds d.comp.mu.
+func (d *Device) companionRetryLocked() {
+	k := &d.comp
+	if isNotUnlocked(k.failed) {
+		k.retryAt = time.Time{}
+		k.failed = nil
+		k.reason = ""
+	}
+	k.notUnlocked.Store(false)
+}
+
+// companionSeenUnlocked clears the Direct Boot failure backoff when Locked
+// finds the phone past its lock screen, which it is only once it has been
+// unlocked since it started: unlocked on the phone, the companion is used
+// again at once too. It takes mu only while there is such a backoff, and
+// never waits for it: whoever holds it is turning the service on or off and
+// records the outcome, and the next look at the lock tries again.
+func (d *Device) companionSeenUnlocked() {
+	k := &d.comp
+	if !k.notUnlocked.Load() || !k.mu.TryLock() {
+		return
+	}
+	defer k.mu.Unlock()
+	d.companionRetryLocked()
+}
+
+// isNotUnlocked reports whether err says the phone has not been unlocked
+// since it started (driver.CompanionStartNotUnlocked).
+func isNotUnlocked(err error) bool {
+	var se *driver.CompanionStartError
+	return errors.As(err, &se) && se.Reason == driver.CompanionStartNotUnlocked
+}
+
 // companionFailed turns the companion off after a call failed, so that
 // uiautomator can run, and waits before trying it again.
 func (d *Device) companionFailed(err error) {
@@ -723,10 +804,12 @@ func (d *Device) disableLocked() {
 	if k.client == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// The wait for an app that does not answer at first (companionKept)
+	// comes on top, so that turning it off still fits after the wait.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second+companionBack)
 	defer cancel()
 	var err error
-	switch why := companionKept(ctx, k.client); {
+	switch why := d.companionKept(ctx, k.client); {
 	case why != "":
 		d.cfg.logf("android: %s: %s; leaving its service on", d.info.ID, why)
 	case k.client.EnabledForTask():
@@ -745,10 +828,23 @@ func (d *Device) disableLocked() {
 // companionKept says why the service stays on although the driver is done
 // with it, or "": on-phone mode is on (Pinky on the phone keeps it on, and
 // turning it off would turn that mode off too), or another client uses it.
-func companionKept(ctx context.Context, c *companion.Client) string {
+// An app that does not answer while its service is still listed gets
+// companionBack to answer again first (answersAgain): its process may be
+// starting again, as after an update in place, or be busy for a moment.
+// Until 2026-12-06 one ping decided, and a service whose app was starting
+// again went off, and on-phone mode with it. One that still does not
+// answer goes off, as before: nothing says that it should stay on, the
+// phone's apps see it while it is listed, and the app's own idle backstop,
+// which runs on its main thread, cannot turn off a hung app.
+func (d *Device) companionKept(ctx context.Context, c *companion.Client) string {
 	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	info, err := c.Ping(pctx)
 	cancel()
+	if err != nil && d.answersAgain(ctx, c) {
+		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		info, err = c.Ping(pctx)
+		cancel()
+	}
 	switch {
 	case err != nil:
 		return ""
@@ -758,6 +854,25 @@ func companionKept(ctx context.Context, c *companion.Client) string {
 		return "another client is using the companion"
 	}
 	return ""
+}
+
+// answersAgain waits up to companionBack for an app that did not answer to
+// answer again, while its service is listed. It does not wait when the
+// service is not listed (the person turned it off) or the setting cannot
+// be read (the phone is gone).
+func (d *Device) answersAgain(ctx context.Context, c *companion.Client) bool {
+	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	listed, err := c.Enabled(lctx)
+	cancel()
+	if err != nil || !listed {
+		return false
+	}
+	d.cfg.logf("android: %s: the companion does not answer although its service is on; waiting up to %v for it", d.info.ID, companionBack)
+	if answers(ctx, c, companionBack) {
+		return true
+	}
+	d.cfg.logf("android: %s: the companion did not answer within %v", d.info.ID, companionBack)
+	return false
 }
 
 // companionPeers asks the app whether clients other than this one's

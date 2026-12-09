@@ -269,10 +269,7 @@ func xcodeErrors(out string) string {
 	if len(errs) > 3 {
 		errs = errs[:3]
 	}
-	s := strings.Join(errs, "; ")
-	if len(s) > 600 {
-		s = s[:600] + "…"
-	}
+	s := clip(strings.Join(errs, "; "), 600)
 	if s == "" {
 		s = "no output"
 	}

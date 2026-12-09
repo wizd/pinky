@@ -110,6 +110,10 @@ var (
 	reUDID   = regexp.MustCompile(`\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}\b`)
 	reUUID   = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
 	reHex    = regexp.MustCompile(`\b[0-9a-fA-F]{24,}\b`)
+	// An IPv6 address shortened with "::", as link-local and tunnel
+	// addresses usually are, and the character after it: the address must
+	// end where a word does, which keeps "cc::Foo" as it is.
+	reIPv6Short = regexp.MustCompile(`\b((?:[0-9a-fA-F]{1,4}:){1,7}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?)(\W|$)`)
 	// adb's names for phones over Wi-Fi carry the serial.
 	reADB = regexp.MustCompile(`adb-[A-Za-z0-9]+-[A-Za-z0-9]+\._adb-tls-(?:connect|pairing)\._tcp\.?`)
 )
@@ -147,6 +151,7 @@ func (r *Redactor) String(s string) string {
 	s = reUUID.ReplaceAllString(s, "<uuid>")
 	s = reUDID.ReplaceAllString(s, "<udid>")
 	s = reMAC.ReplaceAllString(s, "<mac>")
+	s = reIPv6Short.ReplaceAllString(s, "<ip>$2")
 	s = reIPv6.ReplaceAllString(s, "<ip>")
 	s = reIPv4.ReplaceAllStringFunc(s, func(ip string) string {
 		switch ip {

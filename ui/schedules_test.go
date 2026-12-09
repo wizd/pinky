@@ -49,11 +49,6 @@ func (f *schedFakePilot) end(device string, end pilot.End, summary string, met *
 	f.status[device] = s
 }
 
-func (f *schedFakePilot) running(device string) bool {
-	s, ok := f.Status(device)
-	return ok && s.Running()
-}
-
 // newSchedApp is newAskApp with scheduled tasks in a temporary file.
 func newSchedApp(t *testing.T) (*testApp, *schedFakePilot, *mg.Tester, string) {
 	t.Helper()
@@ -194,10 +189,18 @@ func TestScheduleRun(t *testing.T) {
 	s.Runs = []schedule.Run{{Due: due.Add(-24 * time.Hour), End: "done", Summary: "Sunny."}}
 	out := make(chan schedule.Run, 1)
 	go func() { out <- h.Run(context.Background(), s, schedule.Run{Due: due, End: schedule.Running}) }()
-	ta.waitFor(t, "the scheduled task", func() bool { return sp.running(id) })
-	sp.smu.Lock()
-	got := sp.scheduled[0]
-	sp.smu.Unlock()
+	// StartScheduled shows the task running before it records the
+	// schedule, so wait for the record, which also means it runs.
+	var got pilot.Scheduled
+	ta.waitFor(t, "the scheduled task", func() bool {
+		sp.smu.Lock()
+		defer sp.smu.Unlock()
+		if len(sp.scheduled) == 0 {
+			return false
+		}
+		got = sp.scheduled[0]
+		return true
+	})
 	if !got.Unattended || got.Condition != "it will rain" || got.Last == nil || got.Last.Summary != "Sunny." || got.Zone == nil {
 		t.Errorf("scheduled: %+v", got)
 	}

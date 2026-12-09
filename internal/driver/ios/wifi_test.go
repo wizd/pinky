@@ -312,6 +312,26 @@ func TestWiFiLockedHeld(t *testing.T) {
 	}
 }
 
+// TestWiFiLockedNamesAnIPad: an iPad locked on Wi-Fi was told to unlock
+// "the iPhone", in the English status line, pinky devices and the agent's
+// device_needs_setup. The model, read from lockdown before the phone is
+// found locked, is its name or, for one Pinky does not know, its product
+// type.
+func TestWiFiLockedNamesAnIPad(t *testing.T) {
+	for model, want := range map[string]string{
+		"iPad Pro 11-inch (3rd generation)": "Unlock the iPad: ",
+		"iPad99,1":                          "Unlock the iPad: ",
+		"iPhone 13 mini":                    "Unlock the iPhone: ",
+		"":                                  "Unlock the iPhone: ",
+	} {
+		w := newWiFiProvider()
+		info := w.lockedOnWiFi(driver.Info{ID: "phone", Platform: driver.IOS, Model: model, Connection: "wifi", State: driver.StateOnline})
+		if !strings.HasPrefix(info.Detail, want) {
+			t.Errorf("model %q: %q, want it to start with %q", model, info.Detail, want)
+		}
+	}
+}
+
 // TestWiFiDozing: a phone without a passcode that comes back on Wi-Fi a
 // moment after it dropped off is most likely asleep: it is neither listed
 // nor inspected (which opens it) until usbmuxd has listed it for

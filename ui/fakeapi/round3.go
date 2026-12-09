@@ -115,6 +115,9 @@ func (p *pairing) Wait(ctx context.Context) (driver.Info, error) {
 		p.a.mu.Lock()
 		err := p.err
 		p.a.mu.Unlock()
+		if err == nil {
+			err = p.a.serverNoNetwork("192.168.1.42:37123", true)
+		}
 		if err != nil {
 			return driver.Info{}, err
 		}
@@ -147,12 +150,16 @@ func (a *API) SetPairingProgress(pr driver.PairingProgress) {
 // PairWithCode pairs a fake phone by pairing code. The code 000000 is
 // wrong, port 1 refuses, port 3 does not answer, and a phone at port 2
 // pairs but does not show up on the network (ConnectWiFi then connects
-// it), to show the errors, worded as the driver's.
+// it), to show the errors, worded as the driver's. Nothing pairs while
+// the adb server cannot reach the network (CutOffServerNetwork).
 func (a *API) PairWithCode(ctx context.Context, addr, code string) (driver.Info, error) {
 	select {
 	case <-ctx.Done():
 		return driver.Info{}, ctx.Err()
 	case <-time.After(time.Duration(float64(1500*time.Millisecond) / a.opt.Speed)):
+	}
+	if err := a.serverNoNetwork(addr, true); err != nil {
+		return driver.Info{}, err
 	}
 	switch {
 	case code == "000000":
@@ -167,16 +174,25 @@ func (a *API) PairWithCode(ctx context.Context, addr, code string) (driver.Info,
 	return a.addWiFiPhone(), nil
 }
 
-// ConnectWiFi connects a fake phone that paired at the address it shows.
-// Port 1 refuses.
+// ConnectWiFi connects a fake phone that paired at the address it shows,
+// or that listens at it after adb tcpip. Port 1 refuses; at port 3 the
+// phone connects but does not come online, as one that waits for the
+// person to allow this computer. Nothing connects while the adb server
+// cannot reach the network (CutOffServerNetwork).
 func (a *API) ConnectWiFi(ctx context.Context, addr string) (driver.Info, error) {
 	select {
 	case <-ctx.Done():
 		return driver.Info{}, ctx.Err()
 	case <-time.After(time.Duration(float64(800*time.Millisecond) / a.opt.Speed)):
 	}
-	if strings.HasSuffix(addr, ":1") {
+	if err := a.serverNoNetwork(addr, false); err != nil {
+		return driver.Info{}, err
+	}
+	switch {
+	case strings.HasSuffix(addr, ":1"):
 		return driver.Info{}, fmt.Errorf("adb: connect %s: failed to connect to '%s': Connection refused", addr, addr)
+	case strings.HasSuffix(addr, ":3"):
+		return driver.Info{}, fmt.Errorf("android: adb connected to %s, but the phone did not come online: %w", addr, driver.ErrOffline)
 	}
 	return a.addWiFiPhone(), nil
 }
@@ -218,10 +234,18 @@ func (a *API) CompanionState(ctx context.Context, deviceID string) (driver.Compa
 }
 
 // InstallCompanion installs the fake companion app, taking a few seconds
-// as a real install with the phone's prompt does.
+// as a real install with the phone's prompt does. One signed with another
+// key it leaves as it is (SetCompanionSignedElsewhere).
 func (a *API) InstallCompanion(ctx context.Context, deviceID string) error {
-	if _, err := a.CompanionState(ctx, deviceID); err != nil {
+	cs, err := a.CompanionState(ctx, deviceID)
+	if err != nil {
 		return err
+	}
+	switch cs {
+	case driver.CompanionPublicKey, driver.CompanionSignedElsewhere:
+		return errSignedElsewhere
+	case driver.CompanionNewerElsewhere:
+		return errNewerElsewhere
 	}
 	select {
 	case <-ctx.Done():
@@ -235,10 +259,16 @@ func (a *API) InstallCompanion(ctx context.Context, deviceID string) error {
 		a.mu.Unlock()
 		return err
 	}
+	if d != nil && d.replace {
+		err := d.refuseInPlace()
+		a.mu.Unlock()
+		a.emit(gateway.Event{Kind: gateway.EventDevices, DeviceID: deviceID})
+		return err
+	}
 	if d != nil {
 		// Its service is off again after the check: Pinky turns it on only
 		// while an agent works.
-		d.companion, d.signedElsewhere = driver.CompanionReady, false
+		d.companion = driver.CompanionReady
 		a.installs = append(a.installs, deviceID)
 	}
 	a.mu.Unlock()

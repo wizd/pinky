@@ -110,7 +110,7 @@ func TestDiskImageMountKeeps(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	r, err := mountDiskImage(ctx, l, img, st.major)
+	r, err := mountDiskImage(ctx, l, img, st.major, slog.New(slog.NewTextHandler(testLog{t}, nil)))
 	t.Logf("mountDiskImage (%v): %+v err=%v", time.Since(start), r, err)
 	if err != nil || !r.Already || r.How != mountCryptex || r.Replaced != "" {
 		t.Fatalf("mountDiskImage = %+v, %v; want the image kept as it is", r, err)
@@ -206,7 +206,7 @@ func TestDiskImageRemount(t *testing.T) {
 			t.Errorf("putting the image back: %v", err)
 			return
 		}
-		r, err := mountDiskImage(ctx, l, img, st.major)
+		r, err := mountDiskImage(ctx, l, img, st.major, slog.New(slog.NewTextHandler(testLog{t}, nil)))
 		t.Logf("putting the image back directly: %+v err=%v", r, err)
 		if err != nil {
 			t.Errorf("THE PHONE HAS NO DEVELOPER DISK IMAGE: %v. Open Xcode with the iPhone connected (Window > Devices and Simulators) to mount it again.", err)

@@ -164,6 +164,7 @@
     <string name="phone_check_no_model">请先选择模型。</string>
     <string name="phone_check_no_key">请先添加 API 密钥。</string>
     <string name="phone_check_bad_key">服务没有接受这个 API 密钥。请确认它是这个服务的密钥。</string>
+    <string name="phone_check_forbidden">服务拒绝了这个请求。请检查这个密钥能否使用这个模型，以及服务是否接受来自你所在地区和网络的请求：有些服务并不对所有国家和地区开放。</string>
     <string name="phone_check_no_credit">服务表示账户余额不足。请在服务的网站上充值。</string>
     <string name="phone_check_not_found">服务找不到这个模型或地址。请检查模型名称和 API 地址。</string>
     <string name="phone_check_busy">服务繁忙或限制了请求。请稍后再试。</string>
@@ -463,4 +464,21 @@
     <string name="phone_memory_drop">不用</string>
     <string name="phone_memory_kept">已记住</string>
     <string name="phone_memory_dropped">未记住</string>
+
+    <!-- Settings: agents on this phone (LocalAgents), and the pill while one works. -->
+    <string name="phone_section_agents">本机上的智能体</string>
+    <string name="phone_agents">允许智能体连接</string>
+    <string name="phone_agents_desc">供在这台手机上运行的智能体使用，例如 Termux 中的 Claude Code。</string>
+    <string name="phone_agents_confirm_title">允许本机上的智能体使用 Pinky？</string>
+    <string name="phone_agents_confirm_message">开启后，在这台手机上运行的智能体（例如 Termux 中的 Claude Code）可以用你在这里复制的命令连接 Pinky。每个新智能体首次连接前 Pinky 都会询问你，你的规则和审批同样适用。允许会被记住：此后同名的智能体再连接时，Pinky 不会再询问，即使更换了令牌也一样。这台手机上的其他应用也能访问 Pinky，但没有令牌什么也做不了。</string>
+    <string name="phone_agents_turn_on">开启</string>
+    <string name="phone_agents_copy">复制 Claude Code 命令</string>
+    <string name="phone_agents_copy_desc">在 Termux 中粘贴。命令里含有令牌，请勿外传。</string>
+    <string name="phone_agents_copied">已复制</string>
+    <string name="phone_agents_new_token">更换令牌</string>
+    <string name="phone_agents_new_token_desc">使用旧令牌的智能体会被断开。</string>
+    <string name="phone_agents_new_token_done">已生成新令牌，请重新复制命令。</string>
+    <string name="phone_agents_err">无法启动：%1$s</string>
+    <string name="phone_agents_failed">无法更改，请重试。</string>
+    <string name="phone_pill_agent">%1$s 正在使用这台手机</string>
 </resources>

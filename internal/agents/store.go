@@ -169,7 +169,7 @@ func (c *cli) run(ctx context.Context, e *Env, path string, args []string) error
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if len(msg) > 400 {
-			msg = msg[:400] + "…"
+			msg = strings.ToValidUTF8(msg[:400], "") + "…"
 		}
 		if msg != "" {
 			return fmt.Errorf("%s %s: %w: %s", c.name, strings.Join(args[:min(2, len(args))], " "), err, msg)

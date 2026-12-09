@@ -38,11 +38,58 @@ func settingIgnored() error {
 	return &driver.CompanionStartError{Reason: driver.CompanionStartSettingIgnored, Detail: IgnoredDetail}
 }
 
+// notUnlockedDetail is the Detail of the error Enable and TurnOn return
+// when the phone has not been unlocked since it started (Direct Boot /
+// RUNNING_LOCKED).
+const notUnlockedDetail = "the phone was not unlocked since it started"
+
+// notUnlocked is the error of Enable and TurnOn while user 0 is in Direct
+// Boot: Android does not bind Pinky's non-directBootAware accessibility
+// service until the first unlock.
+func notUnlocked() error {
+	return &driver.CompanionStartError{Reason: driver.CompanionStartNotUnlocked, Detail: notUnlockedDetail}
+}
+
+// UserStateCmd prints the state of user 0, which Android keeps
+// RUNNING_LOCKED (Direct Boot) from the phone's start until its first
+// unlock.
+const UserStateCmd = "am get-started-user-state 0"
+
+// BootLocked reports whether out, what UserStateCmd prints, says that user 0
+// has not been unlocked since the phone started. Android prints
+// "[UserState: id=0, state=RUNNING_LOCKED, lastState=BOOTING, ...]", and
+// lastState still names RUNNING_LOCKED while the phone unlocks
+// (RUNNING_UNLOCKING), so only the word after "state=" counts. Output
+// without one counts as locked when it names RUNNING_LOCKED, and anything
+// else, such as "User is not started: 0", as unlocked.
+func BootLocked(out string) bool {
+	i := strings.Index(out, "state=")
+	if i < 0 {
+		return strings.Contains(out, "RUNNING_LOCKED")
+	}
+	s := out[i+len("state="):]
+	s = s[:len(s)-len(strings.TrimLeft(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"))]
+	return s == "BOOTING" || s == "RUNNING_LOCKED"
+}
+
+// userLocked reports whether user 0 has not been unlocked since the phone
+// started (Direct Boot, BootLocked). When the command fails or is absent on
+// a ROM, it returns false so Enable proceeds as before.
+func (c *Client) userLocked(ctx context.Context) bool {
+	out, err := c.run.Shell(ctx, UserStateCmd)
+	return err == nil && BootLocked(out)
+}
+
 // Enable turns the companion's accessibility service on for a task and
 // waits until it answers. It reads enabled_accessibility_services, adds
 // only Pinky's own service and keeps every other entry. If the service was
 // already on (the person enabled it, or an earlier run did not clean up),
 // the setting is left alone and Disable will not turn it off.
+//
+// If user 0 has not been unlocked since the phone started (Direct Boot,
+// RUNNING_LOCKED), Enable fails at once with driver.CompanionStartNotUnlocked
+// without writing the setting or waiting 10 seconds, so unlocking after a
+// reboot can fall back to uiautomator before the lock screen times out.
 //
 // It reads the setting back after changing it: a phone that did not keep
 // Pinky's entry (vivo's OriginOS 6 takes the change without an error and
@@ -53,6 +100,9 @@ func settingIgnored() error {
 func (c *Client) Enable(ctx context.Context) error {
 	c.setMu.Lock()
 	defer c.setMu.Unlock()
+	if c.userLocked(ctx) {
+		return notUnlocked()
+	}
 	wrote := false
 	var err error
 	if c.restore == nil {
@@ -144,6 +194,9 @@ func (c *Client) TurnOn(ctx context.Context) error {
 func (c *Client) turnOn(ctx context.Context) error {
 	c.setMu.Lock()
 	defer c.setMu.Unlock()
+	if c.userLocked(ctx) {
+		return notUnlocked()
+	}
 	c.restore = nil
 	raw, _, err := c.readSetting(ctx)
 	if err != nil {

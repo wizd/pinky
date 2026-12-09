@@ -111,6 +111,12 @@ func TestRound3Screenshots(t *testing.T) {
 	ta.add.pair.form, ta.add.pair.connect, ta.add.pair.connAddr = true, true, "192.168.1.20:41234"
 	shoot(ta, "pair-connect", nil)
 	ta.add.pair.form, ta.add.pair.connect, ta.add.pair.connAddr = false, false, ""
+	// Connect by IP address, where nothing answered at the address.
+	step := ta.add.step
+	ta.add.step, ta.add.pair.connAddr = "address", "192.168.1.20:5555"
+	ta.add.pair.formErr = connectError(fmt.Errorf("adb: connect 192.168.1.20:5555: failed to connect to '192.168.1.20:5555': Connection refused"), true)
+	shoot(ta, "pair-address", nil)
+	ta.add.step, ta.add.pair.connAddr, ta.add.pair.formErr = step, "", ""
 
 	// The companion app's card on a phone without it.
 	ta = newTestApp(t, fakeapi.Companion)

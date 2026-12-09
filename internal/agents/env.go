@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -147,15 +149,91 @@ func usualDirs(e *Env) []string {
 		filepath.Join(h, "Library", "pnpm"), filepath.Join(h, ".local", "share", "pnpm"),
 		filepath.Join(h, ".cargo", "bin"), "/snap/bin",
 	}
-	// Node's version managers keep a folder per version: the newest last.
-	for _, pat := range []string{filepath.Join(h, ".nvm", "versions", "node", "*", "bin"), filepath.Join(h, ".fnm", "node-versions", "*", "installation", "bin")} {
-		if m, _ := filepath.Glob(pat); len(m) > 0 {
-			for i := len(m) - 1; i >= 0; i-- {
-				dirs = append(dirs, m[i])
-			}
-		}
+	// Node's version managers keep a folder per version (v20.18.0): the
+	// newest first, by version number, not by name (v18 comes before v8).
+	// nvm's installer puts nvm in ~/.nvm, or in XDG_CONFIG_HOME when that
+	// is set.
+	for _, nvm := range []string{filepath.Join(h, ".nvm"), filepath.Join(xdgConfig(e), "nvm")} {
+		dirs = append(dirs, nodeBinDirs(filepath.Join(nvm, "versions", "node"), "bin")...)
+	}
+	// fnm uses the first of these that is there: its data folder
+	// (~/.local/share/fnm, or in XDG_DATA_HOME), then those of its older
+	// versions, ~/.fnm and, on macOS, Application Support.
+	fnm := []string{filepath.Join(xdgData(e), "fnm"), filepath.Join(h, ".fnm")}
+	if e.GOOS == "darwin" {
+		fnm = append(fnm, filepath.Join(h, "Library", "Application Support", "fnm"))
+	}
+	for _, root := range fnm {
+		dirs = append(dirs, nodeBinDirs(filepath.Join(root, "node-versions"), "installation", "bin")...)
 	}
 	return dirs
+}
+
+// nodeBinDirs lists root/<version>/<sub...> for each folder of root that has
+// it, the newest version first. root is where a Node version manager keeps
+// one folder per version, such as v20.18.0. The folders are ordered by
+// version number: by name, v18 comes before v8 and v20.18.0 before v20.9.0.
+// A folder that is no version comes after every version.
+func nodeBinDirs(root string, sub ...string) []string {
+	m, _ := filepath.Glob(filepath.Join(append([]string{root, "*"}, sub...)...))
+	version := func(dir string) string {
+		rel, _ := filepath.Rel(root, dir)
+		name, _, _ := strings.Cut(rel, string(filepath.Separator))
+		return name
+	}
+	slices.SortStableFunc(m, func(a, b string) int {
+		return compareNodeVersions(version(b), version(a))
+	})
+	return m
+}
+
+// parseNodeVersion reads a folder name such as v20.18.0, v22.0.0-rc.1 or v20:
+// its major, minor and patch numbers (0 when left out) and what follows the
+// first "-". ok is false for a name that is no version.
+func parseNodeVersion(name string) (nums [3]int, pre string, ok bool) {
+	core, rest, _ := strings.Cut(strings.TrimPrefix(name, "v"), "-")
+	parts := strings.Split(core, ".")
+	if len(parts) > len(nums) {
+		return nums, "", false
+	}
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return nums, "", false
+		}
+		nums[i] = n
+	}
+	return nums, rest, true
+}
+
+// compareNodeVersions is positive when the folder a is a newer Node version
+// than b, negative when older, and 0 when they are the same. A release is
+// newer than its prereleases, and a name that is no version is older than
+// any version.
+func compareNodeVersions(a, b string) int {
+	an, apre, aok := parseNodeVersion(a)
+	bn, bpre, bok := parseNodeVersion(b)
+	if aok != bok {
+		if aok {
+			return 1
+		}
+		return -1
+	}
+	if !aok {
+		return 0
+	}
+	if c := slices.Compare(an[:], bn[:]); c != 0 {
+		return c
+	}
+	switch {
+	case apre == bpre:
+		return 0
+	case apre == "":
+		return 1
+	case bpre == "":
+		return -1
+	}
+	return strings.Compare(apre, bpre)
 }
 
 func unique(dirs []string) []string {

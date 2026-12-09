@@ -2,6 +2,10 @@ package history
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -97,8 +101,8 @@ func (s *Store) DeviceIDs(ctx context.Context) ([]string, error) {
 func (s *Store) SeenDevices(ctx context.Context) ([]Device, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT id, platform, name, model, os_version, backend, pairing_ref, last_seen FROM devices
-		WHERE id NOT IN (SELECT device_id FROM removed_devices) ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, platform, name, model, os_version, backend, pairing_ref, last_seen, connection, virtual
+		FROM devices WHERE id NOT IN (SELECT device_id FROM removed_devices) ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +111,8 @@ func (s *Store) SeenDevices(ctx context.Context) ([]Device, error) {
 	for rows.Next() {
 		var d Device
 		var seen int64
-		if err := rows.Scan(&d.ID, &d.Platform, &d.Name, &d.Model, &d.OSVersion, &d.Backend, &d.PairingRef, &seen); err != nil {
+		if err := rows.Scan(&d.ID, &d.Platform, &d.Name, &d.Model, &d.OSVersion, &d.Backend, &d.PairingRef, &seen,
+			&d.Connection, &d.Virtual); err != nil {
 			return nil, err
 		}
 		d.LastSeen = fromMS(seen)
@@ -115,6 +120,111 @@ func (s *Store) SeenDevices(ctx context.Context) ([]Device, error) {
 	}
 	return out, rows.Err()
 }
+
+// SeenDevicesAt records that Pinky had the phones at at: one disconnected
+// then, or Pinky quit while they were connected. A phone without a record
+// gets none.
+func (s *Store) SeenDevicesAt(ctx context.Context, ids []string, at time.Time) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, id := range ids {
+		if _, err := s.db.ExecContext(ctx, `UPDATE devices SET last_seen = ? WHERE id = ?`, ms(at), id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addDeviceColumns adds the devices table's columns that came after it
+// (version 10: connection and virtual) to a database from before them,
+// and marks the records of virtual phones among those saved without the
+// virtual column (virtualID). A column is added only when it is missing,
+// not by the version: an older Pinky opening the database since sets the
+// version back but keeps the columns. The caller opens the database.
+func addDeviceColumns(db *sql.DB) error {
+	have := map[string]bool{}
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('devices')`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		have[name] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, c := range []struct{ name, def string }{
+		{"connection", "TEXT NOT NULL DEFAULT ''"},
+		{"virtual", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if have[c.name] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE devices ADD COLUMN ` + c.name + ` ` + c.def); err != nil {
+			return fmt.Errorf("devices.%s: %w", c.name, err)
+		}
+	}
+	// Every time, not only when the column is new: an older Pinky that
+	// opened the database since saved the phones it saw without it.
+	rows, err = db.Query(`SELECT id, platform FROM devices WHERE virtual = 0`)
+	if err != nil {
+		return err
+	}
+	var virtual []string
+	for rows.Next() {
+		var id, platform string
+		if err := rows.Scan(&id, &platform); err != nil {
+			rows.Close()
+			return err
+		}
+		if virtualID(platform, id) {
+			virtual = append(virtual, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range virtual {
+		if _, err := db.Exec(`UPDATE devices SET virtual = 1 WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// virtualID reports whether a record saved without the virtual column is
+// a virtual phone's, by its id as the drivers give it: an Android
+// emulator's is its adb serial, "emulator-" and the console port
+// (internal/driver/android, emulatorSerial), and an iOS Simulator's its
+// UDID, a UUID, which a real iPhone's or iPad's never is (40 hex digits,
+// or 8 and 16 joined by a dash).
+func virtualID(platform, id string) bool {
+	switch platform {
+	case "android":
+		port, ok := strings.CutPrefix(id, "emulator-")
+		if !ok || port == "" {
+			return false
+		}
+		for _, r := range port {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+		return true
+	case "ios":
+		return uuidRE.MatchString(id)
+	}
+	return false
+}
+
+var uuidRE = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
 
 // DeleteDeviceHistory deletes the phone's tasks that started before
 // before, with their steps, approvals, screenshots and recordings, and the

@@ -421,6 +421,11 @@ func TestAddAndroidHostProblem(t *testing.T) {
 	if !hasText(tt, locales.CheckHostADBRestarts()) || !hasText(tt, "went away 4 times") {
 		t.Errorf("no word of the adb that keeps being replaced: %q", tt.Texts())
 	}
+	// Restarting the server is for one that cannot reach the network only
+	// (TestAddAndroidServerNoNetwork).
+	if hasRestartButton(tt) {
+		t.Errorf("Restart adb server… under another problem: %q", tt.Texts())
+	}
 }
 
 // TestAddAndroidOtherServer: Add phone › Android says which port the adb

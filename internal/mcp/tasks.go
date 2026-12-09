@@ -73,6 +73,9 @@ type TaskStep struct {
 	// From is, for a message (gateway.PersonStep), the agent that sent it;
 	// empty for the person's.
 	From string
+	// Quoted is, for a message, how many passages of Pinky's reply the
+	// person quoted with it. The agent learns that they quoted, not what.
+	Quoted int
 }
 
 // TaskError is why Tasks cannot do what was asked, for the agent.
@@ -539,13 +542,22 @@ func taskLimits(t Task) string {
 	return fmt.Sprintf("%d steps, %d minutes and %s", t.MaxSteps, int(t.MaxTime.Minutes()), cost)
 }
 
-// stepLine is a step on a line: tool, status, and why.
+// stepLine is a step on a line: tool, status, and why. A message of the
+// person's that quoted Pinky's reply says so, without the passages: they
+// are Pinky's words, which may hold the phone's screen.
 func stepLine(st TaskStep) string {
 	if st.Tool == gateway.PersonStep {
-		if st.From != "" {
+		switch {
+		case st.From != "":
 			return "your message: “" + st.Note + "”"
+		case st.Quoted == 0:
+			return "the person's message in Pinky: “" + st.Note + "”"
+		case st.Note != "":
+			return "the person's message in Pinky, quoting Pinky's reply: “" + st.Note + "”"
+		case st.Quoted == 1:
+			return "the person's message in Pinky: a quote of Pinky's reply, with no words of their own"
 		}
-		return "the person's message in Pinky: “" + st.Note + "”"
+		return fmt.Sprintf("the person's message in Pinky: %d quotes of Pinky's reply, with no words of their own", st.Quoted)
 	}
 	line := st.Tool + " " + st.Status
 	if st.Intent != "" {

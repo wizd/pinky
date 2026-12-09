@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -26,8 +27,9 @@ import (
 //     read finds it, and it goes off a few seconds after the agent stops.
 //
 // When the two builds are signed with different keys (an old build signed
-// with the public key, a release build), the update replaces the app, and
-// the person's other accessibility services are kept. It needs the older
+// with the public key, a release build), the update leaves the app as it
+// is (driver.ErrNeedsReplace), and the person's reinstall (ReplaceCompanion)
+// replaces it, keeping their other accessibility services. It needs the older
 // build (PINKY_COMPANION_OLD) and the one Pinky bundles
 // (PINKY_COMPANION_APK); PINKY_COMPANION_RESTORE puts back the build the
 // phone had (else the bundled one stays). It installs and removes Pinky's
@@ -126,6 +128,40 @@ func TestDeviceCompanionUpdate(t *testing.T) {
 			t.Fatalf("installed %+v, want %+v", got, want)
 		}
 	}
+	// update updates the old build as Pinky does: by itself, or, when the
+	// keys differ, which the automatic update leaves to the person, with
+	// the reinstall they confirm, after which the service, on for its
+	// check, goes off again.
+	update := func(what string) {
+		t.Helper()
+		res, err := d.UpdateCompanion(ctx)
+		if !replaces {
+			if err != nil {
+				t.Fatalf("UpdateCompanion (%s): %v", what, err)
+			}
+			if !res.Updated || res.ServiceOn || res.Replaced || res.To != versionLine(newV) || res.From != versionLine(oldV) {
+				t.Errorf("UpdateCompanion (%s) = %+v", what, res)
+			}
+			return
+		}
+		if !errors.Is(err, driver.ErrNeedsReplace) || res.Updated || res.To != res.From {
+			t.Fatalf("UpdateCompanion (%s) = %+v, %v; want ErrNeedsReplace with nothing done", what, res, err)
+		}
+		if got := installed(); got.Code != oldV.Code || got.Signer != oldV.Signer {
+			t.Fatalf("installed %+v after an update that did nothing", got)
+		}
+		r, err := d.ReplaceCompanion(ctx)
+		if err != nil || !r.Replaced || r.Removed || r.To != versionLine(newV) || r.From != versionLine(oldV) {
+			t.Fatalf("ReplaceCompanion (%s) = %+v, %v", what, r, err)
+		}
+		stop := time.Now()
+		for d.companionInUse() || listed() {
+			if time.Since(stop) > 30*time.Second {
+				t.Fatal("the service is still on 30 s after the reinstall's check")
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
 	orig := setting()
 	origIdle := int64(-1)
 	if listed() {
@@ -172,19 +208,16 @@ func TestDeviceCompanionUpdate(t *testing.T) {
 	}
 	before := setting()
 	want := driver.CompanionOutdated
-	if replaces && oldV.Signer == companion.OldPublicSigner {
+	switch {
+	case replaces && oldV.Signer == companion.OldPublicSigner:
 		want = driver.CompanionPublicKey
+	case replaces:
+		want = driver.CompanionSignedElsewhere
 	}
 	if st, err := d.CompanionState(ctx); err != nil || st != want {
 		t.Fatalf("CompanionState = %v, %v; want %s", st, err, want)
 	}
-	res, err := d.UpdateCompanion(ctx)
-	if err != nil {
-		t.Fatalf("UpdateCompanion (service off): %v", err)
-	}
-	if !res.Updated || res.ServiceOn || res.Replaced != replaces || res.To != versionLine(newV) || res.From != versionLine(oldV) {
-		t.Errorf("UpdateCompanion (service off) = %+v", res)
-	}
+	update("service off")
 	if got := installed(); got.Code != newV.Code || got.Signer != newV.Signer {
 		t.Errorf("installed %+v after the update", got)
 	}
@@ -205,13 +238,7 @@ func TestDeviceCompanionUpdate(t *testing.T) {
 	if !answers(ctx, c, 15*time.Second) {
 		t.Fatal("the old build's service does not answer")
 	}
-	res, err = d.UpdateCompanion(ctx)
-	if err != nil {
-		t.Fatalf("UpdateCompanion (service on): %v", err)
-	}
-	if !res.Updated || res.ServiceOn || res.Replaced != replaces {
-		t.Errorf("UpdateCompanion (service on) = %+v", res)
-	}
+	update("service on")
 	if listed() {
 		t.Errorf("the service is on after the update: %q", setting())
 	}
@@ -258,8 +285,9 @@ func TestDeviceCompanionUpdate(t *testing.T) {
 }
 
 // TestDevicePhoneCompanionReplace replaces the companion on a real phone
-// the way the person's Update does (SetUpCompanion) when the installed
-// build is signed with another key, then runs a task's worth of the
+// the way the person's Reinstall does (ReplaceCompanion) when the installed
+// build is signed with another key, which Install (SetUpCompanion) leaves
+// as it is (driver.ErrNeedsReplace), then runs a task's worth of the
 // service, and puts back the build the phone had: PINKY_COMPANION_RESTORE,
 // with the setting and the app's idle limit as found. It needs the phone
 // unlocked with its screen on, and PINKY_COMPANION_PHONE_OK=1, since it
@@ -361,21 +389,24 @@ func TestDevicePhoneCompanionReplace(t *testing.T) {
 	d.AgentWorking(false)
 	time.Sleep(time.Second)
 
-	want := driver.CompanionOutdated
+	want := driver.CompanionSignedElsewhere
 	if before.Signer == companion.OldPublicSigner {
 		want = driver.CompanionPublicKey
 	}
 	if st, err := d.CompanionState(ctx); err != nil || st != want {
 		t.Fatalf("CompanionState = %v, %v; want %s", st, err, want)
 	}
+	if res, err := d.SetUpCompanion(ctx, false); !errors.Is(err, driver.ErrNeedsReplace) || res.Installed {
+		t.Fatalf("SetUpCompanion = %+v, %v; want ErrNeedsReplace with nothing done", res, err)
+	}
 	start := time.Now()
-	res, err := d.SetUpCompanion(ctx, false)
+	res, err := d.ReplaceCompanion(ctx)
 	if err != nil {
-		t.Fatalf("SetUpCompanion after %s: %v", time.Since(start).Round(100*time.Millisecond), err)
+		t.Fatalf("ReplaceCompanion after %s: %+v, %v", time.Since(start).Round(100*time.Millisecond), res, err)
 	}
 	t.Logf("replaced in %s: %+v", time.Since(start).Round(100*time.Millisecond), res)
-	if !res.Installed || !res.Replaced {
-		t.Errorf("SetUpCompanion = %+v", res)
+	if !res.Replaced || res.Removed || res.To != versionLine(newV) {
+		t.Errorf("ReplaceCompanion = %+v", res)
 	}
 	stop := time.Now()
 	for d.companionInUse() || strings.Contains(setting(), app.Package+"/") {

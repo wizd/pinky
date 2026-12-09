@@ -441,6 +441,11 @@ func (a *app) activityDetail(c *mg.Context, t gateway.TaskView) {
 					})
 					mg.Column(c).Grow(1).MinWidth(0).Padding(sp1, 0).Gap(sp2).Children(func() {
 						mg.Column(c).MinHeight(stepThumbH).Justify(mg.Center).Gap(2).Children(func() {
+							// The passages of Pinky's reply the person's
+							// message quoted, above it.
+							for _, q := range s.Quotes {
+								quoteText(c, q, fsSmall, 0).Margin(0, 0, 2, 0)
+							}
 							tx := mg.Text(c, text).FontSize(fsBody).LineHeight(1.4)
 							if you {
 								tx.FontWeight(fwSemibold)
@@ -536,6 +541,9 @@ func (a *app) replayView(c *mg.Context, t gateway.TaskView) {
 			a.shotView(c, t, s, 420)
 			mg.Column(c).Basis(200).Grow(1).MinWidth(0).Gap(6).Children(func() {
 				mg.Text(c, locales.ReplayStepOf(st.at+1, n)).FontSize(fsCaption).FontWeight(fwSemibold).TextColor(p.ink3)
+				for _, q := range s.Quotes {
+					quoteText(c, q, fsBody, 0)
+				}
 				mg.Text(c, text).FontSize(fsTitle3).FontWeight(fwSemibold).LineHeight(1.35)
 				if sub != "" {
 					mg.Text(c, sub).FontSize(fsBody).TextColor(p.ink2)

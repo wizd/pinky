@@ -717,7 +717,7 @@ func writeError(w io.Writer, status int, msg string) {
 func shortErr(err error) string {
 	s := err.Error()
 	if len(s) > 200 {
-		s = s[:200] + "…"
+		s = strings.ToValidUTF8(s[:200], "") + "…"
 	}
 	return s
 }

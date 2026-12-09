@@ -225,6 +225,7 @@ func (g *Gateway) unremove(id string) {
 func (g *Gateway) addedBackLocked(id string) {
 	delete(g.removed, id)
 	delete(g.removedUnplugged, id)
+	delete(g.removedSaid, id)
 	g.log.Info("removed device added back", "device", id)
 	if g.store != nil {
 		g.rec.do(func(ctx context.Context) error { return g.store.SetDeviceRemoved(ctx, id, false) })
@@ -234,6 +235,27 @@ func (g *Gateway) addedBackLocked(id string) {
 			f.Remember(id)
 		}
 	}
+}
+
+// sayRemovedLocked logs at Info that updateDevice keeps a phone the person
+// removed (or ignored when Pinky found it on Wi-Fi) off the list, and what
+// adds it back: once per phone, and again only when that changes. Hiding
+// it said nothing before, so the diagnostics of a phone that never showed
+// up, connected with adb connect, which does not add a removed phone back,
+// gave no reason (GitHub DIYgod/pinky#296). Under g.mu.
+func (g *Gateway) sayRemovedLocked(info driver.Info) {
+	why := "listed over the network: plugging it in, pairing it again or Connect by IP address in Add phone adds it back"
+	switch {
+	case info.Virtual:
+		why = "a Simulator or emulator: starting or using it from Add phone adds it back"
+	case cabled(info):
+		why = "on its cable, not unplugged since it was removed or since Pinky started: unplugging it and plugging it in again adds it back"
+	}
+	if g.removedSaid[info.ID] == why {
+		return
+	}
+	g.removedSaid[info.ID] = why
+	g.log.Info("removed device hidden", "device", info.ID, "connection", info.Connection, "why", why)
 }
 
 // loadRemoved reads the phones the person removed, and tells the providers

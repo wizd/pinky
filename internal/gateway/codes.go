@@ -7,6 +7,7 @@ import (
 	"image/draw"
 	"strings"
 
+	"github.com/DIYgod/pinky/internal/driver"
 	"github.com/DIYgod/pinky/internal/ocr"
 	"github.com/DIYgod/pinky/internal/policy"
 	"github.com/DIYgod/pinky/internal/screen"
@@ -36,31 +37,46 @@ var codeFill = color.RGBA{0x8E, 0x8E, 0x93, 0xFF}
 // errCodeShot means a read found a one-time code but not where it is.
 var errCodeShot = errors.New("a one-time code is on the screen, and Pinky could not tell where to cover it")
 
-// readPicture reads the text in a picture. Tests replace it.
+// readPicture reads the text in a picture in langs, in priority order.
+// Tests replace it.
 var readPicture = readPictureHere
 
 // readPictureHere reads the text in a picture with this computer's
-// recognizer, where it has one.
-func readPictureHere(img image.Image) ([]ocr.Line, error) {
+// recognizer, where it has one, in langs (ocr.Languages when empty).
+func readPictureHere(img image.Image, langs []string) ([]ocr.Line, error) {
 	if err := ocr.Supported(); err != nil {
 		return nil, err
 	}
-	return ocr.RecognizeImage(img, ocr.Options{Languages: ocr.Languages})
+	if len(langs) == 0 {
+		langs = ocr.Languages
+	}
+	return ocr.RecognizeImage(img, ocr.Options{Languages: langs})
+}
+
+// screenLanguages returns the languages to read a picture of dev's screen
+// in, as its driver reads the screen: those of the phone's language when
+// the driver knows it (driver.LanguageReporter), else ocr.Languages.
+func screenLanguages(dev driver.Device) []string {
+	if r, ok := dev.(driver.LanguageReporter); ok {
+		return ocr.LanguagesFor(r.Language())
+	}
+	return ocr.Languages
 }
 
 // coverCodes covers the one-time codes that reads of the screen found in a
 // picture of it, and with read, those that the picture itself shows where
-// this computer can read it. It returns the picture (a copy when anything
-// is covered) and how many boxes it covered; ok is false when a code could
-// not be placed, and the picture must not be used.
-func (g *Gateway) coverCodes(img image.Image, read bool, reads ...*screen.Screen) (out image.Image, covered int, ok bool) {
+// this computer can read it, in langs (screenLanguages). It returns the
+// picture (a copy when anything is covered) and how many boxes it covered;
+// ok is false when a code could not be placed, and the picture must not be
+// used.
+func (g *Gateway) coverCodes(img image.Image, read bool, langs []string, reads ...*screen.Screen) (out image.Image, covered int, ok bool) {
 	if img == nil || !g.policy.HideCodes() {
 		return img, 0, true
 	}
 	b := img.Bounds()
 	boxes, unplaced := codePlaces(b.Dx(), b.Dy(), reads...)
 	if read || unplaced {
-		more, err := pictureCodes(img)
+		more, err := pictureCodes(img, langs)
 		switch {
 		case err == nil:
 			// What the picture shows of a code a read could not place is
@@ -109,10 +125,10 @@ func scaleBox(r screen.Rect, sw, sh, w, h int) image.Rectangle {
 	return image.Rect(x0, y0, x1, y1).Intersect(image.Rect(0, 0, w, h))
 }
 
-// pictureCodes reads a picture and returns where it shows one-time codes,
-// by the rules of the screen's text (policy.MaskElements).
-func pictureCodes(img image.Image) ([]image.Rectangle, error) {
-	lines, err := readPicture(img)
+// pictureCodes reads a picture in langs and returns where it shows
+// one-time codes, by the rules of the screen's text (policy.MaskElements).
+func pictureCodes(img image.Image, langs []string) ([]image.Rectangle, error) {
+	lines, err := readPicture(img, langs)
 	if err != nil {
 		return nil, err
 	}

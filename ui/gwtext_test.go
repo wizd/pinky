@@ -51,6 +51,7 @@ var gatewaySteps = []string{
 	"Unlocking without asking failed: the phone did not accept the saved PIN. Unlock without asking has ended",
 	"Unlocking without asking failed: Pinky could not get to the passcode screen and entered nothing. Unlock without asking has ended",
 	"Unlocking without asking failed. Unlock without asking has ended",
+	"Did not unlock without asking: the phone has not been unlocked since it restarted, and that first unlock is yours",
 	"Listed the phone's Pinky folder (3 files)",
 	"Copied 2 files from the phone: a.txt, b.png",
 	"Copied 7 files to the phone: a, b, c, d, e, and 2 more",
@@ -83,6 +84,7 @@ var gatewaySteps = []string{
 	"Opened Settings in ja-JP",
 	"Put the appearance back to light",
 	"Stopped the simulated location",
+	"You quoted Pinky's reply",
 }
 
 func TestGatewayWordsInEnglish(t *testing.T) {
@@ -155,6 +157,7 @@ func TestGatewayWordsInChinese(t *testing.T) {
 		"Unlocking without asking failed: the phone did not accept the saved PIN. Unlock without asking has ended":                         zh.GwStepUnlockWindowWrongPIN(),
 		"Unlocking without asking failed: Pinky could not get to the passcode screen and entered nothing. Unlock without asking has ended": zh.GwStepUnlockWindowNoPad(),
 		"Unlocking without asking failed. Unlock without asking has ended":                                                                 zh.GwStepUnlockWindowFailed(),
+		"Did not unlock without asking: the phone has not been unlocked since it restarted, and that first unlock is yours":                zh.GwStepUnlockWindowRestarted(),
 		"Listed the phone's Pinky folder (3 files)":                                                                                        zh.GwStepListedFolder("3"),
 		"Copied 2 files from the phone: a.txt, b.png":                                                                                      zh.GwStepCopiedFrom("2", zh.GwFilesList("a.txt"+zh.ListSeparator()+"b.png")),
 		"Blocked by “Read-only”: copy to the phone":                                                                                        zh.GwStepBlocked(zh.RuleReadOnly(), zh.GwDoCopyToPhone()),
@@ -290,7 +293,7 @@ func TestGatewayWordsInChinese(t *testing.T) {
 	if got, want := needTitle(unlock)+" / "+needDetail(unlock), zh.GwUnlockTitle("Pixel 9")+" / "+zh.GwUnlockDetail("Claude Code", "Reorder lunch"); got != want {
 		t.Errorf("unlock need: %q, want %q", got, want)
 	}
-	agent := gateway.NeedView{Kind: gateway.NeedApproval, Rule: "New agent", Detail: "Codex wants to connect for “Book a table”. Allowing gives it everything access.",
+	agent := gateway.NeedView{Kind: gateway.NeedApproval, Rule: "New agent", Detail: "Codex wants to connect for “Book a table”. If allowed, it can use all apps except blocked ones.",
 		Created: time.Date(2026, 11, 7, 3, 51, 0, 0, time.Local)}
 	wants := zh.GwAgentWants("Codex", "Book a table")
 	if got, want := needDetail(agent), wants+zh.GwAgentGives(zh.ScopeLineEverything()); got != want {
@@ -298,6 +301,19 @@ func TestGatewayWordsInChinese(t *testing.T) {
 	}
 	if got, want := agentRequestDetail(agent, true), zh.SentencePair(wants, zh.AgentRequestAskedAt("03:51")); got != want {
 		t.Errorf("new agent detail with the picker: %q, want %q", got, want)
+	}
+	readOnly := agent
+	readOnly.Detail = "Codex wants to connect for “Book a table”. If allowed, it can browse and read, never commit."
+	if got, want := needDetail(readOnly), wants+zh.GwAgentGives(zh.ScopeLineReadOnly()); got != want {
+		t.Errorf("read-only agent detail: %q, want %q", got, want)
+	}
+	older := agent
+	older.Detail = "Codex wants to connect for “Book a table”. Allowing gives it read_only access."
+	if got, want := needDetail(older), wants+zh.GwAgentGives(zh.ScopeLineReadOnly()); got != want {
+		t.Errorf("an older card's detail: %q, want %q", got, want)
+	}
+	if got, want := agentRequestDetail(older, true), zh.SentencePair(wants, zh.AgentRequestAskedAt("03:51")); got != want {
+		t.Errorf("an older card's detail with the picker: %q, want %q", got, want)
 	}
 	status := map[string]string{
 		"Offline":                                         zh.GwStatusOffline(),
@@ -392,6 +408,7 @@ func TestPhoneSettingsWordsInChinese(t *testing.T) {
 		"Put the appearance back to automatic":               zh.GwStepSwitchBack(appearance, zh.GwValueAutomatic()),
 		"Put the location back to 39.237255, -123.150032":    zh.GwStepSwitchBack(location, zh.GwValuePlace("39.237255, -123.150032")),
 		"Stopped the simulated location":                     zh.GwDidStopLocation(),
+		"You quoted Pinky's reply":                           zh.GwStepYouQuoted(),
 		"Left the appearance as the person set it":           zh.GwStepSwitchLeft(appearance),
 		"Could not put the location back to none":            zh.GwStepSwitchNotBack(location, zh.GwValueNoLocation()),
 		"Put the language of Settings back":                  zh.GwStepLanguageBack("Settings"),

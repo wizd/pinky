@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"runtime"
+	"slices"
 	"sync"
 	"unsafe"
 
@@ -34,8 +35,9 @@ var vision struct {
 
 	alloc, init, release, dataWithBytes, dictionary, array, addObject,
 	stringWithUTF8, initWithData, setLevel, setCorrection, setLanguages,
-	setAutoLanguage, perform, results, count, objectAtIndex, topCandidates,
-	str, utf8, confidence, boundingBox, respondsTo objc.SEL
+	supportedLanguages, setAutoLanguage, perform, results, count,
+	objectAtIndex, topCandidates, str, utf8, confidence, boundingBox,
+	respondsTo objc.SEL
 }
 
 func loadVision() error {
@@ -79,6 +81,7 @@ func loadVision() error {
 		v.setLevel = objc.RegisterName("setRecognitionLevel:")
 		v.setCorrection = objc.RegisterName("setUsesLanguageCorrection:")
 		v.setLanguages = objc.RegisterName("setRecognitionLanguages:")
+		v.supportedLanguages = objc.RegisterName("supportedRecognitionLanguagesAndReturnError:")
 		v.setAutoLanguage = objc.RegisterName("setAutomaticallyDetectsLanguage:")
 		v.perform = objc.RegisterName("performRequests:error:")
 		v.results = objc.RegisterName("results")
@@ -108,7 +111,78 @@ func goString(p uintptr) string {
 	return string(unsafe.Slice((*byte)(ptr), n))
 }
 
+// nsStrings reads an NSArray of NSString.
+func nsStrings(a objc.ID) []string {
+	if a == 0 {
+		return nil
+	}
+	v := &vision
+	n := objc.Send[uint64](a, v.count)
+	out := make([]string, 0, n)
+	for i := uint64(0); i < n; i++ {
+		s := a.Send(v.objectAtIndex, i)
+		out = append(out, goString(objc.Send[uintptr](s, v.utf8)))
+	}
+	return out
+}
+
 func supported() error { return loadVision() }
+
+// visionReads holds what readableLanguages found, for each recognition
+// level (0 accurate, 1 fast).
+var visionReads [2]struct {
+	once  sync.Once
+	langs []string
+}
+
+// readableLanguages returns the languages Vision on this Mac reads at a
+// recognition level (0 accurate, 1 fast) with its default revision, the
+// way recognize sets up its requests, in Vision's own tags: asked once per
+// process for each level, nil when Vision cannot tell. Newer versions of
+// macOS read more of them: the accurate recognizer lists 33 on macOS 27.2.
+func readableLanguages(level uint64) []string {
+	r := &visionReads[level]
+	r.once.Do(func() {
+		if loadVision() != nil {
+			return
+		}
+		// The list is autoreleased, and autorelease pools belong to a thread.
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		v := &vision
+		pool := v.poolPush()
+		defer v.poolPop(pool)
+		req := objc.ID(v.request).Send(v.alloc).Send(v.init)
+		defer req.Send(v.release)
+		req.Send(v.setLevel, level)
+		if objc.Send[bool](req, v.respondsTo, v.supportedLanguages) {
+			r.langs = nsStrings(req.Send(v.supportedLanguages, uintptr(0)))
+		}
+	})
+	return r.langs
+}
+
+// keepReadable returns the languages of langs that Vision lists in
+// readable, in langs' order: the ones recognize hands Vision. On macOS 27.2
+// Vision skips a language it does not read and reads with the next one,
+// and with none it reads in its default, English; older versions of macOS
+// read fewer languages, and how they take one they lack was not tried, so
+// Vision gets none (a phone in Polish or Thai asks for one). When readable
+// is empty, as when Vision cannot tell, langs stay as they are; when
+// Vision reads none of them, the result is empty, and Vision reads in its
+// default.
+func keepReadable(langs, readable []string) []string {
+	if len(readable) == 0 {
+		return langs
+	}
+	var out []string
+	for _, l := range langs {
+		if slices.Contains(readable, l) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
 
 // recognizeImage hands Vision the picture as an uncompressed BMP, which
 // costs far less to make than a PNG or JPEG and to read back.
@@ -152,12 +226,12 @@ func recognize(img []byte, opt Options) ([]Line, error) {
 	}
 	req.Send(v.setLevel, level)
 	req.Send(v.setCorrection, !opt.Fast)
-	if len(opt.Languages) > 0 {
-		langs := objc.ID(v.nsArray).Send(v.array)
-		for _, l := range opt.Languages {
-			langs.Send(v.addObject, objc.ID(v.nsString).Send(v.stringWithUTF8, l))
+	if langs := keepReadable(opt.Languages, readableLanguages(level)); len(langs) > 0 {
+		list := objc.ID(v.nsArray).Send(v.array)
+		for _, l := range langs {
+			list.Send(v.addObject, objc.ID(v.nsString).Send(v.stringWithUTF8, l))
 		}
-		req.Send(v.setLanguages, langs)
+		req.Send(v.setLanguages, list)
 	}
 	if opt.AutoLanguage && objc.Send[bool](req, v.respondsTo, v.setAutoLanguage) {
 		req.Send(v.setAutoLanguage, true)

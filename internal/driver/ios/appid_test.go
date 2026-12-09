@@ -2,6 +2,8 @@ package ios
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +75,33 @@ func TestScreenApp(t *testing.T) {
 	} {
 		if got, named := c.d.screenApp(ctx, c.els, false, note); got != c.want || named != c.named {
 			t.Errorf("%s: %+v (named %v), want %+v (named %v)", c.name, got, named, c.want, c.named)
+		}
+	}
+}
+
+// A read's trace goes into the log, and so into feedback, where only log
+// fields are searched for apps: screenApp's notes name SpringBoard and no
+// other app.
+func TestScreenAppNotesNameNoApp(t *testing.T) {
+	ctx := context.Background()
+	sb := driver.App{ID: springBoard, Name: "Home Screen", System: true}
+	keys := driver.App{ID: "com.example.keys.keyboard", Name: "Keys"} // an extension, not on the home screen
+	var notes []string
+	note := func(format string, args ...any) { notes = append(notes, fmt.Sprintf(format, args...)) }
+	appDevice(nil, []uint64{901}).screenApp(ctx, []raxElement{front(901, "Plasma One")}, false, note)
+	appDevice(map[uint64]driver.App{37: sb}, nil, "sg.trust").screenApp(ctx, []raxElement{front(37, " ")}, false, note)
+	appDevice(nil, []uint64{902}, "com.apple.CoreAuthUI", "sg.trust").screenApp(ctx, []raxElement{front(902, "")}, false, note)
+	appDevice(map[uint64]driver.App{950: keys}, nil, "sg.trust").screenApp(ctx, []raxElement{front(950, "Keys")}, false, note)
+	trace := strings.Join(notes, "; ")
+	for _, want := range []string{"the app found by its name", "pid 37 (SpringBoard) is in front of the foreground app",
+		"pid 902 (unknown) is in front", "pid 950 (an app) is in front"} {
+		if !strings.Contains(trace, want) {
+			t.Errorf("the notes read %q; want %q in them", trace, want)
+		}
+	}
+	for _, app := range []string{"plasma", "Plasma One", "sg.trust", "Trust", "CoreAuthUI", "example", "Keys"} {
+		if strings.Contains(trace, app) {
+			t.Errorf("the notes read %q, naming %s", trace, app)
 		}
 	}
 }

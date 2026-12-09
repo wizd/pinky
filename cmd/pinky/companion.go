@@ -5,10 +5,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/DIYgod/pinky/internal/api"
 	"github.com/DIYgod/pinky/internal/driver"
 	"github.com/DIYgod/pinky/internal/driver/android"
 	"github.com/DIYgod/pinky/internal/driver/android/companion"
@@ -30,12 +34,20 @@ func bundledCompanion() (string, int, error) {
 
 // companionUsage is what `pinky companion -h` prints, and what a command
 // line the command cannot use ends with.
-const companionUsage = `Usage: pinkyctl companion install [phone id or name]
+const companionUsage = `Usage: pinkyctl companion install [-replace] [phone id or name]
 
 Installs or updates Pinky on an Android phone, Pinky's app for Android
 phones, which reads the screen much faster than uiautomator. Pinky never
 installs it on its own; with Update automatically on, the app updates an
 installed one while the phone is free.
+
+Android can't update a build signed with another key, such as one built
+from the source. -replace removes it, which deletes its data on the phone
+(saved API keys, scheduled tasks, Activity, Memory and settings), and
+installs this one, once the phone took this one over USB. It removes
+nothing where that build is newer than this one: Android refuses an older
+build before anything else, so Pinky can't check that this one would
+install. Uninstall that one on the phone, then run this again.
 `
 
 // companionUsageError ends `pinky companion` with the exit status of a
@@ -49,10 +61,13 @@ func companionUsageError(why string) error {
 	return &exitError{code: 2}
 }
 
-// runCompanion is `pinky companion install [phone]`: it installs or updates
-// Pinky on the phone, which reads the screen much faster than uiautomator.
-// Pinky never installs it on its own; with Update automatically on, the app
-// updates an installed one while the phone is free (docs/notes/updates.md).
+// runCompanion is `pinky companion install [-replace] [phone]`: it installs
+// or updates Pinky on the phone, which reads the screen much faster than
+// uiautomator. Pinky never installs it on its own; with Update
+// automatically on, the app updates an installed one while the phone is
+// free (docs/notes/updates.md). A build signed with another key it replaces
+// only with -replace, as removing it deletes the app's data on the phone,
+// and not even then one that is newer than this one (companionInstallError).
 func runCompanion(args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
@@ -69,6 +84,7 @@ func runCompanion(args []string) error {
 	}
 	fs := flag.NewFlagSet("pinky companion install", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(fs.Output(), companionUsage) }
+	replace := fs.Bool("replace", false, "remove a build signed with another key, and its data on the phone, and install this one")
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
@@ -84,7 +100,13 @@ func runCompanion(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	p := android.NewProvider(android.Config{})
+	logPath := ""
+	if dirs, err := api.DefaultDirs(); err == nil && dirs.Ensure() == nil {
+		logPath = filepath.Join(dirs.Data, "pinky.log")
+	}
+	cfg, closeLog := companionConfig(logPath, os.Stderr)
+	defer closeLog()
+	p := android.NewProvider(cfg)
 	infos, err := p.List(ctx)
 	if err != nil {
 		return err
@@ -99,20 +121,83 @@ func runCompanion(args []string) error {
 	}
 	defer dev.Close()
 	fmt.Printf("Installing %s on %s. If the phone asks whether to scan or allow the app (Google Play Protect), answer on the phone.\n", apk, info.Name)
-	res, err := dev.SetUpCompanion(ctx, false)
-	if err != nil {
-		return err
-	}
-	switch {
-	case !res.Installed:
-		fmt.Printf("%s already has this build of Pinky, and its service comes on.\n", info.Name)
-	case res.Replaced:
-		fmt.Printf("Replaced Pinky on %s, which was signed with another key, and checked that its service comes on.\n", info.Name)
-	default:
-		fmt.Printf("Installed Pinky on %s and checked that its service comes on.\n", info.Name)
+	if *replace {
+		res, err := dev.ReplaceCompanion(ctx)
+		if res.Removed {
+			fmt.Printf("Removed Pinky from %s, and its data with it, and then this build did not install: run this again, or install the APK on the phone by hand.\n", info.Name)
+		}
+		if err != nil {
+			return companionInstallError(err, info.Name, true)
+		}
+		fmt.Println(replaceOutcome(res, info.Name))
+	} else {
+		res, err := dev.SetUpCompanion(ctx, false)
+		if err != nil {
+			return companionInstallError(err, info.Name, false)
+		}
+		if res.Installed {
+			fmt.Printf("Installed Pinky on %s and checked that its service comes on.\n", info.Name)
+		} else {
+			fmt.Printf("%s already has this build of Pinky, and its service comes on.\n", info.Name)
+		}
 	}
 	fmt.Println("Pinky turns the service on only while an agent works on the phone, and off again afterwards.")
 	return nil
+}
+
+// replaceOutcome says what a -replace that succeeded on phone did. Where it
+// removed nothing, as the app took this build in place after all or had it
+// already, it says that the app's data is kept: the person ran -replace
+// ready for the data to go.
+func replaceOutcome(res driver.CompanionReplace, phone string) string {
+	switch {
+	case res.Replaced:
+		return fmt.Sprintf("Replaced Pinky on %s, which was signed with another key, which deleted its data on the phone, and checked that its service comes on.", phone)
+	case res.From == "":
+		return fmt.Sprintf("Installed Pinky on %s and checked that its service comes on.", phone)
+	case res.To == res.From:
+		return fmt.Sprintf("%s already has this build of Pinky, and its service comes on. Nothing was removed: its data on the phone is kept.", phone)
+	}
+	return fmt.Sprintf("Updated Pinky on %s in place, as it needed no reinstall, so its data on the phone is kept, and checked that its service comes on.", phone)
+}
+
+// companionInstallError adds to the error of an install on phone, with
+// -replace or without, what the person does about it: a build signed with
+// another key that is newer than this one, which nothing Pinky does
+// replaces (driver.ErrNewerElsewhere), they uninstall on the phone; one
+// that -replace replaces they replace with it (driver.ErrNeedsReplace).
+func companionInstallError(err error, phone string, replace bool) error {
+	switch {
+	case errors.Is(err, driver.ErrNewerElsewhere):
+		return fmt.Errorf("%w\n\n%s has a newer Pinky, signed with another key, as a build from newer source can be. "+
+			"Android won't replace it with an older build, so Pinky can't check that this one would install, and removed nothing. "+
+			"To switch to this build, uninstall Pinky on the phone, which deletes its data there "+
+			"(saved API keys, scheduled tasks, Activity, Memory and settings), then run this again.", err, phone)
+	case errors.Is(err, driver.ErrNeedsReplace) && !replace:
+		return fmt.Errorf("%w; run it again with -replace to remove it, which deletes its data on the phone, and install this one", err)
+	}
+	return err
+}
+
+// companionConfig is the Android driver's configuration for `pinky
+// companion install`. What the driver keeps in the log at any level
+// (Config.Infof), such as the line about what the install, update or
+// reinstall did, goes to the app's log at logPath, pinky.log in Pinky's
+// data folder, which Send Feedback attaches, and to fallback when that
+// can't be opened. The log is appended to, never started over: the app may
+// be writing to it. closeLog closes it.
+func companionConfig(logPath string, fallback io.Writer) (cfg android.Config, closeLog func()) {
+	w, closeLog := fallback, func() {}
+	if logPath != "" {
+		if f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600); err == nil {
+			w, closeLog = f, func() { _ = f.Close() }
+		}
+	}
+	log := slog.New(slog.NewTextHandler(w, nil))
+	cfg.Infof = func(format string, args ...any) {
+		log.Info(fmt.Sprintf(format, args...), "platform", "android", "command", "pinky companion install")
+	}
+	return cfg, closeLog
 }
 
 // pickAndroid finds the phone a command names, or the only one online.

@@ -139,8 +139,9 @@ func (a Action) checkPinch() *Result {
 // a.Ref, a.Point, or the middle of the screen, with the fingers inside the
 // element and clear of the screen's edges. The rules judge it as a swipe.
 func (p *prep) preparePinch(a Action, cur *screen.Screen, byRef func(int) (*screen.Element, *Result)) *Result {
-	// The fingers keep clear of the keyboard and the system bars too. raw
-	// is the room without them, to tell what leaves too little of it.
+	// The fingers keep clear of the covers too: the keyboard, the system
+	// bars, AssistiveTouch's button or menu (reach.go). raw is the room
+	// without them, to tell what leaves too little of it.
 	raw := pinchArea(cur.Width, cur.Height)
 	area, cut := clearPart(cur, raw)
 	c, rawC := area.Center(), raw.Center()
@@ -157,8 +158,8 @@ func (p *prep) preparePinch(a Action, cur *screen.Screen, byRef func(int) (*scre
 		c, rawC = area.Center(), raw.Center()
 		where = fmt.Sprintf("[%d]", a.Ref)
 		if area.Empty() && !raw.Empty() {
-			cover := coverName(cut)
-			return errResult(ErrInvalidArgument, "[%d] lies under %s, which would take the fingers. Nothing was done. %s.", a.Ref, cover, hideKeyboard(cover))
+			c := blocker(cut)
+			return errResult(ErrInvalidArgument, "[%d] lies under %s, which would take the fingers. Nothing was done. %s.", a.Ref, c.name(), c.hint())
 		}
 	case a.Point != nil:
 		if a.Point.X < 0 || a.Point.Y < 0 || (cur.Width > 0 && a.Point.X >= cur.Width) || (cur.Height > 0 && a.Point.Y >= cur.Height) {
@@ -176,11 +177,11 @@ func (p *prep) preparePinch(a Action, cur *screen.Screen, byRef func(int) (*scre
 	}
 	g, ok := pinchGesture(area, c, a.pinchScale(), a.Rotation, dur)
 	if !ok && len(cut) > 0 {
-		// The keyboard or a bar is to blame only when there would be room
-		// without it; else the place is too small or too near the edges.
+		// The covers are to blame only when there would be room without
+		// them; else the place is too small or too near the edges.
 		if _, fits := pinchGesture(raw, rawC, a.pinchScale(), a.Rotation, dur); fits {
-			cover := coverName(cut)
-			return errResult(ErrInvalidArgument, "There is no room for two fingers around %s clear of %s. Nothing was done. %s.", where, cover, hideKeyboard(cover))
+			c := blocker(cut)
+			return errResult(ErrInvalidArgument, "There is no room for two fingers around %s clear of %s. Nothing was done. %s.", where, c.name(), c.hint())
 		}
 	}
 	if !ok {

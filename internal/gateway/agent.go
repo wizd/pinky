@@ -3,9 +3,11 @@ package gateway
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -122,7 +124,7 @@ type Result struct {
 	// Full is set, send Screen whole instead.
 	Diff       []string
 	Full       bool
-	Settle     string // "timeout" when settling hit its limit
+	Settle     string // "" when the screen settled; "timeout" when settling hit its limit; "live" when it ended because the screen changes all the time (driver.SettleLive)
 	Early      bool   // settle_ms ended the wait while the screen changed: it may not show the action's effect yet
 	ApprovalID string
 	Rule       string
@@ -130,7 +132,10 @@ type Result struct {
 	Decision   string // phone_request_approval: "allow" or "deny"
 	Holder     string // lease_held: who holds the device
 	Setup      string // device_needs_setup: the step the phone waits for (driver.Info.Setup), "" when its driver does not say
-	Matched    *bool  // phone_wait_for
+	Matched    *bool  // phone_wait_for, and phone_batch's wait_for steps and swipes with until
+	// Skipped: a phone_batch step whose condition the screen did not meet,
+	// so it did nothing; Message says why.
+	Skipped    bool
 	Apps       []driver.App
 	Screenshot image.Image
 	Steps      []*Result // phone_batch, one per step that ran
@@ -153,6 +158,14 @@ type Result struct {
 	// not take: a tap left its switch or checkbox as it was (unflipped).
 	// phone_batch stops there.
 	unchanged bool
+	// cut: a phone_batch step the call's budget cut short: a wait_for step
+	// before what it waited for came, or a swipe with until before its text
+	// showed (batchstep.go). phone_batch stops there.
+	cut bool
+	// unplaced is the note finish added on elements of the screen without
+	// a position (unplacedNoteLocked), for a swipe with until, which shows
+	// only its last read.
+	unplaced string
 }
 
 // IsError reports whether the result is an error rather than a status.
@@ -324,8 +337,11 @@ const (
 	MaxObserveWait = 30 * time.Second
 	MaxWaitFor     = 45 * time.Second
 	// MaxWaitTexts is the most texts one phone_wait_for takes (text and any).
-	MaxWaitTexts   = 10
-	MaxBatchSteps  = 50
+	MaxWaitTexts  = 10
+	MaxBatchSteps = 50
+	// MaxUntilSwipes is the most swipes one phone_batch swipe with until
+	// may ask for (max_swipes).
+	MaxUntilSwipes = 30
 	MaxReadScreens = 30
 	MaxReadTime    = 45 * time.Second
 	// MaxSettle is the most an action's settle_ms may ask for: the
@@ -520,6 +536,12 @@ func (g *Gateway) finish(l *lease, r *Result) *Result {
 	name := l.dev.name()
 	note := l.bgNote
 	l.bgNote = ""
+	if r.Screen != nil {
+		if n := g.unplacedNoteLocked(l, r.Screen); n != "" {
+			r.unplaced = n
+			note = joinNote(note, n)
+		}
+	}
 	g.mu.Unlock()
 	if note != "" {
 		r.Message = joinNote(r.Message, note)
@@ -598,24 +620,45 @@ const notSeenHelp = "Not seen on Wi-Fi: the phone may be asleep (unlock it), on 
 	"A VPN on the computer or the phone can hide it too, and so can Pinky not being allowed on the local network " +
 	"(System Settings › Privacy & Security › Local Network). Plugging it in works on any network."
 
+// offlineHelp is what an agent can tell the person about an offline phone,
+// as the Phone screen explains it, by why its driver lists it offline; ""
+// when its status line says enough.
+func offlineHelp(info driver.Info) string {
+	switch info.Setup {
+	case driver.SetupNotOnWiFi:
+		return notSeenHelp
+	case driver.SetupServerNoNetwork:
+		// The driver says whose adb server it is and what to do
+		// (internal/driver/android/offnet.go).
+		if info.Detail != "" {
+			return strings.TrimSuffix(info.Detail, ".") + "."
+		}
+	}
+	return ""
+}
+
 // NoPhoneMessage tells an agent that no phone is online, with the phones
-// of devs that are offline and what their status lines say.
+// of devs that are offline, what their status lines say and what to do
+// about them (offlineHelp).
 func NoPhoneMessage(devs []DeviceView) string {
-	msg, help := "No phone is connected to Pinky.", ""
-	var known []string
+	msg := "No phone is connected to Pinky."
+	var known, help []string
 	for _, d := range devs {
 		if d.Status != DeviceOffline && d.Status != DeviceConnecting {
 			continue // one found on Wi-Fi, which may not be the person's
 		}
 		known = append(known, fmt.Sprintf("%s (%s)", cmp.Or(d.Info.Name, d.Info.ID), d.StatusLine))
-		if d.Info.Setup == driver.SetupNotOnWiFi {
-			help = " " + notSeenHelp
+		if h := offlineHelp(d.Info); h != "" && !slices.Contains(help, h) {
+			help = append(help, h)
 		}
 	}
 	if len(known) > 0 {
 		msg += " Phones it knows: " + strings.Join(known, ", ") + "."
 	}
-	return msg + help + " Ask the person to connect one."
+	for _, h := range help {
+		msg += " " + h
+	}
+	return msg + " Ask the person to connect one."
 }
 
 // offlineMessageLocked tells an agent that d is offline, and why when its
@@ -626,8 +669,8 @@ func (g *Gateway) offlineMessageLocked(d *device) string {
 		msg += " (" + strings.TrimSuffix(strings.TrimPrefix(line, "Offline · "), ".") + ")"
 	}
 	msg += "."
-	if d.info.Setup == driver.SetupNotOnWiFi {
-		msg += " " + notSeenHelp
+	if h := offlineHelp(d.info); h != "" {
+		msg += " " + h
 	}
 	return msg
 }
@@ -963,7 +1006,16 @@ func (g *Gateway) reopenLocked(s *Session, d *device) *task {
 // typed while the task ran, or the one that continued it. It is ErrNoTask
 // when Pinky's own agent runs no task on the phone. It approves nothing.
 func (g *Gateway) PersonSaid(deviceID, text string) error {
-	return g.said(deviceID, "", text)
+	return g.said(deviceID, "", text, nil)
+}
+
+// PersonSaidQuoting is PersonSaid for a message with the passages of
+// Pinky's reply the person quoted with it, to continue its task: the step
+// has them in StepView.Quotes and its Args, apart from the person's own
+// words, which may be empty when they wrote nothing else (the step's Text
+// is then "You quoted Pinky's reply"). Empty passages count as none.
+func (g *Gateway) PersonSaidQuoting(deviceID, text string, quotes []string) error {
+	return g.said(deviceID, "", text, quotes)
 }
 
 // AgentSaid is PersonSaid for a message from the agent that handed Pinky's
@@ -973,12 +1025,18 @@ func (g *Gateway) AgentSaid(deviceID, agent, text string) error {
 	if strings.TrimSpace(agent) == "" {
 		agent = "Agent"
 	}
-	return g.said(deviceID, strings.TrimSpace(agent), text)
+	return g.said(deviceID, strings.TrimSpace(agent), text, nil)
 }
 
-func (g *Gateway) said(deviceID, agent, text string) error {
+func (g *Gateway) said(deviceID, agent, text string, quotes []string) error {
 	text = strings.TrimSpace(text)
-	if text == "" {
+	var qs []string
+	for _, q := range quotes {
+		if q = strings.TrimSpace(q); q != "" {
+			qs = append(qs, q)
+		}
+	}
+	if text == "" && len(qs) == 0 {
 		return nil
 	}
 	g.mu.Lock()
@@ -992,16 +1050,42 @@ func (g *Gateway) said(deviceID, agent, text string) error {
 		line = string(r[:299]) + "…"
 	}
 	args, said := map[string]any{"text": text}, fmt.Sprintf("You said: “%s”", line)
+	if len(qs) > 0 {
+		args["quotes"] = qs
+		if text == "" {
+			said = youQuoted
+		}
+	}
 	if agent != "" {
 		args["from"], said = agent, fmt.Sprintf("%s said: “%s”", agent, line)
 	}
 	g.addStepLocked(d.lease.task, StepView{Tool: PersonStep, Args: argsJSON(args),
-		Text: said, Status: string(StatusSettled), At: time.Now()}, "", "")
+		Text: said, Status: string(StatusSettled), At: time.Now(), Quotes: qs}, "", "")
 	return nil
 }
 
 // PersonStep is the tool name of the steps PersonSaid and AgentSaid add.
 const PersonStep = "person_message"
+
+// youQuoted is the Text of the step of a message from the person that
+// only quotes Pinky's reply, with no words of their own
+// (PersonSaidQuoting).
+const youQuoted = "You quoted Pinky's reply"
+
+// quotesOf are the passages a step of the person's message quoted, read
+// from its Args (PersonSaidQuoting): nil for any other step.
+func quotesOf(tool, args string) []string {
+	if tool != PersonStep || !strings.Contains(args, `"quotes"`) {
+		return nil
+	}
+	var a struct {
+		Quotes []string `json:"quotes"`
+	}
+	if json.Unmarshal([]byte(args), &a) != nil || len(a.Quotes) == 0 {
+		return nil
+	}
+	return a.Quotes
+}
 
 // ErrNoTask is PersonSaid's for a phone where Pinky's own agent runs no
 // task.
@@ -1028,6 +1112,14 @@ type unknownApp struct {
 // match no installed app for sure, such as 天气 on a phone whose Weather app
 // has an English name, or 微信 where only 微信读书 holds it (findApp); nil
 // when the phone cannot list its apps.
+//
+// It finds the names in the list the driver has at once (findAppsNow), and
+// waits for the phone's list only for names that one lacks, and only
+// within the call's budget less switchReserve, as phone_connect's waits
+// for the phone do (GitHub issue #291): an iPhone's list read again takes
+// seconds over Wi-Fi. When the phone's list does not come in that time,
+// the names it was needed for stay as the agent gave them, and are not
+// said to match no app.
 func (g *Gateway) resolveTaskApps(ctx context.Context, l *lease) []unknownApp {
 	g.mu.Lock()
 	want := append([]string(nil), l.apps...)
@@ -1039,14 +1131,20 @@ func (g *Gateway) resolveTaskApps(ctx context.Context, l *lease) []unknownApp {
 	if dev == nil {
 		return nil
 	}
-	apps, err := dev.Apps(ctx)
-	if err != nil {
+	if dl, ok := budgetDeadline(ctx); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, dl.Add(-switchReserve))
+		defer cancel()
+	}
+	ms, err := findAppsNow(ctx, dev, want)
+	if ms == nil {
 		return nil
 	}
 	out := append([]string(nil), want...)
 	var unknown []unknownApp
-	for _, w := range want {
-		if m := findApp(apps, w); m.ok {
+	for i, w := range want {
+		switch m := ms[i]; {
+		case m.ok:
 			// An app clone counts by the package it shares with the
 			// app it copies, since the screen reads them alike.
 			for _, a := range []driver.App{m.app, m.app.Original()} {
@@ -1055,7 +1153,7 @@ func (g *Gateway) resolveTaskApps(ctx context.Context, l *lease) []unknownApp {
 					out = appendUniq(out, a.Name)
 				}
 			}
-		} else {
+		case err == nil:
 			unknown = append(unknown, unknownApp{name: w, similar: m.similar})
 		}
 	}
@@ -1091,11 +1189,43 @@ func withUnknownApps(res *Result, unknown []unknownApp) *Result {
 // firstScreen reads the whole screen for a new lease, or says which step
 // the phone waits for.
 func (g *Gateway) firstScreen(ctx context.Context, l *lease) *Result {
-	g.recoverLost(ctx, l)
+	// The waits for the phone leave the first read switchReserve of the
+	// call's budget, as taskConnection's do: an MCP client gives up on a
+	// call after about a minute, and the wait after a restart of the device
+	// service (lostBackWait) followed by Pinky opening the phone again
+	// (connectWait) could take longer (GitHub issue #291).
+	wctx, until := ctx, time.Time{}
+	if dl, ok := budgetDeadline(ctx); ok {
+		until = dl.Add(-switchReserve)
+		var cancel context.CancelFunc
+		wctx, cancel = context.WithDeadline(ctx, until)
+		defer cancel()
+	}
+	g.recoverLost(ctx, l, until)
 	g.mu.Lock()
+	for !l.ended && g.waitMovingLocked(wctx, l.dev) {
+		// Pinky opens it again, or it moves between its cable and Wi-Fi,
+		// as in gateOnce: a phone the device service had lost when the
+		// agent connected may be back by now, brought back by discovery's
+		// restart or listed again by the service, and recoverLost does not
+		// wait for a phone that is back (wifi.go).
+	}
 	if waitingLocked(l.dev) {
 		res := setupResultLocked(l.dev, fmt.Sprintf("Connected to %s for “%s”. The phone is connected but waits for a step before Pinky can use it.",
 			l.dev.name(), l.task.title))
+		res.Task = l.task.id
+		g.mu.Unlock()
+		return g.finish(l, res)
+	}
+	if !l.dev.online {
+		// Still away: out of the call's time while it moves to another
+		// connection or Pinky opens it again, which the next call waits
+		// for (gateOnce), or offline. Its status line says which.
+		msg := g.offlineMessageLocked(l.dev)
+		if l.dev.switching != "" {
+			msg = stillMovingMessage(l.dev.name(), l.dev.switching)
+		}
+		res := errResult(ErrDeviceOffline, "%s", msg)
 		res.Task = l.task.id
 		g.mu.Unlock()
 		return g.finish(l, res)
@@ -1127,6 +1257,7 @@ func (g *Gateway) firstScreen(ctx context.Context, l *lease) *Result {
 	g.mu.Lock()
 	person := l.dev.person
 	onBG := l.bg != nil
+	l.unplaced = false // a client connecting again hears of them again
 	g.mu.Unlock()
 	if onBG {
 		// A background display starts empty, without a home screen.
@@ -1144,7 +1275,10 @@ func (g *Gateway) firstScreen(ctx context.Context, l *lease) *Result {
 }
 
 // approveAgent holds an agent's first connection until the person allows
-// it. It returns nil once the agent may connect.
+// it. It returns nil once the agent may connect. The person's Allow counts
+// from when they give it (Gateway.Decide), so an agent that ended its turn
+// meanwhile, as one in a chat does, connects whenever it comes back, with
+// its approval_id or without, expired or not.
 func (s *Session) approveAgent(ctx context.Context, c Call, title string, readOnly bool, apps []string) *Result {
 	g := s.g
 	if g.agentApproved(ctx, s.agent) {
@@ -1183,8 +1317,11 @@ func (s *Session) approveAgent(ctx context.Context, c Call, title string, readOn
 		info := g.approvals.Open(approval.Request{
 			Kind: approval.KindAgent, Binding: b, Rule: "New agent", Agent: s.agent.Name,
 			Title:  fmt.Sprintf("Let %s use your phones?", s.agent.Name),
-			Detail: fmt.Sprintf("%s wants to connect for “%s”. Allowing gives it %s access.", s.agent.Name, title, mode),
+			Detail: fmt.Sprintf("%s wants to connect for “%s”. If allowed, it %s.", s.agent.Name, title, ScopeWords(mode)),
 			Data:   agentRequest{readOnly: readOnly, apps: cleanApps(apps)},
+			// The card holds no phone, and the person may first have to
+			// find it: it waits longer than an action's approval.
+			Timeout: g.newAgentTimeout(),
 		})
 		id = info.ID
 	}
@@ -1196,14 +1333,25 @@ func (s *Session) approveAgent(ctx context.Context, c Call, title string, readOn
 	}
 	switch {
 	case out.State == approval.Open:
+		left := max(time.Until(info.Deadline), 0)
 		return &Result{Status: StatusPending, ApprovalID: id, Rule: "New agent",
-			Message: fmt.Sprintf("This is %s's first connection, and the person must allow it in Pinky. Repeat phone_connect with approval_id %q.", s.agent.Name, id)}
+			Message: fmt.Sprintf("This is %s's first connection, and the person must allow it in Pinky; they have %s left. "+
+				"Repeat phone_connect with approval_id %q: it returns as soon as they answer. "+
+				"If you must end your turn instead, ask them to tell you once they have allowed it, then call phone_connect again; once allowed, it connects without asking.",
+				s.agent.Name, approval.Human(left), id)}
 	case out.State == approval.Used && out.Decision.Allows():
 		g.allowAgent(s.agent)
 		return nil
 	}
 	return &Result{Status: StatusDenied, Rule: "New agent", Note: denyNote(out),
 		Message: "The person did not allow this agent to use Pinky."}
+}
+
+// newAgentTimeout is how long the person has to answer an agent's first
+// connection: Options.NewAgentTimeout, or ApprovalTimeout (pinky daemon
+// --approval-timeout) when that is longer.
+func (g *Gateway) newAgentTimeout() time.Duration {
+	return max(g.opt.NewAgentTimeout, g.opt.ApprovalTimeout)
 }
 
 func denyNote(out approval.Outcome) string {
@@ -1260,8 +1408,9 @@ func (g *Gateway) setAgentApproved(a AgentInfo, scope Scope) {
 	g.approveAgentWith(a, func(*agentState) Scope { return scope })
 }
 
-// allowAgent approves an agent whose first connection the person allowed.
-// A scope the person chose meanwhile is kept: the client calls
+// allowAgent approves an agent whose first connection the person allowed:
+// when they answer (Gateway.Decide), and again when its call picks up the
+// answer. A scope the person chose meanwhile is kept: the client calls
 // SetAgentScope, which also approves, right before Decide. Otherwise the
 // agent gets DefaultScope.
 func (g *Gateway) allowAgent(a AgentInfo) {
@@ -1479,13 +1628,16 @@ func (s *Session) Observe(ctx context.Context, req ObserveRequest) *Result {
 	}
 	readAt := time.Now()
 	cur, err := g.observeOCR(ctx, l.dev, mode)
+	took := time.Since(readAt) // the read that checks a screenshot gets as long
 	if err != nil && errors.Is(err, driver.ErrOffline) && g.expectedBack(l.dev) {
 		// The phone dropped as it moves between its cable and Wi-Fi, or is
 		// back and being opened: read it again once it is (wifi.go).
 		if res := g.gate(l, req.ApprovalID, false); res != nil {
 			return g.finish(l, res)
 		}
+		start := time.Now()
 		cur, err = g.observeOCR(ctx, l.dev, mode)
+		took = time.Since(start)
 	}
 	var r windowResult
 	if err == nil {
@@ -1494,7 +1646,9 @@ func (s *Session) Observe(ctx context.Context, req ObserveRequest) *Result {
 		cur, r, err = g.windowRead(l, "", false, cur, func() (*screen.Screen, error) {
 			g.settleOwed(ctx, l.dev)
 			readAt = time.Now()
-			return g.observeOCR(ctx, l.dev, mode)
+			s, err := g.observeOCR(ctx, l.dev, mode)
+			took = time.Since(readAt)
+			return s, err
 		})
 	}
 	if err != nil {
@@ -1527,7 +1681,7 @@ func (s *Session) Observe(ctx context.Context, req ObserveRequest) *Result {
 		case blocked:
 			res.Message = strings.TrimSpace(res.Message + " " + blockedShotMessage(g.readsText(l.dev)))
 		default:
-			img, cov, err := g.screenshot(ctx, l.dev, cur)
+			img, cov, err := g.screenshot(ctx, l.dev, cur, took)
 			switch {
 			case err == nil:
 				if req.Screenshot {
@@ -1556,8 +1710,10 @@ func (s *Session) Observe(ctx context.Context, req ObserveRequest) *Result {
 				res.Message = strings.TrimSpace(res.Message + " No screenshot: " + err.Error() + ".")
 			case errors.Is(err, errScreenChanged):
 				res.Message = strings.TrimSpace(res.Message + " No screenshot: the screen changed while it was taken; observe again.")
+			case errors.Is(err, errShotTooSlow):
+				res.Message = strings.TrimSpace(res.Message + " " + noShotTimeMessage(g.opt.CallBudget, req.WaitMS > 0))
 			default:
-				res.Message = strings.TrimSpace(res.Message + " The screenshot failed: " + err.Error())
+				res.Message = strings.TrimSpace(res.Message + " The screenshot failed: " + err.Error() + ".")
 			}
 		}
 		if save != "" && !tried {
@@ -1599,23 +1755,8 @@ func (g *Gateway) waitChange(ctx context.Context, l *lease, wait time.Duration, 
 
 // WaitFor implements phone_wait_for.
 func (s *Session) WaitFor(ctx context.Context, req WaitForRequest) *Result {
-	texts := waitTexts(req)
-	switch {
-	case len(texts) == 0:
-		return errResult(ErrInvalidArgument, "text is required, or any with at least one text.")
-	case len(texts) > MaxWaitTexts:
-		return errResult(ErrInvalidArgument, "phone_wait_for takes at most %d texts, text and any together.", MaxWaitTexts)
-	}
-	area := req.Area
-	if area != nil && (area.X < 0 || area.Y < 0 || area.Empty()) {
-		return errResult(ErrInvalidArgument, "area needs x and y of 0 or more, and a width and height above 0.")
-	}
-	timeout := time.Duration(req.TimeoutMS) * time.Millisecond
-	switch {
-	case req.TimeoutMS < 0 || timeout > MaxWaitFor:
-		return errResult(ErrInvalidArgument, "timeout_ms must be between 0 and 45000.")
-	case timeout == 0:
-		timeout = 10 * time.Second
+	if _, _, res := checkWait(req); res != nil {
+		return res
 	}
 	l, res := s.acquireRead(req.Device)
 	if res != nil {
@@ -1629,10 +1770,48 @@ func (s *Session) WaitFor(ctx context.Context, req WaitForRequest) *Result {
 		return g.finish(l, res)
 	}
 	g.readyScreen(ctx, l)
+	res, _ = g.waitOn(ctx, l, req)
+	return g.finish(l, res)
+}
+
+// checkWait checks the arguments of phone_wait_for, and of a wait_for step
+// of phone_batch, and returns the texts to wait for and for how long.
+func checkWait(req WaitForRequest) ([]string, time.Duration, *Result) {
+	texts := waitTexts(req)
+	switch {
+	case len(texts) == 0:
+		return nil, 0, errResult(ErrInvalidArgument, "text is required, or any with at least one text.")
+	case len(texts) > MaxWaitTexts:
+		return nil, 0, errResult(ErrInvalidArgument, "phone_wait_for takes at most %d texts, text and any together.", MaxWaitTexts)
+	}
+	if area := req.Area; area != nil && (area.X < 0 || area.Y < 0 || area.Empty()) {
+		return nil, 0, errResult(ErrInvalidArgument, "area needs x and y of 0 or more, and a width and height above 0.")
+	}
+	timeout := time.Duration(req.TimeoutMS) * time.Millisecond
+	switch {
+	case req.TimeoutMS < 0 || timeout > MaxWaitFor:
+		return nil, 0, errResult(ErrInvalidArgument, "timeout_ms must be between 0 and 45000.")
+	case timeout == 0:
+		timeout = 10 * time.Second
+	}
+	return texts, timeout, nil
+}
+
+// waitOn is phone_wait_for on a lease the call holds, past its gate: it
+// waits, records the step and returns the result, which the caller
+// finishes. cut reports a wait that ended without what it waited for
+// because the call's budget ran out before the wait's timeout did.
+func (g *Gateway) waitOn(ctx context.Context, l *lease, req WaitForRequest) (res *Result, cut bool) {
+	texts, timeout, res := checkWait(req)
+	if res != nil {
+		return res, false
+	}
+	area := req.Area
 	start := time.Now()
 	// A wait ends with the call's budget too (budget.go), with what the
 	// last read showed.
 	deadline := budgetBefore(ctx, start.Add(timeout), 0)
+	cut = deadline.Before(start.Add(timeout))
 	lastProgress := start
 	var cur *screen.Screen
 	matched := false
@@ -1647,14 +1826,15 @@ func (s *Session) WaitFor(ctx context.Context, req WaitForRequest) *Result {
 	for first := true; ; first = false {
 		read, err := g.observe(ctx, l.dev, false)
 		if err != nil && cur != nil && errors.Is(err, errOutOfTime) {
+			cut = true
 			break
 		}
 		if err != nil {
-			return g.finish(l, g.readError(l, err))
+			return g.readError(l, err), false
 		}
 		cur = read
 		if first && area != nil && cur.Width > 0 && cur.Height > 0 && (area.X >= cur.Width || area.Y >= cur.Height) {
-			return g.finish(l, errResult(ErrInvalidArgument, "area starts outside the screen, which is %dx%d.", cur.Width, cur.Height))
+			return errResult(ErrInvalidArgument, "area starts outside the screen, which is %dx%d.", cur.Width, cur.Height), false
 		}
 		view, _ := g.agentView(l, cur)
 		g.mu.Lock()
@@ -1686,7 +1866,7 @@ func (s *Session) WaitFor(ctx context.Context, req WaitForRequest) *Result {
 		g.mu.Unlock()
 		if !sleepCtx(ctx, g.opt.PollInterval, wake) {
 			if ctx.Err() != nil {
-				return g.finish(l, errResult(ErrInternal, "The call was cancelled."))
+				return errResult(ErrInternal, "The call was cancelled."), false
 			}
 		}
 		if req.Progress != nil && time.Since(lastProgress) >= 5*time.Second {
@@ -1718,7 +1898,7 @@ func (s *Session) WaitFor(ctx context.Context, req WaitForRequest) *Result {
 	// text back by its shape (ui/gwtext.go).
 	g.addStep(l, StepView{Tool: "phone_wait_for", Args: argsJSON(args),
 		Text: fmt.Sprintf("Waited for “%s”", strings.Join(texts, " / ")), Status: string(StatusSettled), At: start, Elapsed: time.Since(start)})
-	return g.finish(l, res)
+	return res, cut && !matched
 }
 
 // waitTexts is what a phone_wait_for waits for: text, then any, in the
@@ -1984,7 +2164,9 @@ func (s *Session) RequestApproval(ctx context.Context, req ApprovalRequest) *Res
 }
 
 // Handoff implements phone_handoff: the agent waits until the person hands
-// control back, with their note.
+// control back, with their note. A new handoff on a background display
+// first moves the apps open there to the phone's own screen, where the
+// person can reach them (moveForHandoff).
 func (s *Session) Handoff(ctx context.Context, req HandoffRequest) *Result {
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
@@ -2015,18 +2197,15 @@ func (s *Session) Handoff(ctx context.Context, req HandoffRequest) *Result {
 		}
 	}
 	b := approval.Binding{Session: s.id, Device: l.dev.id, Lease: l.id, Tool: "phone_handoff"}
-	g.mu.Lock()
-	if l.handedBack && req.ApprovalID == "" {
-		note := l.handBackNote
-		l.handedBack, l.handBackNote = false, ""
-		g.mu.Unlock()
-		return g.handedBackResult(ctx, l, note)
-	}
-	g.mu.Unlock()
-
 	id := req.ApprovalID
 	if id != "" {
 		if res := g.checkApproval(id, b); res != nil {
+			// The approval center forgot the answer, or keeps it for the
+			// session before a newer one that continues the task: the lease
+			// has it.
+			if r, ok := g.takeAnswer(ctx, l, id); ok {
+				return r
+			}
 			if res.Error != "" {
 				return g.finish(l, res)
 			}
@@ -2040,7 +2219,15 @@ func (s *Session) Handoff(ctx context.Context, req HandoffRequest) *Result {
 			}
 		}
 	}
+	if id == "" {
+		if r, ok := g.takeAnswer(ctx, l, ""); ok {
+			return r
+		}
+	}
 	var info approval.Info
+	// moved is what this call's handoff did with the apps on the background
+	// display (moveForHandoff), for its results.
+	moved := ""
 	if id == "" {
 		// Unlocking from the computer answers a handoff opened on a locked
 		// phone only when unlocking is all it asks for.
@@ -2054,11 +2241,21 @@ func (s *Session) Handoff(ctx context.Context, req HandoffRequest) *Result {
 				return g.unlockedHandoffResult(ctx, l, r)
 			}
 		}
+		if !endsOnUnlock && !waiting {
+			// The person can reach only what is on the phone's own screen.
+			var res *Result
+			if moved, res = g.moveForHandoff(ctx, l); res != nil {
+				return g.finish(l, res)
+			}
+		}
 		info = g.approvals.Open(approval.Request{Kind: approval.KindHandoff, Binding: b, Rule: "Handoff",
 			Title: reason, Detail: fmt.Sprintf("%s · %s", s.agent.Name, l.task.title), Agent: s.agent.Name,
 			TaskID: l.task.id, DeviceName: l.dev.name(), App: g.appName(l.dev), Timeout: g.opt.HandoffTimeout})
 		g.mu.Lock()
 		g.quietLocked(l.dev, quietHandoff, true)
+		if moved != "" {
+			l.movedFor, l.movedNote = info.ID, moved
+		}
 		if endsOnUnlock {
 			l.unlockHandoffs = append(l.unlockHandoffs, info.ID)
 		}
@@ -2085,12 +2282,33 @@ func (s *Session) Handoff(ctx context.Context, req HandoffRequest) *Result {
 	} else {
 		info, _ = g.approvals.Get(id)
 	}
+	// The agent hears what opening the handoff did with the apps on the
+	// background display in the result of the call that opened it, and
+	// again in the handoff's last one, whichever call gets that: handed
+	// back, declined, timed out or withdrawn. finish adds bgNote.
+	tell := func(last bool) {
+		note := moved
+		if last {
+			if n := g.takeMovedNote(l, info.ID); note == "" {
+				note = n
+			}
+		}
+		if note != "" {
+			g.mu.Lock()
+			l.bgNote = joinNote(l.bgNote, note)
+			g.mu.Unlock()
+		}
+	}
 	out, err := g.waitApproval(ctx, l, info.ID, info, req.Progress)
 	if errors.Is(err, errTaken) {
 		return g.finish(l, takenResult(info.ID))
 	}
 	if err != nil {
-		return g.finish(l, g.cancelled(l, info.ID))
+		res := g.finish(l, g.cancelled(l, info.ID))
+		// The agent may never read a cancelled call's result: its next one
+		// says where the apps are.
+		tell(true)
+		return res
 	}
 	if out.State != approval.Open {
 		// The handoff ended; a takeover during it keeps the phone quiet.
@@ -2100,21 +2318,81 @@ func (s *Session) Handoff(ctx context.Context, req HandoffRequest) *Result {
 	}
 	switch {
 	case out.State == approval.Open:
+		tell(false)
 		return g.finish(l, g.pendingResult(l, info))
 	case out.State == approval.Withdrawn:
 		g.closeStep(info.ID, string(StatusDenied), 0)
+		tell(true)
 		return g.finish(l, g.withdrawnResult(l, out))
 	}
 	g.recordDecision(info, out)
+	tell(true)
+	g.mu.Lock()
+	l.answer = nil // this call returns it
+	g.mu.Unlock()
 	if out.Decision == approval.Deny {
 		g.closeStep(info.ID, string(StatusDenied), out.Waited)
 		return g.finish(l, &Result{Status: StatusDenied, Note: denyNote(out), Message: "The person declined the handoff."})
 	}
 	g.closeStep(info.ID, string(StatusSettled), out.Waited)
-	g.mu.Lock()
-	l.handedBack, l.handBackNote = false, ""
-	g.mu.Unlock()
 	return g.handedBackResult(ctx, l, out.Note)
+}
+
+// answerHandoff gives the person's answer to the lease's open handoff id:
+// Allow once when they hand back, Deny when they decline. The step shows it
+// at once (handoffAnswered), and the lease keeps it for the agent's next
+// phone_handoff, which may come long after the approval center forgot it
+// (lease.answer), for as long as the lease lasts: an idle lease ends
+// Options.IdleTimeout after the answer.
+func (g *Gateway) answerHandoff(l *lease, id string, d approval.Decision, note string) error {
+	// Kept before the answer wakes a waiting call, which takes it back.
+	g.mu.Lock()
+	prev := l.answer
+	l.answer = &handoffAnswer{id: id, declined: !d.Allows(), note: note}
+	g.mu.Unlock()
+	if err := g.approvals.Decide(id, d, note); err != nil {
+		g.mu.Lock()
+		if l.answer != nil && l.answer.id == id {
+			l.answer = prev
+		}
+		g.mu.Unlock()
+		return err
+	}
+	g.mu.Lock()
+	l.lastUsed = time.Now()
+	g.mu.Unlock()
+	if info, _ := g.approvals.Get(id); info.ID != "" {
+		g.handoffAnswered(info)
+	}
+	return nil
+}
+
+// takeAnswer returns, with ok, the person's answer to a handoff that no
+// call picked up (lease.answer), to a phone_handoff that asks for it: one
+// with that handoff's approval_id, or without one. An answer given while
+// no handoff was open goes to either.
+func (g *Gateway) takeAnswer(ctx context.Context, l *lease, id string) (res *Result, ok bool) {
+	g.mu.Lock()
+	a := l.answer
+	if a == nil || (id != "" && a.id != "" && a.id != id) {
+		g.mu.Unlock()
+		return nil, false
+	}
+	l.answer = nil
+	g.mu.Unlock()
+	if a.id != "" {
+		// What opening the handoff did with the apps on the background
+		// display, as the handoff's last result says (Handoff).
+		if n := g.takeMovedNote(l, a.id); n != "" {
+			g.mu.Lock()
+			l.bgNote = joinNote(l.bgNote, n)
+			g.mu.Unlock()
+		}
+	}
+	if a.declined {
+		return g.finish(l, &Result{Status: StatusDenied, Note: a.note, Message: "The person declined the handoff."}), true
+	}
+	return g.handedBackResult(ctx, l, a.note), true
 }
 
 func (g *Gateway) handedBackResult(ctx context.Context, l *lease, note string) *Result {
@@ -2194,6 +2472,18 @@ func (g *Gateway) readBack(ctx context.Context, l *lease) (*screen.Screen, error
 // take (Result.unchanged): the steps after it may count on it, and running
 // them would bury the step's note under their results, as a launch of
 // another app did in the field report of 2026-11-26.
+//
+// A step can decide by the screen it starts from (batchstep.go). One whose
+// condition the screen does not meet is skipped (Result.Skipped), and the
+// batch goes on. A wait_for step that ends without what it waited for, and
+// a swipe with until whose text does not show, stop it as a step that did
+// not take does (Result.Matched false), and so does one the call's budget
+// cut short (Result.cut).
+//
+// A step that waits for the person (approval_pending) is finished by the
+// batch repeated from that step on, with its approval_id on it: the steps
+// before it ran already, and a step with find, a condition or until cannot
+// go alone (Session.Act).
 func (s *Session) Batch(ctx context.Context, req BatchRequest) *Result {
 	if len(req.Steps) == 0 {
 		return errResult(ErrInvalidArgument, "steps is empty.")
@@ -2201,12 +2491,15 @@ func (s *Session) Batch(ctx context.Context, req BatchRequest) *Result {
 	if len(req.Steps) > MaxBatchSteps {
 		return errResult(ErrInvalidArgument, "phone_batch takes at most %d steps.", MaxBatchSteps)
 	}
+	steps := make([]Action, len(req.Steps))
 	for i, a := range req.Steps {
 		if res := a.check(); res != nil {
 			res.Message = fmt.Sprintf("step %d: %s", i+1, res.Message)
 			return res
 		}
+		steps[i] = a.trimmed()
 	}
+	req.Steps = steps
 	l, res := s.acquire(req.Device)
 	if res != nil {
 		return res
@@ -2236,11 +2529,21 @@ func (s *Session) Batch(ctx context.Context, req BatchRequest) *Result {
 			c.Intent = a.Intent
 		}
 		c.Intent = scrubSecrets(c.Intent, secrets)
-		start := time.Now()
-		r := g.finish(l, g.act(ctx, l, c, a))
-		longest = max(longest, time.Since(start))
+		var r *Result
+		switch {
+		case a.Tool == "wait_for":
+			// A wait lasts as long as it is asked to, which tells nothing of
+			// how long the phone takes to answer: longest stays as it is.
+			r = g.waitStep(ctx, l, c, a)
+		case a.Until != "":
+			r = g.swipeUntil(ctx, l, c, a, &longest)
+		default:
+			start := time.Now()
+			r = g.finish(l, g.act(ctx, l, c, a))
+			longest = max(longest, time.Since(start))
+		}
 		out.Steps = append(out.Steps, r)
-		if r.IsError() || r.Status != StatusSettled || r.unchanged {
+		if r.IsError() || r.Status != StatusSettled || r.unchanged || r.cut || (r.Matched != nil && !*r.Matched) {
 			break
 		}
 	}
@@ -2248,13 +2551,30 @@ func (s *Session) Batch(ctx context.Context, req BatchRequest) *Result {
 	out.Status, out.Error, out.ApprovalID, out.Rule, out.Note = last.Status, last.Error, last.ApprovalID, last.Rule, last.Note
 	out.Screen = last.Screen
 	n, total := len(out.Steps), len(req.Steps)
+	step := req.Steps[n-1]
+	missed := last.Matched != nil && !*last.Matched
 	switch {
 	case outOfTime:
 		out.Message = fmt.Sprintf("Ran %s of %d, then stopped: the phone is answering slowly and the call's %s were running out. Not done: %s; continue with it in a new call.",
 			stepSpan(1, n), total, human(g.opt.CallBudget), stepSpan(n+1, total))
+	case last.cut:
+		out.Message = fmt.Sprintf("Ran %s of %d, then stopped: the call's %s were running out. Not done: %s; continue with it in a new call.",
+			partSpan(n), total, human(g.opt.CallBudget), restSpan(n, total))
+	case last.Status == StatusPending:
+		// The step's own message says to repeat the call, which would run
+		// the steps before it again. Sent alone, a step with find, a
+		// condition or until is refused (Session.Act).
+		out.Message = fmt.Sprintf("Stopped at step %d of %d, which waits for the person: to go on, repeat the batch from step %d on, with approval_id %q on that step.",
+			n, total, n, last.ApprovalID)
 	case n < total && last.unchanged:
 		out.Message = fmt.Sprintf("Stopped at step %d of %d: the switch it tapped is as it was. Not done: %s.",
 			n, total, stepSpan(n+1, total))
+	case n < total && missed && step.Tool == "wait_for":
+		out.Message = fmt.Sprintf("Stopped at step %d of %d: the wait ended without what it waited for. Not done: %s.",
+			n, total, stepSpan(n+1, total))
+	case n < total && missed:
+		out.Message = fmt.Sprintf("Stopped at step %d of %d: its swipes did not bring “%s” onto the screen. Not done: %s.",
+			n, total, step.Until, stepSpan(n+1, total))
 	case n < total:
 		out.Message = fmt.Sprintf("Stopped at step %d of %d.", n, total)
 	}
@@ -2267,6 +2587,27 @@ func stepSpan(from, to int) string {
 		return fmt.Sprintf("step %d", from)
 	}
 	return fmt.Sprintf("steps %d-%d", from, to)
+}
+
+// partSpan names what a phone_batch ran when the call's budget cut its
+// step n short (Result.cut): "part of step 1", "steps 1-2 and part of
+// step 3".
+func partSpan(n int) string {
+	if n == 1 {
+		return "part of step 1"
+	}
+	return fmt.Sprintf("%s and part of step %d", stepSpan(1, n-1), n)
+}
+
+// restSpan names what a phone_batch left undone when the call's budget cut
+// its step n of total short: "the rest of step 3", "the rest of step 3,
+// then steps 4-5".
+func restSpan(n, total int) string {
+	s := fmt.Sprintf("the rest of step %d", n)
+	if n < total {
+		s += ", then " + stepSpan(n+1, total)
+	}
+	return s
 }
 
 // minBatchStep is the least of the call's budget a phone_batch step starts

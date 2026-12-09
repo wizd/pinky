@@ -342,7 +342,7 @@ loop:
 				retry = ocrAuto
 			}
 		}
-		settled := r.Settle != "timeout"
+		settled := r.Settle == ""
 		raw := collectListViewport(next, nextList)
 		outOfTime := false
 		for try := 0; !settled && try < 2; try++ {
@@ -503,7 +503,7 @@ func (g *Gateway) firstListScreen(ctx context.Context, l *lease, req ReadListReq
 			g.settleOwed(ctx, d)
 			began = time.Now()
 			s, raw, res = g.readListRaw(ctx, l, mode)
-		case r == windowFailed:
+		default:
 			res.Message = lockedNote(r, res.Message)
 		}
 	}

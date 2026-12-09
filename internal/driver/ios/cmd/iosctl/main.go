@@ -3,7 +3,7 @@
 //	iosctl devices
 //	iosctl mux
 //	iosctl [-udid U] rsd
-//	iosctl [-udid U] observe [-ocr] [-n 1]
+//	iosctl [-udid U] observe [-ocr] [-n 1] [-every 35s] [-trace]
 //	iosctl [-udid U] tap X Y [-long]
 //	iosctl [-udid U] swipe X1 Y1 X2 Y2 [-ms 300]
 //	iosctl [-udid U] key home|back|enter|delete|...
@@ -78,7 +78,10 @@ commands:
   devices                       list iPhones and what they need
   mux                           list usbmuxd's entries without contacting any phone
   rsd                           open a tunnel and list the device's services
-  observe [-ocr] [-n N]         print the screen as agents read it
+  observe [-ocr] [-n N] [-every D] [-trace]
+                                print the screen as agents read it; -every
+                                spaces the reads, -trace prints what each
+                                waited for
   tap X Y [-long]               tap at screenshot pixels
   swipe X1 Y1 X2 Y2 [-ms 300]   swipe
   key KEY                       home, back, enter, delete, tab, escape, dpad_*
@@ -591,20 +594,37 @@ func observe(ctx context.Context, d *pios.Device, args []string) error {
 	fs := flag.NewFlagSet("observe", flag.ContinueOnError)
 	ocr := fs.Bool("ocr", false, "add OCR text the tree misses")
 	n := fs.Int("n", 1, "observations")
+	every := fs.Duration("every", 0, "from the start of one observation to the next (the app list is read again after 30s)")
+	trace := fs.Bool("trace", false, "print what each observation waited for")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	refs := screen.NewRefs()
+	next := time.Now()
 	for i := 0; i < *n; i++ {
+		if i > 0 {
+			select {
+			case <-time.After(time.Until(next)):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		next = time.Now().Add(*every)
 		s, st, err := d.ObserveWithStats(ctx, driver.ObserveOptions{OCR: *ocr})
 		if err != nil {
 			return err
 		}
 		refs.Assign(s)
 		fmt.Println(s.Render())
-		fmt.Fprintf(os.Stderr, "source %s: elements %d (with bounds %d), OCR lines %d, walk %v, screenshot %v, OCR %v, total %v, complete %v\n",
+		fmt.Fprintf(os.Stderr, "source %s: elements %d (with bounds %d), OCR lines %d, walk %v, screenshot %v, OCR %v, process list %v, app list %v, total %v, complete %v\n",
 			st.Source, st.Elements, st.Placed, st.OCRLines, st.Walk.Round(time.Millisecond), st.Shot.Round(time.Millisecond),
-			st.OCR.Round(time.Millisecond), st.Total.Round(time.Millisecond), st.Complete)
+			st.OCR.Round(time.Millisecond), st.ProcessList.Round(time.Millisecond), st.AppList.Round(time.Millisecond),
+			st.Total.Round(time.Millisecond), st.Complete)
+		if *trace {
+			for _, t := range st.Trace {
+				fmt.Fprintln(os.Stderr, "  "+t)
+			}
+		}
 		if st.RAXError != nil {
 			fmt.Fprintf(os.Stderr, "remoteax not used: %v\n", st.RAXError)
 		}

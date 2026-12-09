@@ -106,6 +106,7 @@ class Overlays(
         ENDED, // the task ended: Close
         COMPUTER, // Pinky on a computer drives the phone: Stop
         COMPUTER_UNSTOPPABLE, // an older desktop Pinky does: no button
+        AGENT, // an agent on this phone works (LocalAgents): Stop
     }
 
     private class Window(val root: View, val text: TextView, val buttons: LinearLayout) {
@@ -188,6 +189,7 @@ class Overlays(
         if (stopped) return
         val agent = st.optJSONObject("agent")
         val computer = st.optJSONObject("computer")
+        val remote = st.optJSONObject("remote")
         val needs = st.optJSONArray("needs")
         val need = if (needs != null && needs.length() > 0) needs.getJSONObject(0) else null
         when {
@@ -200,6 +202,12 @@ class Overlays(
                     else -> service.getString(R.string.phone_pill_starting)
                 }
                 showPill(line, Pill.TASK, waiting = need != null)
+            }
+            // An agent on this phone works through Pinky (LocalAgents):
+            // say which, and offer Stop, as for Pinky's own task.
+            remote != null -> {
+                if (agent != null) ended = endKey(agent)
+                showPill(service.getString(R.string.phone_pill_agent, remote.optString("agent")), Pill.AGENT, waiting = need != null)
             }
             // Pinky on a computer drives the phone (its claim): say so, and
             // offer Stop when it can be stopped from here. A task that ended
@@ -304,10 +312,10 @@ class Overlays(
             w.mode = mode
             // A locked phone stops the task, and a person waiting on a card
             // is not touching the screen: keep it on while the task runs.
-            w.root.keepScreenOn = mode == Pill.TASK
+            w.root.keepScreenOn = mode == Pill.TASK || mode == Pill.AGENT
             w.buttons.removeAllViews()
             when (mode) {
-                Pill.TASK -> w.buttons.addView(stopButton(CoreClient.cmd("stop")))
+                Pill.TASK, Pill.AGENT -> w.buttons.addView(stopButton(CoreClient.cmd("stop")))
                 Pill.COMPUTER -> w.buttons.addView(stopButton(CoreClient.cmd("stop", "computer" to true)))
                 Pill.COMPUTER_UNSTOPPABLE -> {}
                 Pill.ENDED -> w.buttons.addView(button(service.getString(R.string.phone_close)) { hidePill() })

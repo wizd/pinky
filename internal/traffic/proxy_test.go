@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // testProxy is a proxy on 127.0.0.1 that takes the test's own connections
@@ -393,5 +395,15 @@ func TestProxyListenModeConflict(t *testing.T) {
 	}
 	if _, err := p.ListenSetup(proxyAt, "192.168.1.5:9277"); err == nil {
 		t.Fatal("ListenSetup succeeded on a proxy address")
+	}
+}
+
+// Windows can word network errors in the computer's language, so an error
+// cut short ends on a character.
+func TestAShortErrorKeepsWholeCharacters(t *testing.T) {
+	for _, pad := range []string{"", "a", "ab"} {
+		if s := shortErr(errors.New(pad + strings.Repeat("中", 100))); !utf8.ValidString(s) {
+			t.Errorf("the error ends in half a character: %q", s)
+		}
 	}
 }

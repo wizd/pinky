@@ -323,7 +323,7 @@ func (g *Gateway) setSwitches(ctx context.Context, l *lease, req DeviceRequest, 
 		return res
 	}
 	// Turning and switching light or dark lay the screen out again.
-	g.settleAction(ctx, d, g.opt.SettleMax)
+	g.settleAction(ctx, d, g.opt.SettleMax, time.Time{})
 	cur, err := g.observe(ctx, d, false)
 	if err != nil {
 		return res

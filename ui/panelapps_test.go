@@ -36,7 +36,7 @@ func TestPanelAppsPickerKeepsButtons(t *testing.T) {
 	for _, lang := range []string{"en", "zh-Hans", "ja"} {
 		panel.SetLocale(lang)
 		panel.Frame()
-		// Deny and Approve are the panel's last row: the lowest box drawn
+		// Deny and Allow are the panel's last row: the lowest box drawn
 		// must end inside the panel.
 		var bottom float32
 		for _, s := range panel.Texts() {
@@ -49,7 +49,7 @@ func TestPanelAppsPickerKeepsButtons(t *testing.T) {
 		}
 		// Find clips to the panel, and a button pushed out of it has no
 		// height there; its accessibility bounds are where it is laid out.
-		for _, b := range []string{locales.NeedsDeny(), locales.NeedsApprove()} {
+		for _, b := range []string{locales.NeedsDeny(), locales.NeedsAllow()} {
 			if r, ok := panel.AccessByRole(mg.RoleButton, b); !ok || r.Bounds.Y+r.Bounds.H > float32(h) {
 				t.Errorf("%s: %q at %+v, outside the %dx%d panel", lang, b, r.Bounds, w, h)
 			}
@@ -57,7 +57,7 @@ func TestPanelAppsPickerKeepsButtons(t *testing.T) {
 	}
 	panel.SetLocale("en")
 	panel.Frame()
-	for _, b := range []string{"Deny", "Approve"} {
+	for _, b := range []string{"Deny", "Allow"} {
 		if r, ok := panel.Find(b); !ok || r.H == 0 || r.Y+r.H > float32(h) {
 			t.Errorf("%q at %+v, outside the %dx%d panel", b, r, w, h)
 		}

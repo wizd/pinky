@@ -3,10 +3,12 @@ package ios
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/DIYgod/pinky/internal/driver"
+	"github.com/DIYgod/pinky/internal/ocr"
 )
 
 // shotPhone is a fakePhone that can also show the pad in a screenshot.
@@ -73,6 +75,19 @@ func TestUnlockPadInScreenshot(t *testing.T) {
 			t.Errorf("%d screenshots; want none while accessibility answers", s.shots)
 		}
 	})
+}
+
+// TestWarmWithPad checks that an iPhone's warm-up loads the pad's
+// languages after its own.
+func TestWarmWithPad(t *testing.T) {
+	var warmed [][]string
+	old := ocrWarm
+	ocrWarm = func(langs []string) { warmed = append(warmed, langs) }
+	defer func() { ocrWarm = old }()
+	warmWithPad(ocr.LanguagesFor("fr-FR"))
+	if len(warmed) != 2 || warmed[0][0] != "fr-FR" || !slices.Equal(warmed[1], padLanguages) || padLanguages[0] != "zh-Hans" {
+		t.Fatalf("warmed %v; want the phone's languages, then the pad's (%v)", warmed, padLanguages)
+	}
 }
 
 func lines(texts ...string) []ocrLine {

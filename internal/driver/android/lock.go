@@ -154,6 +154,7 @@ func (d *Device) Unlock(ctx context.Context, pin string) error {
 		return err
 	}
 	if b.kind == bouncerGone {
+		d.markUnlocked()
 		return nil
 	}
 	switch {
@@ -178,7 +179,7 @@ func (d *Device) Unlock(ctx context.Context, pin string) error {
 		return err
 	}
 	if locked, err := d.Locked(ctx); err == nil && !locked {
-		d.markAwake()
+		d.markUnlocked()
 		return nil
 	}
 	if err := d.withInput(ctx, false, func(l *live) error { return l.key(keycodeEnter, 0) }); err != nil {
@@ -278,6 +279,9 @@ func (d *Device) showBouncer(ctx context.Context, l *live) (bouncer, error) {
 	if b.fingerprint {
 		// The alternate bouncer waits for a finger on the sensor at the
 		// bottom; a tap away from it brings up the PIN pad.
+		if err := d.wakeNow(ctx, l); err != nil {
+			return bouncer{}, err
+		}
 		d.cfg.logf("android: %s: the lock screen asks for a fingerprint; tapping above the sensor for the PIN pad", d.info.ID)
 		tap := func(l *live) error { return l.tap(ctx, screen.Point{X: w / 2, Y: h * 30 / 100}, 0) }
 		if err := d.withInput(ctx, false, tap); err != nil {
@@ -291,7 +295,11 @@ func (d *Device) showBouncer(ctx context.Context, l *live) (bouncer, error) {
 		}
 	}
 	// A swipe up, starting above where under-display fingerprint sensors
-	// sit: one that starts on the sensor goes to the sensor instead.
+	// sit: one that starts on the sensor goes to the sensor instead. Wake
+	// first in case a slow bouncer read let the lock screen dim or doze.
+	if err := d.wakeNow(ctx, l); err != nil {
+		return bouncer{}, err
+	}
 	d.cfg.logf("android: %s: no PIN pad after dismiss-keyguard; swiping up", d.info.ID)
 	swipe := func(l *live) error {
 		return l.swipe(ctx, screen.Point{X: w / 2, Y: h * 70 / 100}, screen.Point{X: w / 2, Y: h * 25 / 100}, 250*time.Millisecond)
@@ -623,7 +631,26 @@ func isSystemUI(pkg string) bool {
 	return pkg == "com.android.systemui" || strings.HasSuffix(pkg, ".systemui") || strings.Contains(pkg, "keyguard")
 }
 
+// markUnlocked records that the phone is awake and unlocked, clearing any
+// companion Direct Boot backoff so the next read can use it at once.
+func (d *Device) markUnlocked() {
+	d.markAwake()
+	d.companionRetryIfNotUnlocked()
+}
+
+// UnlockedSinceBoot implements driver.BootUnlockReporter from the state of
+// user 0, which Android keeps RUNNING_LOCKED (Direct Boot) until the first
+// unlock after the phone starts.
+func (d *Device) UnlockedSinceBoot(ctx context.Context) (bool, error) {
+	out, err := d.client.Shell(ctx, d.info.ID, companion.UserStateCmd)
+	if err != nil {
+		return false, wrapErr(err)
+	}
+	return !companion.BootLocked(string(out)), nil
+}
+
 var (
-	_ driver.Waker    = (*Device)(nil)
-	_ driver.Unlocker = (*Device)(nil)
+	_ driver.Waker              = (*Device)(nil)
+	_ driver.Unlocker           = (*Device)(nil)
+	_ driver.BootUnlockReporter = (*Device)(nil)
 )

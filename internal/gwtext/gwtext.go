@@ -594,12 +594,16 @@ func stepText(s string) string {
 		return locales.GwStepUnlockWindowWrongPIN()
 	case "Unlocking without asking failed: Pinky could not get to the passcode screen and entered nothing. Unlock without asking has ended":
 		return locales.GwStepUnlockWindowNoPad()
+	case "Did not unlock without asking: the phone has not been unlocked since it restarted, and that first unlock is yours":
+		return locales.GwStepUnlockWindowRestarted()
 	case "Unlocking without asking failed. Unlock without asking has ended":
 		return locales.GwStepUnlockWindowFailed()
 	case "You took over":
 		return locales.GwStepYouTookOver()
 	case "You stopped the task":
 		return locales.GwStepYouStopped()
+	case "You quoted Pinky's reply":
+		return locales.GwStepYouQuoted()
 	case "Saved the task's report for the agent":
 		return locales.GwStepSavedReport()
 	case "Saved the task's report and screen recording for the agent":
@@ -940,14 +944,14 @@ func needTitle(n gateway.NeedView) string {
 }
 
 var (
-	reUnlockDetail = re(`^(.+) is waiting for the phone to unlock · (.*)$`)
-	reSetupDetail  = re(`^iOS asks for it on the phone before (?:Pinky on the iPhone|Pinky for iPhone|the WebDriverAgent helper) can control it, and stops asking after a while\. (.+) is waiting · (.*)$`)
-	reLostDetail   = re(`^This computer's device service lost the phone on Wi-Fi, and only someone at the computer can restart it\. (.+) is waiting · (.*)$`)
-	reAgentWants   = re(`^(.+) wants to connect for “(.*)”\.(?: Allowing gives it (\S+) access\.)?$`)
+	reUnlockDetail      = re(`^(.+) is waiting for the phone to unlock · (.*)$`)
+	reSetupDetail       = re(`^iOS asks for it on the phone before (?:Pinky on the iPhone|Pinky for iPhone|the WebDriverAgent helper) can control it, and stops asking after a while\. (.+) is waiting · (.*)$`)
+	reLostDetail        = re(`^This computer's device service lost the phone on Wi-Fi, and only someone at the computer can restart it\. (.+) is waiting · (.*)$`)
+	reAgentWants        = re(`^(.+) wants to connect for “(.*)”\.(?: If allowed, it (.+)\.| Allowing gives it (\S+) access\.)?$`)
 	reFilesDetail       = re(`^(.+) · into the phone's Pinky folder(: .*)?$`)
 	reFilesPhotosDetail = re(`^(.+) · into the phone's Photos library(: .*)?$`)
 	reFilesClipDetail   = re(`^(.+) · onto the phone's clipboard(: .*)?$`)
-	reSettingsBack = re(`^(.+) · Pinky puts it back when the task ends$`)
+	reSettingsBack      = re(`^(.+) · Pinky puts it back when the task ends$`)
 )
 
 // needDetail is a Needs you card's second line.
@@ -966,8 +970,8 @@ func needDetail(n gateway.NeedView) string {
 	}
 	if m := reAgentWants.FindStringSubmatch(n.Detail); m != nil && newAgentNeed(n) {
 		d := locales.GwAgentWants(m[1], m[2])
-		if m[3] != "" {
-			d += locales.GwAgentGives(scopeLine(gateway.Scope{Mode: gateway.ScopeMode(m[3])}))
+		if mode, ok := agentGives(m[3], m[4]); ok {
+			d += locales.GwAgentGives(scopeLine(gateway.Scope{Mode: mode}))
 		}
 		return d
 	}
@@ -1079,6 +1083,8 @@ func statusLine(d gateway.DeviceView) string {
 		return locales.GwStatusLostOnHotspot()
 	case "Not seen on Wi-Fi":
 		return locales.GwStatusNotSeenOnWiFi()
+	case "adb server can't reach the network":
+		return locales.GwStatusServerNoNetwork()
 	case "Connecting":
 		return locales.GwStatusConnecting()
 	case "Moving to Wi-Fi":

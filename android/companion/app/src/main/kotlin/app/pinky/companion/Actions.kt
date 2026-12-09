@@ -2,6 +2,7 @@ package app.pinky.companion
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.ActivityOptions
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
@@ -282,6 +283,16 @@ class Actions(private val service: PinkyAccessibilityService) {
         val ok = if (display != Display.DEFAULT_DISPLAY) {
             when (name) {
                 "back" -> {
+                    // On the overlay display Android sends back to the main
+                    // display, the person's, even while accessibility says
+                    // the overlay display has the focus (Pixel, Android 17).
+                    if (display == service.overlayDisplay.current()) {
+                        throw RequestError(
+                            "unsupported",
+                            "back would go to the person's screen, not display $display: " +
+                                "use the app's own back or up button, or tap outside an open menu",
+                        )
+                    }
                     val focused = focusedDisplay()
                     if (focused != display) {
                         throw RequestError(
@@ -430,11 +441,25 @@ class Actions(private val service: PinkyAccessibilityService) {
         val intent = service.packageManager.getLaunchIntentForPackage(pkg)
             ?: throw RequestError("not_found", "$pkg is not installed or has no launcher icon")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        // Another display: Android lets an ordinary app start activities on
+        // a trusted public one, such as the overlay display (OverlayDisplay).
+        val display = req.optInt("display", Display.DEFAULT_DISPLAY)
+        service.displays.check(display)
         val t0 = SystemClock.uptimeMillis()
-        service.startActivity(intent)
+        if (display == Display.DEFAULT_DISPLAY) {
+            service.startActivity(intent)
+        } else {
+            val options = ActivityOptions.makeBasic().setLaunchDisplayId(display)
+            try {
+                service.startActivity(intent, options.toBundle())
+            } catch (e: SecurityException) {
+                throw RequestError("unsupported", "Android does not let Pinky start apps on display $display: ${e.message}")
+            }
+        }
         val j = Json()
         j.beginObject()
         j.field("package", pkg)
+        if (display != Display.DEFAULT_DISPLAY) j.field("display", display)
         j.field("took_ms", SystemClock.uptimeMillis() - t0)
         j.endObject()
         return j.toString()

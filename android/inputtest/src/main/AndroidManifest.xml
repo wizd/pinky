@@ -19,5 +19,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Rows under the app's own bar and floating button (GitHub issue
+             #267); started with am start -n app.pinky.inputtest/.CoverActivity. -->
+        <activity
+            android:name=".CoverActivity"
+            android:exported="true"
+            android:resizeableActivity="true" />
     </application>
 </manifest>

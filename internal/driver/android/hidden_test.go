@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ type treeServer struct {
 	ln    net.Listener
 	mu    sync.Mutex
 	trees map[int]*companion.Tree
+	gone  map[int]bool // displays that no longer exist
 }
 
 func newTreeServer(t *testing.T) *treeServer {
@@ -37,7 +39,7 @@ func newTreeServer(t *testing.T) *treeServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := &treeServer{ln: ln, trees: map[int]*companion.Tree{}}
+	ts := &treeServer{ln: ln, trees: map[int]*companion.Tree{}, gone: map[int]bool{}}
 	t.Cleanup(func() { ln.Close() })
 	go func() {
 		for {
@@ -54,6 +56,14 @@ func newTreeServer(t *testing.T) *treeServer {
 func (ts *treeServer) set(display int, t *companion.Tree) {
 	ts.mu.Lock()
 	ts.trees[display] = t
+	ts.mu.Unlock()
+}
+
+// remove makes a display gone, as when Android removed it: the companion
+// answers not_found.
+func (ts *treeServer) remove(display int) {
+	ts.mu.Lock()
+	ts.gone[display] = true
 	ts.mu.Unlock()
 }
 
@@ -75,9 +85,12 @@ func (ts *treeServer) handle(c net.Conn) {
 		}
 		resp := map[string]any{"id": req.ID, "ok": false, "error": map[string]string{"code": "unsupported", "message": req.Cmd}}
 		ts.mu.Lock()
-		tree := ts.trees[req.Display]
+		tree, gone := ts.trees[req.Display], ts.gone[req.Display]
 		ts.mu.Unlock()
-		if req.Cmd == "tree" && tree != nil {
+		switch {
+		case gone:
+			resp["error"] = map[string]string{"code": "not_found", "message": fmt.Sprintf("no display %d", req.Display)}
+		case req.Cmd == "tree" && tree != nil:
 			resp = map[string]any{"id": req.ID, "ok": true, "result": tree}
 		}
 		b, _ := json.Marshal(resp)
@@ -103,6 +116,7 @@ type hiddenPhone struct {
 	locked  bool
 	focused string // focusedAppsCmd's output
 	asked   int    // focusedAppsCmd runs
+	silent  bool   // the phone answers no shell command, as when it dropped
 }
 
 func (p *hiddenPhone) run(_, svc string) (string, bool) {
@@ -119,6 +133,8 @@ func (p *hiddenPhone) run(_, svc string) (string, bool) {
 	case "shell:" + focusedAppsCmd:
 		p.asked++
 		return p.focused, true
+	case "shell:true":
+		return "", !p.silent
 	}
 	if strings.HasPrefix(svc, "exec:screencap -p") {
 		return string(grayPNG(scrW, scrH)), true

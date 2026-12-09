@@ -42,6 +42,33 @@ func (p *listedPhones) Open(ctx context.Context, _ string) (driver.Device, error
 	return nil, ctx.Err()
 }
 
+// TestStepLineMessages: a message in a task's steps says whose it is, and
+// that the person quoted Pinky's reply but not what; a message that is
+// quotes alone has no empty “”.
+func TestStepLineMessages(t *testing.T) {
+	for _, c := range []struct {
+		step TaskStep
+		want string
+	}{
+		{TaskStep{Tool: gateway.PersonStep, Status: "read", Note: "Check Wi-Fi too", From: "Claude Code"},
+			"your message: “Check Wi-Fi too”"},
+		{TaskStep{Tool: gateway.PersonStep, Status: "read", Note: "Skip the drinks"},
+			"the person's message in Pinky: “Skip the drinks”"},
+		{TaskStep{Tool: gateway.PersonStep, Status: "read", Note: "Why so low?", Quoted: 2},
+			"the person's message in Pinky, quoting Pinky's reply: “Why so low?”"},
+		{TaskStep{Tool: gateway.PersonStep, Status: "read", Quoted: 1},
+			"the person's message in Pinky: a quote of Pinky's reply, with no words of their own"},
+		{TaskStep{Tool: gateway.PersonStep, Status: "read", Quoted: 3},
+			"the person's message in Pinky: 3 quotes of Pinky's reply, with no words of their own"},
+		{TaskStep{Tool: "phone_tap", Status: "settled", Intent: "Open Alarms", Note: "Opening the alarm list."},
+			"phone_tap settled — Open Alarms (Opening the alarm list.)"},
+	} {
+		if got := stepLine(c.step); got != c.want {
+			t.Errorf("stepLine(%+v) = %q, want %q", c.step, got, c.want)
+		}
+	}
+}
+
 // TestTaskRunPicksThePhoneOfConnect: without a device, phone_task_run
 // takes the phone phone_connect would: the one online, whatever else is
 // listed, or the one that waits for a step. A phone found on Wi-Fi may not

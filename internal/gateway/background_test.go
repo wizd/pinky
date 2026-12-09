@@ -561,3 +561,113 @@ func TestBackgroundOwnScreenAgain(t *testing.T) {
 	defer s3.Close()
 	mustStatus(t, s3.Connect(ctx, ConnectRequest{Task: "Tidy the home screen", OwnScreen: true}), StatusLocked)
 }
+
+// A background display that closes by itself while the phone stays
+// connected (GitHub issue #265: "no display 98") is replaced once in a
+// task: the call that finds it gone does nothing, and the next works on
+// another display and hears that the apps on the old one closed. After a
+// second, the task moves to the phone's own screen.
+func TestBackgroundClosedByItself(t *testing.T) {
+	ctx := context.Background()
+	waitClosed := func(b *bgDisplay) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for !b.isClosed() && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if !b.isClosed() {
+			t.Fatal("the display that closed by itself was not closed")
+		}
+	}
+	x := newExtraDev("pixel", "Pixel 9")
+	g := newExtraGateway(t, x)
+	g.SetBackground("pixel", true)
+	s, _ := connect(t, g, "Lunch")
+	mustStatus(t, s.Act(ctx, Call{}, Action{Tool: "launch", App: "Dinely"}), StatusSettled)
+	bgs := x.backgrounds()
+	if len(bgs) != 1 || bgs[0].Current() != "dinely" {
+		t.Fatalf("%d displays", len(bgs))
+	}
+
+	// The display goes during a call: nothing is done.
+	bgs[0].mu.Lock()
+	bgs[0].goneOnRead = errors.New("companion: not_found: no display 98")
+	bgs[0].mu.Unlock()
+	res := s.Act(ctx, Call{}, Action{Tool: "key", Key: "back"})
+	mustStatus(t, res, StatusStale)
+	if !strings.Contains(res.Message, "Nothing was done") || !strings.Contains(res.Message, "no display 98") {
+		t.Fatalf("message %q", res.Message)
+	}
+	if n := len(x.backgrounds()); n != 1 {
+		t.Fatalf("%d displays opened during the call", n)
+	}
+
+	// The next call works on another display, and hears why once.
+	res = s.Act(ctx, Call{}, Action{Tool: "launch", App: "Chatter"})
+	mustStatus(t, res, StatusSettled)
+	if !strings.Contains(res.Message, "closed (companion: not_found: no display 98)") || !strings.Contains(res.Message, "open them again") {
+		t.Fatalf("message %q", res.Message)
+	}
+	bgs = x.backgrounds()
+	if len(bgs) != 2 || bgs[1].Current() != "chats" || x.Current() != "home" {
+		t.Fatalf("%d displays, phone %q", len(bgs), x.Current())
+	}
+	waitClosed(bgs[0])
+	if res = s.Observe(ctx, ObserveRequest{}); res.Status != StatusSettled || strings.Contains(res.Message, "closed") {
+		t.Fatalf("%s: %q", res.Status, res.Message)
+	}
+
+	// Another closes in the same task: the phone's own screen, for the
+	// rest of the task.
+	bgs[1].end(errors.New("scrcpy: video stream: EOF"))
+	res = s.Act(ctx, Call{}, Action{Tool: "launch", App: "Dinely"})
+	mustStatus(t, res, StatusSettled)
+	if !strings.Contains(res.Message, "closed again (scrcpy: video stream: EOF)") || !strings.Contains(res.Message, "the phone's own screen") {
+		t.Fatalf("message %q", res.Message)
+	}
+	if x.Current() != "dinely" || len(x.backgrounds()) != 2 {
+		t.Fatalf("phone %q, %d displays", x.Current(), len(x.backgrounds()))
+	}
+	waitClosed(bgs[1])
+	if _, err := g.AgentStream(ctx, "pixel", driver.StreamOptions{}); !errors.Is(err, ErrOwnScreen) {
+		t.Fatalf("agent stream after the second display closed: %v", err)
+	}
+	// The next task starts on a display again.
+	mustStatus(t, s.Release(ctx, ReleaseRequest{}), StatusSettled)
+	connect(t, g, "Dinner")
+	if n := len(x.backgrounds()); n != 3 {
+		t.Fatalf("%d displays after the next task started", n)
+	}
+
+	// Another cannot open: the phone's own screen, where the recording
+	// goes on.
+	x2 := newExtraDev("pixel", "Pixel 9")
+	g2 := newExtraGateway(t, x2)
+	g2.SetBackground("pixel", true)
+	g2.SetRecording(true)
+	s2, _ := connect(t, g2, "Lunch")
+	x2.backgrounds()[0].end(errors.New("scrcpy: video stream: EOF"))
+	x2.mu.Lock()
+	x2.bgErr = errors.New("this phone has no virtual displays")
+	x2.mu.Unlock()
+	res = s2.Act(ctx, Call{}, Action{Tool: "launch", App: "Dinely"})
+	mustStatus(t, res, StatusSettled)
+	if !strings.Contains(res.Message, "closed (scrcpy: video stream: EOF)") || !strings.Contains(res.Message, "could not open a background display") {
+		t.Fatalf("message %q", res.Message)
+	}
+	if x2.Current() != "dinely" {
+		t.Fatalf("phone %q", x2.Current())
+	}
+	g2.mu.Lock()
+	v := g2.devices["pixel"].video
+	g2.mu.Unlock()
+	if v == nil {
+		t.Fatal("the task is not recorded")
+	}
+	v.mu.Lock()
+	key := v.key
+	v.mu.Unlock()
+	if key != hubKey("pixel", false) {
+		t.Fatalf("the recording taps %q, not the phone's own screen", key)
+	}
+}

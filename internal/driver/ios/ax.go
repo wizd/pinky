@@ -82,6 +82,7 @@ type axSession struct {
 	appsIn  chan struct{} // closed when the first app state arrived
 	appsGot bool          // appsIn is closed
 	changed atomic.Int64  // unix nanos of the last screen or layout change
+	fronted atomic.Int64  // unix nanos of when an app last came to the foreground (onAppState)
 
 	// since is when the session asked for app states: it knows nothing of
 	// what changed before (knownfront.go). Set before the session is used.
@@ -213,7 +214,9 @@ func (a *axSession) pump() {
 				case selAppState:
 					a.onAppState(msg)
 				case selNotification:
-					a.changed.Store(time.Now().UnixNano())
+					now := time.Now()
+					a.changed.Store(now.UnixNano())
+					traceSettle("ax", now, func() string { return fmt.Sprint(unarchiveArg(msg)) })
 				}
 			}
 		}(sel)
@@ -258,8 +261,12 @@ func (a *axSession) onAppState(msg dtx.Message) {
 		return
 	}
 	name, _ := m["appName"].(string)
-	state := uint64(toInt64(m["state"]))
-	pid := uint64(toInt64(m["pid"]))
+	a.noteApp(id, name, uint64(toInt64(m["state"])), uint64(toInt64(m["pid"])))
+}
+
+// noteApp takes what the daemon said of an app: its state, and its name and
+// pid when it gave them.
+func (a *axSession) noteApp(id, name string, state, pid uint64) {
 	a.appMu.Lock()
 	defer a.appMu.Unlock()
 	a.appSeq++
@@ -270,6 +277,12 @@ func (a *axSession) onAppState(msg dtx.Message) {
 	}
 	if name != "" && name != "Unknown" {
 		app.name = name
+	}
+	if state == appForeground && app.state != appForeground && id != springBoard && !besideApp(id) {
+		// An app came up, after a tap on its icon or a link as after a
+		// launch: settling waits for it by the frames' sizes
+		// (pictureLaunch).
+		a.fronted.Store(time.Now().UnixNano())
 	}
 	app.state = state
 	app.seq = a.appSeq
@@ -379,6 +392,17 @@ func (a *axSession) foreground() (name, id string) {
 // lastChange is when the daemon last reported a screen or layout change.
 func (a *axSession) lastChange() time.Time {
 	n := a.changed.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
+}
+
+// lastFronted is when an app last came to the foreground, as the daemon
+// reported it, zero before any. The daemon also reports apps iOS wakes in
+// the background so.
+func (a *axSession) lastFronted() time.Time {
+	n := a.fronted.Load()
 	if n == 0 {
 		return time.Time{}
 	}

@@ -72,24 +72,45 @@ func axRole(bits uint64, names []string, value string) (role string, states []st
 // observeLimits bound the accessibility walk of one Observe.
 var observeLimits = walkLimits{MaxElements: 150, Budget: 5 * time.Second, Batch: 8}
 
-// axReady returns the accessibility session, connecting on first use.
+// axReady returns the accessibility session, connecting on first use. A
+// session it has comes under axMu alone; a dial holds svcMu, one at a time
+// with the other dials under it, and publishes its session under axMu.
 func (d *Device) axReady(ctx context.Context) (*axSession, error) {
+	if a := d.axLive(); a != nil {
+		return a, nil
+	}
 	d.svcMu.Lock()
 	defer d.svcMu.Unlock()
+	if a := d.axLive(); a != nil { // another call dialed meanwhile
+		return a, nil
+	}
+	dial := dialAX
+	if d.axDial != nil {
+		dial = d.axDial
+	}
+	a, err := dial(ctx, d.link().base)
+	if err != nil {
+		return nil, err
+	}
+	d.axMu.Lock()
+	d.ax = a
+	d.axMu.Unlock()
+	return a, nil
+}
+
+// axLive returns the inspector's session while its connection is open, and
+// drops one whose connection closed; nil without one.
+func (d *Device) axLive() *axSession {
+	d.axMu.Lock()
+	defer d.axMu.Unlock()
 	if d.ax != nil {
 		select {
 		case <-d.ax.conn.Closed():
 			d.ax = nil
 		default:
-			return d.ax, nil
 		}
 	}
-	a, err := dialAX(ctx, d.link().base)
-	if err != nil {
-		return nil, err
-	}
-	d.ax = a
-	return a, nil
+	return d.ax
 }
 
 // ObserveStats describe the last Observe, for diagnostics.
@@ -109,6 +130,12 @@ type ObserveStats struct {
 	CaptureWait time.Duration
 	OCR         time.Duration
 	Total       time.Duration
+	// ProcessList and AppList are how long the read waited for the phone's
+	// process list and its app list, to name the app, tell web content from
+	// it and find AssistiveTouch's process; 0 when it had them already
+	// (appLookups).
+	ProcessList time.Duration
+	AppList     time.Duration
 	Complete    bool  // the walk came back to its start
 	WalkError   error // the inspector's: its walk, its connection, or its ping
 	OCRError    error
@@ -132,7 +159,9 @@ func (d *Device) Observe(ctx context.Context, opt driver.ObserveOptions) (*scree
 // ObserveWithStats is Observe with timings.
 func (d *Device) ObserveWithStats(ctx context.Context, opt driver.ObserveOptions) (*screen.Screen, ObserveStats, error) {
 	start := time.Now()
+	ctx, lookups := withLookups(ctx)
 	s, st, err := d.observeWithStats(ctx, opt)
+	st.ProcessList, st.AppList = lookups.totals()
 	d.noteRead(ctx, time.Since(start), st, err)
 	return s, st, d.gone(err)
 }
@@ -142,16 +171,31 @@ func (d *Device) ObserveWithStats(ctx context.Context, opt driver.ObserveOptions
 // accessibility service slows down or stops answering leaves nothing in the
 // log: on 2026-11-17 an iPhone 14 Pro's reads went from about 3 s to 6–19 s
 // over a few minutes before the service stopped answering at all, and the
-// log said nothing of it. The trace holds timings and counts, not what the
-// screen shows.
+// log said nothing of it. It logs some quicker reads too (sampleNow): over
+// Wi-Fi a read takes about 2 s, and a person who finds that slow can then
+// send a log that says where the time went. The trace holds timings and
+// counts, not what the screen shows.
 func (d *Device) noteRead(ctx context.Context, total time.Duration, st ObserveStats, err error) {
-	if ctx.Err() != nil || (total < slowRead && st.RAXError == nil && err == nil) {
+	if ctx.Err() != nil {
 		return
 	}
-	args := []any{"device", d.info.ID, "total", total.Round(time.Millisecond), "source", st.Source,
+	if total < slowRead && st.RAXError == nil && err == nil && !d.sampleNow(total) {
+		return
+	}
+	args := []any{"device", d.info.ID, "connection", d.info.Connection, "total", total.Round(time.Millisecond), "source", st.Source,
 		"elements", st.Elements, "complete", st.Complete, "walk", st.Walk.Round(time.Millisecond)}
+	if st.ProcessList > 0 {
+		args = append(args, "process_list", st.ProcessList.Round(time.Millisecond))
+	}
+	if st.AppList > 0 {
+		args = append(args, "app_list", st.AppList.Round(time.Millisecond))
+	}
 	if st.Shot > 0 || st.OCR > 0 {
-		args = append(args, "picture", st.Shot.Round(time.Millisecond), "ocr", st.OCR.Round(time.Millisecond))
+		args = append(args, "picture", st.Shot.Round(time.Millisecond), "from", st.ShotFrom, "ocr", st.OCR.Round(time.Millisecond))
+	}
+	if st.Capture != "" {
+		// When the picture began, and how far into the read.
+		args = append(args, "capture", st.Capture, "capture_wait", st.CaptureWait.Round(time.Millisecond))
 	}
 	// The agent's words about a stuck daemon are not for the log.
 	var stuck *axStuckError
@@ -175,6 +219,29 @@ func (d *Device) noteRead(ctx context.Context, total time.Duration, st ObserveSt
 	d.log.Info("iphone: slow or failed screen read", args...)
 }
 
+// The quicker reads noteRead logs: one of sampleRead or more, at most once
+// every sampleEvery for each phone, so that a few reads in a row show their
+// usual parts and a long task adds a few lines a minute.
+const (
+	sampleRead  = time.Second
+	sampleEvery = 15 * time.Second
+)
+
+// sampleNow reports whether noteRead logs a read that took total, under
+// slowRead and without errors, and then counts it as the phone's sample.
+func (d *Device) sampleNow(total time.Duration) bool {
+	if total < sampleRead {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.sampledAt.IsZero() && time.Since(d.sampledAt) < sampleEvery {
+		return false
+	}
+	d.sampledAt = time.Now()
+	return true
+}
+
 func (d *Device) observeWithStats(ctx context.Context, opt driver.ObserveOptions) (*screen.Screen, ObserveStats, error) {
 	var st ObserveStats
 	s, err := d.observeRAX(ctx, opt, &st)
@@ -195,6 +262,7 @@ func (d *Device) observeWithStats(ctx context.Context, opt driver.ObserveOptions
 	locked, lerr := d.Locked(ctx)
 	if lerr == nil && locked {
 		d.forgetFront(start)
+		d.endTurnDoubt("the phone is locked") // the doubt was about the app in front (turndoubt.go)
 		st.Source = "lockdown"
 		return d.lockedScreen(), st, nil
 	}
@@ -203,7 +271,7 @@ func (d *Device) observeWithStats(ctx context.Context, opt driver.ObserveOptions
 		// through lockdown over usbmuxd): say what remoteAXService said.
 		return nil, st, fmt.Errorf("reading the screen: %w", err)
 	}
-	s, st, err = d.observeInspector(ctx, opt, st, !d.lastReadWeb())
+	s, st, err = d.observeInspector(ctx, opt, st)
 	// The daemon may be stuck, which only restarting the iPhone mends
 	// (axstuck.go).
 	return s, st, d.followStuck(ctx, st, err, lerr == nil)
@@ -218,27 +286,131 @@ func (d *Device) observeWithStats(ctx context.Context, opt driver.ObserveOptions
 // rows into a task. A native list (Settings) does not scroll under it.
 //
 // So when the last read remoteAXService answered showed web content, a
-// read it fails for goes without the walk, until one it answers shows
-// none: the picture's text alone, marked partial, under the app knownFront
-// names (knownfront.go), for which the inspector is only pinged. Once it
-// names none (the read that named the app began lastFrontKeep ago, or
-// another app came to the front since), such reads fail until
-// remoteAXService answers again, even after the person left the page: a
-// walk would scroll the page, and nothing else tells the app.
+// read it fails for goes without the walk: the picture's text alone,
+// marked partial, under the app knownFront names (knownfront.go), for which
+// the inspector is only pinged. Once it names none (the read that named the
+// app began lastFrontKeep ago, or another app came to the front since),
+// such reads fail: a walk would scroll the page, and nothing else tells the
+// app.
+//
+// That used to last until a read remoteAXService answered showed no web
+// content, even after the page was gone; and a heavy page can keep
+// remoteAXService from answering while it is open (GitHub issue #285:
+// every read failed for minutes, though the daemon answered every ping,
+// until the agent stopped the page's app). So the record also keeps the
+// app that read named in front, where screenApp could tell it, and reads
+// walk again once Pinky itself took that app off the screen (mayWalk): it
+// launched another app or pressed Home, or it stopped that app, which ends
+// its page and the record. A stop also has the next read ask
+// remoteAXService at once, not after raxRecheckFailures. Only what Pinky
+// did counts. The inspector session's app states would say the app left
+// when iOS woke another in the background (it reports those in the
+// foreground too), and a walk let through then scrolls the page the person
+// reads; a person who leaves the page by hand changes nothing.
+//
+// Reads go without the walk again once the app may be back: Pinky launched
+// it again, the inspector session was told of it coming to the foreground
+// or began to listen after Pinky took it away (so may have missed that), or
+// a walk's elements were its own. A wrong guess here costs reads that fail,
+// as before. A record without an app holds until remoteAXService answers.
+//
+// Reads overlap. As with knewFront, a read changes the record only when it
+// began after the record was made or Pinky last took the app away or
+// brought it back: one that began before does not undo that when it ends.
+// Two times can be the same (on Windows the clock moves in steps of about
+// 15.6 ms), and what began at the same instant counts as after: a read, a
+// walk that found the app, the app coming to the foreground, the session
+// beginning to listen. So a tie leans toward the page being there, where a
+// wrong guess costs reads that fail, not a page scrolled back to its top.
 
-// noteReadWeb remembers whether a read remoteAXService answered showed web
-// content.
-func (d *Device) noteReadWeb(web bool) {
-	d.svcMu.Lock()
-	d.readWeb = web
-	d.svcMu.Unlock()
+// webRead is the record of web content that reads remoteAXService fails for
+// go by (see above). The zero value is a phone not read yet: no page.
+type webRead struct {
+	shown bool      // the last read remoteAXService answered showed web content
+	app   string    // the app it named in front; "" when it could not tell
+	at    time.Time // when that read began, or Pinky last took the app away or brought it back
+	away  bool      // Pinky took the app away since: it launched another app or pressed Home
 }
 
-// lastReadWeb is what noteReadWeb remembered.
-func (d *Device) lastReadWeb() bool {
+// noteReadWeb records what a read remoteAXService answered, which began at
+// at, found: whether it showed web content, and the app it named in front
+// ("" when it could not tell).
+func (d *Device) noteReadWeb(web bool, app string, at time.Time) {
 	d.svcMu.Lock()
 	defer d.svcMu.Unlock()
-	return d.readWeb
+	if !at.Before(d.readWeb.at) {
+		d.readWeb = webRead{shown: web, app: app, at: at}
+	}
+}
+
+// launchedApp records that the phone answered Pinky's launch of app id: a
+// page of another app went behind it, and one of id's may be back.
+func (d *Device) launchedApp(id string) {
+	d.svcMu.Lock()
+	defer d.svcMu.Unlock()
+	if w := &d.readWeb; w.shown && w.app != "" {
+		w.away, w.at = id != w.app, time.Now()
+	}
+}
+
+// pressedHome records that Pinky pressed Home: the page went behind the
+// home screen.
+func (d *Device) pressedHome() {
+	d.svcMu.Lock()
+	defer d.svcMu.Unlock()
+	if w := &d.readWeb; w.shown && w.app != "" {
+		w.away, w.at = true, time.Now()
+	}
+}
+
+// stoppedApp records that Pinky stopped app id, or found it not running: a
+// page of its own is gone. Whatever the app, the next read asks
+// remoteAXService again at once: a heavy page may be what kept it from
+// answering, and the gateway reads the screen right after a stop. Only an
+// agent's phone_app stops apps.
+func (d *Device) stoppedApp(id string) {
+	d.svcMu.Lock()
+	if w := &d.readWeb; w.shown && w.app != "" && w.app == id {
+		*w = webRead{at: time.Now()}
+	}
+	d.svcMu.Unlock()
+	d.axMu.Lock()
+	d.raxErr, d.raxFailedAt = nil, time.Time{}
+	d.axMu.Unlock()
+}
+
+// walkNamed records that a walk which began at at found the elements of
+// app id: the page's app, if Pinky took it away, is back.
+func (d *Device) walkNamed(id string, at time.Time) {
+	d.svcMu.Lock()
+	defer d.svcMu.Unlock()
+	if w := &d.readWeb; w.shown && w.away && w.app == id && !at.Before(w.at) {
+		w.away, w.at = false, at
+	}
+}
+
+// mayWalk reports whether a read remoteAXService failed for may walk (see
+// above), by the record and what the inspector session a was told.
+func (d *Device) mayWalk(a inspector) bool {
+	d.svcMu.Lock()
+	w := d.readWeb
+	d.svcMu.Unlock()
+	switch {
+	case !w.shown:
+		return true
+	case w.app == "" || !w.away:
+		return false
+	}
+	apps, since, ok := a.events()
+	if !ok || !since.Before(w.at) {
+		return false // the session may have missed the app coming back
+	}
+	for _, e := range apps {
+		if e.id == w.app && e.state == appForeground && !e.at.Before(w.at) {
+			return false
+		}
+	}
+	return true
 }
 
 func hasWeb(els []raxElement) bool {
@@ -278,19 +450,21 @@ var errAppUnknown = errors.New("cannot tell which app is on screen")
 // the screen is partial; when neither names one, the read fails
 // (knownfront.go).
 //
-// With walk false the walk is left out (see "The inspector walk and web
-// pages" above): the inspector is only pinged, and the screen is the
+// When mayWalk says no (see "The inspector walk and web pages" above), the
+// walk is left out: the inspector is only pinged, and the screen is the
 // picture's text, partial.
-func (d *Device) observeInspector(ctx context.Context, opt driver.ObserveOptions, st ObserveStats, walk bool) (*screen.Screen, ObserveStats, error) {
+func (d *Device) observeInspector(ctx context.Context, opt driver.ObserveOptions, st ObserveStats) (*screen.Screen, ObserveStats, error) {
 	start := time.Now()
 	st.Source = "inspector"
-	if !walk {
-		st.Source = "picture"
-	}
 	insp, err := d.inspectorReady(ctx)
 	if err != nil {
 		st.WalkError = err
 		return nil, st, err
+	}
+	walkAt := time.Now()
+	walk := d.mayWalk(insp)
+	if !walk {
+		st.Source = "picture"
 	}
 	var wg sync.WaitGroup
 	var nodes []axNode
@@ -350,8 +524,14 @@ func (d *Device) observeInspector(ctx context.Context, opt driver.ObserveOptions
 	// The daemon answered: with elements, with a first element that had
 	// no handle, or to the ping.
 	st.heard = walkErr == nil || len(nodes) > 0 || errors.Is(walkErr, errAXNoHandle)
+	if locked {
+		d.endTurnDoubt("the phone is locked") // the doubt was about the app in front (turndoubt.go)
+	}
 	si := d.screen()
 	app, fromWalk := d.walkApp(ctx, nodes, locked)
+	if fromWalk {
+		d.walkNamed(app.ID, walkAt)
+	}
 	switch {
 	case locked:
 		d.forgetFront(start)
@@ -480,9 +660,10 @@ func (d *Device) observeInspector(ctx context.Context, opt driver.ObserveOptions
 }
 
 // appForPID resolves the app a process belongs to, through the process list
-// and the app catalog. Results are cached for the session: a pid does not
-// change apps. A process the catalog does not list (a system service, or an
-// app installed since the catalog was read, which reads it again) is not
+// and the app catalog, which an old list serves without waiting
+// (catalogNow). Results are cached for the session: a pid does not change
+// apps. A process the catalog does not list (a system service, or an app
+// installed since the catalog was read, which reads it again) is not
 // looked up again for pidRecheck.
 func (d *Device) appForPID(ctx context.Context, pid uint64) (driver.App, bool) {
 	if pid == 0 {
@@ -506,7 +687,7 @@ func (d *Device) appForPID(ctx context.Context, pid uint64) (driver.App, bool) {
 	if !ok {
 		return driver.App{}, false
 	}
-	c, err := d.catalog(ctx)
+	c, err := d.catalogNow(ctx)
 	if err != nil {
 		return driver.App{}, false
 	}
@@ -616,7 +797,7 @@ const homeIconsMin = 3
 // homeIconsMin different listed apps (captionApp), by the names the home
 // screen gives them or by their other names.
 func (d *Device) walkShowsHome(ctx context.Context, nodes []axNode, pid uint64) bool {
-	c, err := d.catalog(ctx)
+	c, err := d.catalogNow(ctx)
 	if err != nil {
 		return false
 	}
@@ -686,21 +867,9 @@ func ownerPIDs(nodes []axNode) []uint64 {
 }
 
 // webProcess reports whether process pid is WebKit's web content, by the
-// process list (webCache).
+// process list (knowWeb).
 func (d *Device) webProcess(ctx context.Context, pid uint64) bool {
-	pids := []int{int(pid)}
-	d.svcMu.Lock()
-	stale := d.web.stale(pids, time.Now())
-	d.svcMu.Unlock()
-	if len(stale) > 0 {
-		procs, err := d.processPaths(ctx)
-		if err != nil {
-			return false
-		}
-		d.svcMu.Lock()
-		d.web.learn(pids, procs, time.Now())
-		d.svcMu.Unlock()
-	}
+	d.knowWeb(ctx, []int{int(pid)})
 	d.svcMu.Lock()
 	defer d.svcMu.Unlock()
 	return d.web.m[int(pid)].web

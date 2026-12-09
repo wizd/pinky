@@ -36,7 +36,7 @@ mkdir -p ~/.claude/skills/pinky && cp docs/SKILL.md ~/.claude/skills/pinky/SKILL
 
 Ask a new Claude Code session: *"Use my Mi 10 Pro: open the Calculator and work out 6 × 7."*
 
-- [ ] Pinky shows a **New agent** card with a choice of what Claude Code may do; **Approve** lets it connect. *(checked with the screen on, on an emulator; with no phone added it now shows in the floating panel instead of nowhere)*
+- [ ] Pinky shows a **New agent** card with a choice of what Claude Code may do; **Allow** lets it connect. *(checked with the screen on, on an emulator; with no phone added it now shows in the floating panel instead of nowhere)*
 - [ ] The Tasks panel shows each step in plain words; the mirror outlines what the agent taps.
 - [ ] Claude reports 42 and the task ends as **Done** (37 s in round two).
 
@@ -77,6 +77,8 @@ First choose Settings › Safety › **Ask before payments, messages and deletio
 ## 7. Remote agents *(checked with fake phones)*
 
 - [ ] Settings › Agents › Remote agents: turn on *Let agents connect over HTTP*, copy the `claude mcp add --transport http …` command and run it. The agent connects to `http://127.0.0.1:7465/mcp` with the agent token; it asks for a first approval like any agent, named "… (remote)".
+- [ ] Remote agents › **New token**, confirmed: the agent connected over HTTP is cut off and gets `401` until its command is added again with the new token, which Show and Copy now give; an agent that started `pinkyctl mcp` on this computer keeps working, also after it connects again.
+- [ ] With Tailscale connected, run `tailscale funnel --bg 7465`: within seconds Remote agents shows **Public URL (Tailscale Funnel)** with the warning, and **Turn off Tailscale Funnel** with `tailscale funnel --https=443 off`, and no command that serves Pinky or turns Funnel on. From a machine off the tailnet, `https://<computer>.<tailnet>.ts.net/mcp` gets `401` without the agent token and connects with it. Run the off command: the public URL and the warning go, and **Agents on your tailnet** with `tailscale serve --bg 7465` comes back.
 
 ## 8. Windows and Linux *(checked in CI)*
 

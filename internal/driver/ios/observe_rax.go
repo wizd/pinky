@@ -62,7 +62,7 @@ func (d *Device) tunnelOnly() bool {
 }
 
 // raxLimits bound one walk over remoteAXService.
-var raxLimits = walkLimits{MaxElements: 400, Budget: 4 * time.Second}
+var raxLimits = walkLimits{MaxElements: 400, Budget: 6 * time.Second}
 
 // raxLimitsWiFi bound one walk over Wi-Fi, where each of its requests (one
 // per node, one after the other) takes tens of milliseconds instead of a
@@ -88,9 +88,9 @@ func (d *Device) walkLimits() walkLimits {
 // itself (tunnelOnly), where nothing else can read the screen: there every
 // call asks again, and waits longer for the first answer.
 //
-// The dial holds raxDialMu, not svcMu: on the phone it may wait 15 s, and
-// the other services (screenshots, app lists, the lock) should not wait
-// behind it.
+// The dial holds raxDialMu, not axMu: on the phone it may wait 15 s, and
+// what looks at the sessions (settling, typing, the inspector's reads)
+// should not wait behind it.
 func (d *Device) raxReady(ctx context.Context) (*raxSession, error) {
 	onPhone := d.tunnelOnly()
 	if s, err, ok := d.raxHeld(onPhone); ok {
@@ -114,8 +114,7 @@ func (d *Device) raxReady(ctx context.Context) (*raxSession, error) {
 	}
 	start := time.Now()
 	s, err := dialRAX(ctx, d.link().entry, wait)
-	d.svcMu.Lock()
-	defer d.svcMu.Unlock()
+	d.axMu.Lock()
 	if err != nil {
 		if ctx.Err() == nil {
 			d.raxErr, d.raxFailedAt = err, time.Now()
@@ -124,13 +123,16 @@ func (d *Device) raxReady(ctx context.Context) (*raxSession, error) {
 			d.log.Warn("iphone: remoteAXService did not connect", "device", d.info.ID,
 				"after", time.Since(start).Round(time.Millisecond), "err", err)
 		}
+		d.axMu.Unlock()
 		return nil, err
 	}
 	d.mu.Lock()
 	closed = d.closed
 	d.mu.Unlock()
 	if closed {
-		// Closed during the dial: Close did not see this session.
+		d.axMu.Unlock()
+		// Closed during the dial: Close did not see this session. Its
+		// goodbye waits for the phone, so not under axMu, as in Close.
 		s.Close()
 		return nil, fmt.Errorf("device closed: %w", driver.ErrOffline)
 	}
@@ -138,25 +140,55 @@ func (d *Device) raxReady(ctx context.Context) (*raxSession, error) {
 		d.log.Info("iphone: remoteAXService connected", "device", d.info.ID, "in", time.Since(start).Round(time.Millisecond))
 	}
 	d.rax, d.raxErr = s, nil
+	d.axMu.Unlock()
 	return s, nil
 }
 
 // raxHeld is the session raxReady has, or the recent failure it repeats
-// without dialing; ok is false when it should dial.
+// without dialing; ok is false when it should dial. A session that ended
+// is dropped, and closed after axMu.
 func (d *Device) raxHeld(onPhone bool) (s *raxSession, err error, ok bool) {
-	d.svcMu.Lock()
-	defer d.svcMu.Unlock()
-	if d.rax != nil {
-		if d.rax.alive() {
-			return d.rax, nil, true
-		}
-		d.rax.Close()
-		d.rax = nil
+	d.axMu.Lock()
+	var dead *raxSession
+	if s = d.rax; s != nil && !s.alive() {
+		dead, s, d.rax = s, nil, nil
 	}
-	if d.raxErr != nil && !onPhone && time.Since(d.raxFailedAt) < raxRecheckFailures {
-		return nil, d.raxErr, true
+	switch {
+	case s != nil:
+		ok = true
+	case d.raxErr != nil && !onPhone && time.Since(d.raxFailedAt) < raxRecheckFailures:
+		err, ok = d.raxErr, true
 	}
-	return nil, nil, false
+	d.axMu.Unlock()
+	if dead != nil {
+		dead.Close()
+	}
+	return s, err, ok
+}
+
+// readParts holds how long after a read began each of its parts was done,
+// for the last line of its trace. The parts run side by side, so the walk,
+// the picture and OCR alone may not add up to a read: a log of a slow one
+// says which part it waited for (noteRead).
+type readParts struct {
+	ready   time.Duration // remoteAXService's session
+	tree    time.Duration // the walk, or the push it took
+	lock    time.Duration // the lock state
+	display time.Duration // the display info
+	asked   time.Duration // whether the picture may be taken, asked early
+	app     time.Duration // the app in front, after the web content and the turn
+	picture time.Duration // the picture and its OCR; 0 without
+	done    time.Duration
+}
+
+func (p readParts) String() string {
+	ms := func(d time.Duration) time.Duration { return d.Round(time.Millisecond) }
+	s := fmt.Sprintf("parts done at (since the read began): session %v, tree %v, lock state %v, display info %v, capture asked %v, app %v",
+		ms(p.ready), ms(p.tree), ms(p.lock), ms(p.display), ms(p.asked), ms(p.app))
+	if p.picture > 0 {
+		s += fmt.Sprintf(", picture %v", ms(p.picture))
+	}
+	return s + fmt.Sprintf(", all %v", ms(p.done))
 }
 
 // observeRAX reads the screen through remoteAXService: every element with
@@ -168,21 +200,41 @@ func (d *Device) observeRAX(ctx context.Context, opt driver.ObserveOptions, st *
 	if err != nil {
 		return nil, err
 	}
-	// What SpringBoard shows over the app, looked at in the background
-	// while the app's tree comes (see springboard.go).
+	// Each part's field is written by the part alone, and read once it is
+	// done (the channels below, pictured.Wait).
+	var parts readParts
+	parts.ready = time.Since(start)
+	// AssistiveTouch's process and element, asked for before the read's
+	// other requests (assistivetouch.go).
+	askNote, redial := d.prepareAssistiveTouch(ctx, rax)
+	if askNote != "" {
+		st.Trace = append(st.Trace, askNote)
+	}
+	if redial {
+		if rax, err = d.raxReady(ctx); err != nil {
+			return nil, err
+		}
+		parts.ready = time.Since(start)
+	}
+	// What SpringBoard shows over the app, and what AssistiveTouch shows
+	// over everything, looked at in the background while the app's tree
+	// comes (see springboard.go).
 	sbDone := d.kickSpringBoard(rax)
+	atDone := d.kickAssistiveTouch(rax)
 	// The display's orientation, read while the tree comes: the person
 	// may have turned the device since the last read.
 	shown := make(chan struct{})
 	go func() {
 		defer close(shown)
 		d.readDisplayNow(ctx)
+		parts.display = time.Since(start)
 	}()
 	var locked bool
 	lockKnown := make(chan struct{})
 	go func() {
 		defer close(lockKnown)
 		locked, _ = d.Locked(ctx)
+		parts.lock = time.Since(start)
 	}()
 	front := make(chan *axpObject, 1)
 	var els []raxElement
@@ -202,6 +254,7 @@ func (d *Device) observeRAX(ctx context.Context, opt driver.ObserveOptions, st *
 		})
 		treeAt = time.Now()
 		st.Walk = treeAt.Sub(t)
+		parts.tree = treeAt.Sub(start)
 		if pushed {
 			st.Source = "remoteax-push"
 		}
@@ -245,6 +298,7 @@ func (d *Device) observeRAX(ctx context.Context, opt driver.ObserveOptions, st *
 	go func() {
 		// Ask as soon as the frontmost app and the lock state are known.
 		defer close(asked)
+		defer func() { parts.asked = time.Since(start) }()
 		if gate == nil || opt.MayCapture == nil {
 			return
 		}
@@ -272,7 +326,7 @@ func (d *Device) observeRAX(ctx context.Context, opt driver.ObserveOptions, st *
 	<-lockKnown
 	<-asked
 	<-shown
-	si := d.screen()
+	raw := d.display() // the display info, in the display's own frame
 	if len(els) == 0 {
 		pictured.Wait() // a picture begun after the app is not left running
 		if walkErr == nil {
@@ -288,6 +342,21 @@ func (d *Device) observeRAX(ctx context.Context, opt driver.ObserveOptions, st *
 
 	els = d.markWebContent(ctx, els)
 	app := els[0]
+	// The screen the right way up: as the display info says, unless the app
+	// in front fills it a quarter turn from that (turndoubt.go).
+	si := raw.upright()
+	var doubt *turnDoubt
+	var began bool
+	if locked {
+		// The lock screen is in front, whatever app is under it.
+		d.endTurnDoubt("the phone is locked")
+	} else {
+		si, doubt, began = d.checkTurn(ctx, app, raw)
+	}
+	if doubt != nil {
+		st.Trace = append(st.Trace, fmt.Sprintf("the app in front, %gx%g points, fills the screen a quarter turn from the display info (currentOrientation %s): read as %dx%d, and gestures are refused",
+			app.Frame.W, app.Frame.H, orNone(doubt.orient), si.Width, si.Height))
+	}
 	s := &screen.Screen{
 		Width: si.Width, Height: si.Height,
 		Orientation: orientationOf(si.Width, si.Height),
@@ -302,17 +371,36 @@ func (d *Device) observeRAX(ctx context.Context, opt driver.ObserveOptions, st *
 	if web := hasWeb(els); web || st.Complete {
 		// A read that ended early (the app's own two or three elements
 		// before the phone stopped answering) does not tell that a page
-		// is gone.
-		d.noteReadWeb(web)
+		// is gone. The page's app is kept only where the read could
+		// tell it, as for knewFront below.
+		var id string
+		if named {
+			id = s.App.ID
+		}
+		d.noteReadWeb(web, id, start)
 	}
+	parts.app = time.Since(start)
 	if gate != nil {
 		use := gate.late(s)
 		pictured.Wait()
+		if !shotAt.IsZero() {
+			parts.picture = time.Since(start)
+		}
 		st.Capture, st.CaptureWait = gate.stats()
 		if !use {
 			lines, shot, ocrErr = nil, nil, nil
 		}
 		st.OCRError = ocrErr
+	}
+	if began {
+		// Once a doubt: what the phone said, for a report to tell why.
+		d.logTurnDoubt(pictureNote(shot, st.ShotFrom))
+	}
+	if doubt != nil && st.ShotFrom == "video" {
+		// The video's frame was turned upright as the display info says: a
+		// quarter off. The next reads take screenshots (videoFrame).
+		lines, shot = nil, nil
+		st.Trace = append(st.Trace, "the picture, a frame of the video, was turned as the display info says: left out")
 	}
 	scale := raxScale(app, si)
 	els = turnRaxFrames(els, si, scale)
@@ -331,6 +419,19 @@ func (d *Device) observeRAX(ctx context.Context, opt driver.ObserveOptions, st *
 			d.overlayEvents(ctx, nil, scale, si.Width, si.Height) // forget the ones gone
 		}
 	}
+	// What AssistiveTouch shows lies over everything, the home screen and
+	// the lock screen too (assistivetouch.go). The text OCR read under it
+	// is not the app's. Its process is listed again, when that is due, now
+	// that the read is done with the process list.
+	d.relistAssistiveTouch()
+	assist, atEvents, atNote := d.assistiveTouchShown(d.assistiveTouchLook(atDone, atWait), si, scale)
+	if atNote != "" {
+		st.Trace = append(st.Trace, atNote)
+	}
+	if assist.covers() {
+		covered = append(covered, assist.r)
+		lines = assist.outside(lines, si.Width, si.Height)
+	}
 	if shown, n := shownInPicture(els, scale, si.Width, si.Height, lines); n > 0 {
 		els = shown
 		st.Trace = append(st.Trace, fmt.Sprintf("%d elements the phone calls not visible are in the picture", n))
@@ -341,8 +442,16 @@ func (d *Device) observeRAX(ctx context.Context, opt driver.ObserveOptions, st *
 	if asleepRead(ctx, s, d.ScreenOn) {
 		s.Locked = true
 		lines, shot = nil, nil // a dark screen
+		assist, atEvents = atShown{}, nil
 		st.Trace = append(st.Trace, "the screen is off: read as locked")
 	}
+	// AssistiveTouch lies over everything: last. The gateway keeps gestures
+	// by ref off where it takes the touches.
+	if e, ok := assist.element(); ok {
+		s.Elements = append(s.Elements, e)
+		s.Covered = append(s.Covered, assist.r)
+	}
+	s.Events = append(s.Events, atEvents...)
 	// What a read that cannot tell the app may name (knownfront.go).
 	switch {
 	case s.Locked:
@@ -387,6 +496,8 @@ func (d *Device) observeRAX(ctx context.Context, opt driver.ObserveOptions, st *
 	st.Elements = len(els) - 1
 	st.OCRLines = len(lines)
 	st.Total = time.Since(start)
+	parts.done = st.Total
+	st.Trace = append(st.Trace, parts.String())
 	return s, nil
 }
 
@@ -510,7 +621,12 @@ func (d *Device) raxTree(ctx context.Context, rax *raxSession, trace *[]string, 
 	note := func(format string, args ...any) {
 		*trace = append(*trace, fmt.Sprintf("%v ", time.Since(t0).Round(time.Millisecond))+fmt.Sprintf(format, args...))
 	}
-	note("input %v ago, trusted %v", t0.Sub(input).Round(time.Millisecond), trusted)
+	if input.IsZero() {
+		// No input yet: t0.Sub would give the longest Duration there is.
+		note("no input yet, trusted %v", trusted)
+	} else {
+		note("input %v ago, trusted %v", t0.Sub(input).Round(time.Millisecond), trusted)
+	}
 	var stop atomic.Bool
 	apps := make(chan *axpObject, 1)
 	walked := walkDetached(ctx, rax, d.walkLimits(), &stop, func(app *axpObject) {
@@ -675,7 +791,9 @@ func walkDetached(ctx context.Context, rax *raxSession, lim walkLimits, stop *at
 // raxScreenElements turns a walk into screen elements: the accessibility
 // elements (containers only lead to them), with frames in screen pixels.
 // Elements entirely off screen are left out, and so are those under what
-// covers them: the keyboard, the tab bar, and covered, in pixels.
+// covers them: the keyboard, the tab bar, and covered, in pixels. Elements
+// in a scroll view, table or collection view keep only the part of them it
+// shows and the app's own bars and buttons leave uncovered (inScrollAreas).
 //
 // Elements of other processes come with frames relative to the view that
 // hosts them. A host is marked by traitRemoteHost and comes right before
@@ -683,8 +801,10 @@ func walkDetached(ctx context.Context, rax *raxSession, lim walkLimits, stop *at
 // widgets) cannot be placed and are left out, except those of web content
 // (Web), which a browser lists without a host and with frames in screen
 // points. A process whose elements are mostly single characters is the
-// on-screen keyboard: it only marks the keyboard as shown. The keyboard's
-// frame is the box of its keys, empty when none could be placed.
+// on-screen keyboard: it only marks the keyboard as shown. So do the
+// elements of a Keyboard element, and keys of iOS's own keyboard that no
+// such element holds (systemKeys: a first pushed tree has no types). The
+// keyboard's frame is the box of its keys, empty when none could be placed.
 func raxScreenElements(els []raxElement, scale float64, w, h int, appID string, covered ...screen.Rect) ([]screen.Element, bool, screen.Rect) {
 	if len(els) == 0 {
 		return nil, false, screen.Rect{}
@@ -704,11 +824,22 @@ func raxScreenElements(els []raxElement, scale float64, w, h int, appID string, 
 			keyboard = true
 		}
 	}
+	sysKeys := systemKeys(els)
 	offset := map[int]axpRect{} // by process: its host's frame
 	var host *raxElement        // the last host, until an element of the app follows it
 	inKeyboard := make([]bool, len(els))
 	inTabBar := make([]bool, len(els))
 	paths := make([]string, len(els))
+	inArea := make([]int, len(els))        // the innermost scroll area each lies in, or -1
+	own := make([]int, len(els))           // the scroll area each is, or -1
+	rects := make([]screen.Rect, len(els)) // each one's frame on screen, in pixels
+	for i := range els {
+		inArea[i], own[i] = -1, -1
+	}
+	var areas []scrollArea
+	var tops []topBar
+	var at []walkedEl // where each of out came from
+	bar := h / 4      // the tallest a bar may be
 	var out []screen.Element
 	var kb screen.Rect // the keyboard's keys, in pixels
 	for i := range els {
@@ -718,6 +849,10 @@ func raxScreenElements(els []raxElement, scale float64, w, h int, appID string, 
 			inKeyboard[i] = inKeyboard[p]
 			inTabBar[i] = inTabBar[p]
 			paths[i] = paths[p] + "/" + xcName(els[p])
+			inArea[i] = inArea[p]
+			if own[p] >= 0 {
+				inArea[i] = own[p]
+			}
 		default: // the app, or right below it
 			paths[i] = appID
 		}
@@ -747,10 +882,20 @@ func raxScreenElements(els []raxElement, scale float64, w, h int, appID string, 
 			e.Frame.X += hf.X
 			e.Frame.Y += hf.Y
 		}
+		if e.HasFrame && e.Visible && placed && !e.Web {
+			rects[i] = pixelRect(e.Frame, scale, w, h)
+		}
+		if isTopBar(e.Type, rects[i], h) {
+			tops = append(tops, topBar{r: rects[i], area: inArea[i]})
+		}
+		if i > 0 && isScrollArea(e.Type) && e.Visible && !e.Web {
+			own[i] = len(areas)
+			areas = append(areas, scrollArea{r: rects[i], up: inArea[i], end: i + 1})
+		}
 		if i == 0 || !e.IsElement || !e.Visible {
 			continue
 		}
-		if inKeyboard[i] || keyboardPID[e.Object.PID] {
+		if inKeyboard[i] || keyboardPID[e.Object.PID] || sysKeys[i] {
 			keyboard = true
 			if e.HasFrame && placed {
 				kb = union(kb, pixelRect(e.Frame, scale, w, h))
@@ -773,7 +918,15 @@ func raxScreenElements(els []raxElement, scale float64, w, h int, appID string, 
 			Role: role, Label: label, Bounds: r, States: states,
 			Source: screen.SourceTree, Path: paths[i], ID: e.Ident, Content: raxContent(e, role), Hint: raxHint(e, role),
 		})
+		at = append(at, walkedEl{pos: i, area: inArea[i], web: e.Web, bars: barsOf(els, rects, inArea, i, bar), pad: tapReach(e.Type, scale)})
 	}
+	for i := range els {
+		for a := inArea[i]; a >= 0; a = areas[a].up {
+			areas[a].end = i + 1
+		}
+	}
+	least := int(math.Round(minVisiblePoints * scale))
+	out = inScrollAreas(out, at, areas, tops, bar, least)
 	var over []occluder
 	if !kb.Empty() {
 		over = append(over, occluder{r: kb})
@@ -784,7 +937,26 @@ func raxScreenElements(els []raxElement, scale float64, w, h int, appID string, 
 	if tb, ok := tabBar(out, scale, w, h); ok {
 		over = append(over, tb)
 	}
-	return unoccluded(out, over, int(math.Round(minVisiblePoints*scale))), keyboard, kb
+	return unoccluded(out, over, least), keyboard, kb
+}
+
+// barsOf lists the containers of the walk's element i, innermost first, up
+// to the first one taller than bar pixels, skipping those without a frame
+// on screen: the bar a button lies in, say, which covers what lies under it
+// between its buttons too.
+func barsOf(els []raxElement, rects []screen.Rect, inArea []int, i, bar int) []walkedBar {
+	var bars []walkedBar
+	for c, p := i, els[i].Parent; p > 0 && p < c; c, p = p, els[p].Parent {
+		r := rects[p]
+		if r.Empty() {
+			continue
+		}
+		if r.H > bar {
+			break
+		}
+		bars = append(bars, walkedBar{pos: p, area: inArea[p], r: r})
+	}
+	return bars
 }
 
 // An occluder is something drawn over the app's own elements: the keyboard,
@@ -823,7 +995,11 @@ func tabBar(els []screen.Element, scale float64, w, h int) (occluder, bool) {
 }
 
 // tabBarMargin is how far, in points, iOS 27's tab bar capsule reaches
-// beyond its items.
+// beyond its items. Unlike a search field's (searchFieldReach), the
+// capsule catches taps only where it is drawn, 4 to 5 points beyond the
+// items in Files on the iOS 27.0 Simulator (2026-12-04): a tap 1 point
+// above it opened the row behind it, and one 3 points within it switched
+// tabs.
 const tabBarMargin = 6
 
 // unoccluded drops the elements whose middle lies under an occluder,
@@ -853,6 +1029,242 @@ func unoccluded(els []screen.Element, over []occluder, min int) []screen.Element
 		}
 	}
 	return out
+}
+
+// Scroll areas (GitHub issue #267). An app shows its content in scroll
+// views, tables and collection views, which show only what lies within
+// their frames, and draws its own bars and buttons over them, while the
+// walk gives every element its whole frame: rednote's note editor listed
+// its last row as an element like any other, half under the bar with the
+// Post button, and a tap on the row's middle posted the note.
+// inScrollAreas leaves out what does not show:
+//
+//   - An element in a scroll area keeps only its part within the area's
+//     frame and those of the areas around it, and goes when less than min
+//     pixels of it show either way.
+//   - What the walk lists after a scroll area, outside it, is taken to lie
+//     over it: the walk follows the app's reading order, in which a bar
+//     along the bottom or a floating button comes after the content it
+//     lies over. Such an element covers the area's elements as the
+//     keyboard does (unoccluded), and so do its containers that come
+//     after the area too, up to the first one taller than a bar: a bar
+//     covers what lies between its buttons as well. What covers counts
+//     only with its part that shows, so that a cell scrolled partly out
+//     of a list covers nothing beyond the list's edge. Only what is no
+//     taller than a bar (a quarter of the screen) covers anything, so
+//     that a picture listed after the content but drawn behind it does
+//     not. A search field that floats over the content covers more than
+//     its frame: the glass capsule iOS 26 and later draw around it, which
+//     the walk does not list, and a band around the capsule where taps do
+//     not reach what lies behind either (searchFieldReach).
+//   - A navigation bar along the top covers what scrolls under it
+//     wherever the walk lists it, as a rule before the content, and so
+//     does the status bar above it (topBar).
+//
+// Any other bar the walk lists before the content is not taken to cover
+// it. Web content is left as it is: a page lays itself out within its
+// view, and covers nothing of the app's.
+
+// A scrollArea is a scroll view, table or collection view in a walk.
+type scrollArea struct {
+	r   screen.Rect // its frame on screen, in pixels; empty when unknown
+	up  int         // the scroll area it lies in, or -1
+	end int         // the walk's position just past what lies in it
+}
+
+// A walkedEl tells inScrollAreas where a screen element came from.
+type walkedEl struct {
+	pos  int         // its position in the walk
+	area int         // the innermost scroll area it lies in, or -1
+	web  bool        // web content
+	bars []walkedBar // its containers no taller than a bar, innermost first
+	pad  int         // how far it covers beyond its frame above and below, in pixels (tapReach)
+}
+
+// A walkedBar is a container of an element, at pos in the walk.
+type walkedBar struct {
+	pos  int
+	area int // the innermost scroll area it lies in, or -1
+	r    screen.Rect
+}
+
+// searchFieldReach is how far, in points, a search field that floats over
+// the content catches taps above and below its frame. Settings' 28-point
+// field at the bottom of the screen lies in a glass capsule 10 points
+// taller each way, which the walk does not list, and taps up to about 20
+// points beyond the capsule do not reach the row behind it either (iOS
+// 27.0 Simulator, 2026-12-04): a tap 32 points above the field opened the
+// row there, while one 29 points above did nothing, nor did one 4 points
+// below the capsule, nor one on the capsule, which does not start a
+// search. Beside the field the band is narrower, which matters little for
+// rows that span the screen. Settings on an iPhone 13 mini (iOS 27.0.1)
+// listed a row by its middle, 2 pixels above the field.
+const searchFieldReach = 30
+
+// tapReach is how far, in pixels, an element of type typ catches taps
+// beyond its frame above and below when it lies over a scroll area.
+func tapReach(typ int, scale float64) int {
+	if typ != xcSearchField {
+		return 0
+	}
+	return int(math.Round(searchFieldReach * scale))
+}
+
+// A topBar is a navigation bar along the top of the screen. What scrolls
+// under it lies behind it, and so does what scrolls on above it, under
+// the status bar, where a tap scrolls the list back to the top instead
+// (Settings on the iOS 27.0 Simulator). The walk lists such a bar before
+// the content, in reading order: Settings on an iPhone 13 mini (iOS
+// 27.0.1, 2026-12-04) listed a row by its middle, which lay under the
+// bar, and on the iOS 27.0 Simulator the part of a row the bar left
+// showing lay under the status bar.
+type topBar struct {
+	r    screen.Rect // the bar's frame on screen, in pixels
+	area int         // the innermost scroll area the bar lies in, or -1
+}
+
+// isTopBar reports whether a node of type typ with frame r on screen is a
+// navigation bar along the top.
+func isTopBar(typ int, r screen.Rect, h int) bool {
+	return typ == xcNavigationBar && isBar(typ, r, h)
+}
+
+// over is what t covers: its frame and the strip above it, up to the top
+// edge of the screen.
+func (t topBar) over() screen.Rect {
+	return screen.Rect{X: t.r.X, W: t.r.W, H: t.r.Y + t.r.H}
+}
+
+// covers reports whether t lies over the elements of scroll area a: when
+// a, or an area around it, holds t's whole frame, so that its content
+// scrolls under the bar, and t does not lie in that area itself, scrolling
+// with the content.
+func (t topBar) covers(areas []scrollArea, a int) bool {
+	for ; a >= 0; a = areas[a].up {
+		for b := t.area; b >= 0; b = areas[b].up {
+			if b == a {
+				return false
+			}
+		}
+		if r := areas[a].r; !r.Empty() && intersect(r, t.r) == t.r {
+			return true
+		}
+	}
+	return false
+}
+
+// isScrollArea reports whether an XCUIElementType shows only part of what
+// it holds.
+func isScrollArea(typ int) bool {
+	switch typ {
+	case xcTable, xcCollectionView, xcScrollView:
+		return true
+	}
+	return false
+}
+
+// inScrollAreas leaves out what of the elements in scroll areas does not
+// show (see above). at says where each element came from, tops lists the
+// navigation bars along the top, bar is the tallest an element covering
+// others may be, and min the least width and height of what is left, in
+// pixels.
+func inScrollAreas(els []screen.Element, at []walkedEl, areas []scrollArea, tops []topBar, bar, min int) []screen.Element {
+	if len(areas) == 0 {
+		return els
+	}
+	clips := make([]screen.Rect, len(areas))
+	clipped := make([]bool, len(areas))
+	for a := range areas {
+		clips[a], clipped[a] = areaClip(areas, a)
+	}
+	// What the areas show of each.
+	shown := make([]screen.Rect, len(els))
+	for i, e := range els {
+		shown[i] = e.Bounds
+		if a := at[i].area; a >= 0 && !at[i].web && clipped[a] {
+			b := intersect(e.Bounds, clips[a])
+			if b.W < min || b.H < min {
+				b = screen.Rect{}
+			}
+			shown[i] = b
+		}
+	}
+	// What lies over them.
+	out := make([]screen.Element, 0, len(els))
+	var over []screen.Rect
+	for i, e := range els {
+		b := shown[i]
+		if !b.Empty() && at[i].area >= 0 && !at[i].web {
+			end, whole := areas[at[i].area].end, b
+			over = over[:0]
+			for _, t := range tops {
+				if t.covers(areas, at[i].area) {
+					over = append(over, t.over())
+				}
+			}
+			for j := range els {
+				if at[j].pos < end || at[j].web || shown[j].Empty() || shown[j].H > bar {
+					continue
+				}
+				o := shown[j]
+				o.Y, o.H = o.Y-at[j].pad, o.H+2*at[j].pad
+				for _, c := range at[j].bars {
+					if c.pos < end {
+						break // around the area too
+					}
+					r := c.r
+					if c.area >= 0 && clipped[c.area] {
+						r = intersect(r, clips[c.area]) // a cell scrolled partly out covers only what shows
+					}
+					if !r.Empty() {
+						o = union(o, r)
+					}
+				}
+				over = append(over, o)
+			}
+			for _, o := range over {
+				if !o.Contains(b.Center()) {
+					continue
+				}
+				b = largestOutside(b, o)
+				if b.W < min || b.H < min || 4*b.W*b.H < whole.W*whole.H {
+					b = screen.Rect{}
+					break
+				}
+			}
+		}
+		if !b.Empty() {
+			e.Bounds = b
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// areaClip is what the scroll area a and those around it show: where their
+// frames overlap, which is empty when they do not (an area scrolled out of
+// the one around it). ok is false when none has a frame.
+func areaClip(areas []scrollArea, a int) (clip screen.Rect, ok bool) {
+	for ; a >= 0; a = areas[a].up {
+		switch r := areas[a].r; {
+		case r.Empty():
+		case !ok:
+			clip, ok = r, true
+		default:
+			clip = intersect(clip, r)
+		}
+	}
+	return clip, ok
+}
+
+// intersect is where a and b overlap, empty when they do not.
+func intersect(a, b screen.Rect) screen.Rect {
+	x0, y0 := max(a.X, b.X), max(a.Y, b.Y)
+	x1, y1 := min(a.X+a.W, b.X+b.W), min(a.Y+a.H, b.Y+b.H)
+	if x1 <= x0 || y1 <= y0 {
+		return screen.Rect{}
+	}
+	return screen.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
 }
 
 // largestOutside is the largest part of b that o leaves uncovered: the

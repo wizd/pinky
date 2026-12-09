@@ -242,13 +242,13 @@ def main():
         # 1. New agent card in the main window.
         ag = Agent("claude-code")
         call = ag.background("phone_connect", {"task": "Screen-on check", "device": SERIAL})
-        btn = wait_for(lambda: find(main_w, "Approve", "button"), "the New agent card", 20)
+        btn = wait_for(lambda: find(main_w, "Allow", "button"), "the New agent card", 20)
         capture(main_w, "02-new-agent")
         if btn:
             click(main_w, btn[0])
         call["thread"].join(60)
         res = call.get("text", "")
-        result("New agent card: Approve connects the agent", "Connected to" in res, first_line(res))
+        result("New agent card: Allow connects the agent", "Connected to" in res, first_line(res))
 
         # 2. A Settings change asks; Deny in the main window.
         ag.tool("phone_launch", {"app": "Settings"})

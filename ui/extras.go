@@ -83,6 +83,12 @@ type (
 		CompanionState(ctx context.Context, deviceID string) (driver.CompanionState, error)
 		InstallCompanion(ctx context.Context, deviceID string) error
 	}
+	// companionReplacer reinstalls a phone's companion app signed with
+	// another key, which deletes the app's data, once the person confirmed
+	// it (companionDialog).
+	companionReplacer interface {
+		ReplaceCompanion(ctx context.Context, deviceID string) (driver.CompanionReplace, error)
+	}
 	// helperInstaller installs the iPhone helper from the window, on a Mac
 	// with Xcode (helper.go).
 	helperInstaller interface {
@@ -491,12 +497,16 @@ func (a *app) handoffFor(deviceID string) (gateway.NeedView, bool) {
 }
 
 // agentRequestDetail is a New agent request's second line. With a scope
-// picker under it, the gateway's "Allowing gives it … access." would
-// contradict the choice, so it is left out.
+// picker under it, the gateway's "If allowed, it …" (on older cards
+// "Allowing gives it … access.") would contradict the choice, so it is
+// left out.
 func agentRequestDetail(n gateway.NeedView, picker bool) string {
 	if picker {
-		if i := strings.Index(n.Detail, " Allowing gives it"); i >= 0 {
-			n.Detail = n.Detail[:i]
+		for _, s := range []string{" If allowed, it ", " Allowing gives it "} {
+			if i := strings.LastIndex(n.Detail, s); i >= 0 {
+				n.Detail = n.Detail[:i]
+				break
+			}
 		}
 	}
 	d := needDetail(n)

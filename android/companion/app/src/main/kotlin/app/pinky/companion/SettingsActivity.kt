@@ -1,7 +1,12 @@
 package app.pinky.companion
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
+import android.os.Build
+import android.os.PersistableBundle
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -37,6 +42,7 @@ class SettingsActivity : Activity() {
 
     private var coreUp = false // the core answers, so when Pinky asks can change
     private var backgroundOn = false // the core's state.shell.on
+    private var agents: JSONObject? = null // the core's state.agents: agents on this phone
     private var known = false // the core answered, or could not be reached, at least once
     private var preset = 0 // the core's policy.Preset; 0 until it says
     private var checking = false
@@ -66,6 +72,9 @@ class SettingsActivity : Activity() {
     private lateinit var backgroundRow: Look.Row
     private lateinit var floatingRow: Look.Row
     private lateinit var updateRow: Look.Row
+    private lateinit var agentsRow: Look.Row
+    private lateinit var agentsCopyRow: Look.Row
+    private lateinit var agentsTokenRow: Look.Row
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -140,6 +149,15 @@ class SettingsActivity : Activity() {
         phoneRows += appInfo.view
         addGroup(col, R.string.phone_section_phone, *phoneRows.toTypedArray())
 
+        agentsRow = look.row(getString(R.string.phone_agents), desc = getString(R.string.phone_agents_desc)) { onAgentsRow() }
+        agentsCopyRow = look.row(getString(R.string.phone_agents_copy), desc = getString(R.string.phone_agents_copy_desc)) {
+            copyAgentsCommand()
+        }
+        agentsTokenRow = look.row(getString(R.string.phone_agents_new_token), desc = getString(R.string.phone_agents_new_token_desc)) {
+            agentsCommand("new_token") { toast(getString(R.string.phone_agents_new_token_done)) }
+        }
+        addGroup(col, R.string.phone_section_agents, agentsRow.view, agentsCopyRow.view, agentsTokenRow.view)
+
         val version = look.row(getString(R.string.phone_version), "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
         updateRow = look.row(getString(R.string.phone_update_check)) { onUpdateRow() }
         addGroup(col, R.string.phone_section_about, version.view, updateRow.view)
@@ -204,11 +222,13 @@ class SettingsActivity : Activity() {
     private fun onState(st: JSONObject) {
         val p = st.optInt("preset", 0)
         val bg = st.optJSONObject("shell")?.optBoolean("on") == true
-        if (coreUp && p == preset && bg == backgroundOn) return
+        val ag = st.optJSONObject("agents")
+        if (coreUp && p == preset && bg == backgroundOn && ag?.toString() == agents?.toString()) return
         coreUp = true
         known = true
         preset = p
         backgroundOn = bg
+        agents = ag
         render()
     }
 
@@ -262,6 +282,18 @@ class SettingsActivity : Activity() {
         batteryRow.value.say(getString(if (unrestricted) R.string.phone_battery_unrestricted else R.string.phone_battery_optimized))
         batteryRow.value.setTextColor(if (unrestricted) look.ink3 else look.accent)
         backgroundRow.value.say(getString(if (backgroundOn) R.string.phone_on else R.string.phone_off))
+
+        val ag = agents
+        val agentsOn = ag?.optBoolean("on") == true
+        val serving = agentsOn && ag?.optString("url").orEmpty().isNotEmpty()
+        agentsRow.value.say(getString(if (agentsOn) R.string.phone_on else R.string.phone_off))
+        val agentsErr = ag?.optString("error").orEmpty()
+        agentsRow.desc.say(
+            if (agentsOn && agentsErr.isNotEmpty()) getString(R.string.phone_agents_err, agentsErr) else getString(R.string.phone_agents_desc),
+        )
+        look.enable(agentsRow.view, coreUp && ag != null)
+        look.enable(agentsCopyRow.view, coreUp && serving)
+        look.enable(agentsTokenRow.view, coreUp && agentsOn)
 
         updateRow.desc.say(if (UpdateCheck.enabled) updateNote else getString(R.string.phone_update_dev))
         updateRow.value.say(if (updateFound != null) getString(R.string.phone_update_download) else "")
@@ -477,6 +509,7 @@ class SettingsActivity : Activity() {
                 "no_model" -> R.string.phone_check_no_model
                 "no_key" -> R.string.phone_check_no_key
                 "bad_key" -> R.string.phone_check_bad_key
+                "forbidden" -> R.string.phone_check_forbidden
                 "no_credit" -> R.string.phone_check_no_credit
                 "not_found" -> R.string.phone_check_not_found
                 "busy" -> R.string.phone_check_busy
@@ -619,6 +652,62 @@ class SettingsActivity : Activity() {
                 // Offered even when the task screen's card was put off: the person asked.
                 updateFound = found
                 render()
+            }
+        }
+    }
+
+    // Agents on this phone (LocalAgents).
+
+    private fun onAgentsRow() {
+        if (agents?.optBoolean("on") == true) {
+            agentsCommand("off")
+            return
+        }
+        look.confirm(
+            getString(R.string.phone_agents_confirm_title),
+            getString(R.string.phone_agents_confirm_message),
+            getString(R.string.phone_agents_turn_on),
+        ) { agentsCommand("on") }
+    }
+
+    /** Sends an agents command to the core; done runs on the main thread once it went through. */
+    private fun agentsCommand(op: String, done: () -> Unit = {}) {
+        CoreClient.send(CoreClient.cmd("agents", "op" to op)) { err ->
+            main.post {
+                if (err != null) {
+                    Log.w(TAG, "agents $op", err)
+                    toast(getString(R.string.phone_agents_failed))
+                } else if (!isDestroyed) {
+                    done()
+                }
+            }
+        }
+    }
+
+    // The token goes to the clipboard only, marked sensitive so that
+    // Android does not show it in its preview.
+    private fun copyAgentsCommand() {
+        val url = agents?.optString("url").orEmpty()
+        if (url.isEmpty()) return
+        CoreClient.background {
+            val token = try {
+                CoreClient.call(CoreClient.cmd("agents", "op" to "token")).optString("token")
+            } catch (e: Exception) {
+                Log.w(TAG, "agents token", e)
+                ""
+            }
+            main.post {
+                if (token.isEmpty()) {
+                    toast(getString(R.string.phone_agents_failed))
+                    return@post
+                }
+                val clip = ClipData.newPlainText("Pinky", LocalAgents.command(url, token))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+                }
+                getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+                // Android 13 and later say so themselves.
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) toast(getString(R.string.phone_agents_copied))
             }
         }
     }

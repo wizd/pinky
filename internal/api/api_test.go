@@ -163,6 +163,79 @@ func TestMCPOverSocket(t *testing.T) {
 	}
 }
 
+// After a new agent token (SetToken), new MCP connections must present it,
+// and one made with the old token goes on: only this user's processes reach
+// the socket, and agents there read the new token when they connect again.
+func TestSetToken(t *testing.T) {
+	d := shortDirs(t)
+	ln, err := Listen(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := demo.NewDevice("pixel", "Pixel 9", driver.Android)
+	g, err := gateway.New(gateway.Options{Providers: []driver.Provider{demo.NewProvider(driver.Android, dev)},
+		TrustNewAgents: true, NoScreenshots: true, PollInterval: 5 * time.Millisecond, MaxBlock: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := EnsureToken(d.TokenFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{Gateway: g, MCP: mcp.New(g, "test"), Token: old, Version: "test"}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, ln) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		ln.Close()
+		g.Close()
+	})
+	connect := func(tok string) (*sdk.ClientSession, error) {
+		t.Helper()
+		c, err := Dial(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		br, _, err := Greet(c, Hello{Role: RoleMCP, Token: tok})
+		if err != nil {
+			c.Close()
+			return nil, err
+		}
+		cl := sdk.NewClient(&sdk.Implementation{Name: "claude-code", Version: "1"}, nil)
+		cs, err := cl.Connect(context.Background(), &sdk.IOTransport{Reader: io.NopCloser(br), Writer: c}, nil)
+		if err != nil {
+			c.Close()
+			return nil, err
+		}
+		t.Cleanup(func() { cs.Close() })
+		return cs, nil
+	}
+
+	before, err := connect(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := NewToken(d.TokenFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.SetToken(tok)
+	if _, err := connect(old); err == nil || !strings.Contains(err.Error(), "bad agent token") {
+		t.Fatalf("the old token after a new one: %v", err)
+	}
+	after, err := connect(tok)
+	if err != nil {
+		t.Fatalf("the new token: %v", err)
+	}
+	for name, cs := range map[string]*sdk.ClientSession{"made with the old token": before, "made with the new one": after} {
+		if err := cs.Ping(context.Background(), nil); err != nil {
+			t.Fatalf("the connection %s: %v", name, err)
+		}
+	}
+}
+
 func TestControl(t *testing.T) {
 	d := shortDirs(t)
 	g, _ := startServer(t, d, false)

@@ -238,7 +238,7 @@ func TestFallbackReadNamesTheKnownApp(t *testing.T) {
 			p := newFallbackPhone()
 			at := time.Now().Add(-5 * time.Second)
 			p.d.knewFront(notesFront, at)
-			p.d.noteReadWeb(c.web)
+			p.d.noteReadWeb(c.web, notesApp.ID, at)
 			c.set(p.insp)
 			s, st, err := p.read(t)
 			if err != nil {
@@ -309,7 +309,7 @@ func TestFallbackReadForgetsTheApp(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			p := newFallbackPhone()
 			p.d.knewFront(c.front, ago(c.at))
-			p.d.noteReadWeb(true)
+			p.d.noteReadWeb(true, c.front.ID, ago(c.at))
 			if c.set != nil {
 				c.set(t, p)
 			}
@@ -333,7 +333,7 @@ func TestFallbackReadForgetsTheApp(t *testing.T) {
 func TestFallbackReadOfABlockedApp(t *testing.T) {
 	p := newFallbackPhone()
 	p.d.knewFront(bankFront, time.Now().Add(-5*time.Second))
-	p.d.noteReadWeb(true)
+	p.d.noteReadWeb(true, bankApp.ID, time.Now().Add(-5*time.Second))
 	s, _, err := p.read(t)
 	if s != nil || !errors.Is(err, errRAXTimeout) {
 		t.Fatalf("read = %+v, %v; want remoteAXService's error", s, err)
@@ -341,7 +341,7 @@ func TestFallbackReadOfABlockedApp(t *testing.T) {
 	if len(p.asked) != 1 || p.asked[0] != bankFront {
 		t.Errorf("MayCapture was asked about %v, want Bank", p.asked)
 	}
-	p.d.noteReadWeb(false)
+	p.d.noteReadWeb(false, bankApp.ID, time.Now())
 	p.insp.nodes = []axNode{owned(953, "Allow, Button")}
 	s, _, err = p.read(t)
 	if err != nil || s.App != bankFront || !s.Partial || !slices.Contains(screenLabels(s), "Allow") {

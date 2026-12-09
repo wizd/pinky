@@ -46,12 +46,21 @@ const restIdle = 90 * time.Second
 const wakeTimeout = 20 * time.Second
 
 // AgentWorking implements driver.WorkWatcher: while an agent works on the
-// phone it never rests.
+// phone it never rests, and settling reads the stream's pictures too
+// (picture.go), which startStream has a new stream grade from its start.
+// An agent that starts working has the phone's language read again, as
+// the person may have changed it (ocr.Phone).
 func (d *Device) AgentWorking(on bool) {
 	d.working.Store(on)
 	if on {
 		d.markUsed()
+		d.lang.Refresh()
 	}
+	d.mu.Lock()
+	if d.m != nil {
+		d.m.gradePictures(on)
+	}
+	d.mu.Unlock()
 }
 
 // markUsed records a use of the phone's tunnel.
@@ -102,7 +111,7 @@ func (d *Device) link() *link {
 }
 
 // wakeUp opens a new tunnel to a resting phone. Callers may hold svcMu,
-// restartMu or inputMu: it takes none of them.
+// shotMu, restartMu or inputMu: it takes none of them.
 func (d *Device) wakeUp(ctx context.Context) (*link, error) {
 	d.wakeMu.Lock()
 	defer d.wakeMu.Unlock()
@@ -200,6 +209,15 @@ func (d *Device) restIfIdle(now time.Time) bool {
 	if !ok || !d.svcMu.TryLock() {
 		return false
 	}
+	if !d.shotMu.TryLock() { // a screenshot under way
+		d.svcMu.Unlock()
+		return false
+	}
+	if !d.axMu.TryLock() { // a look at the sessions
+		d.shotMu.Unlock()
+		d.svcMu.Unlock()
+		return false
+	}
 	var closers []func()
 	for _, s := range []*cdService{d.info2, d.shot} {
 		if s != nil {
@@ -220,11 +238,18 @@ func (d *Device) restIfIdle(now time.Time) bool {
 		pb := d.pb
 		closers = append(closers, func() { pb.Close() })
 	}
+	if s := d.procs.take(false); s != nil {
+		closers = append(closers, func() { s.Close() })
+	}
 	d.info2, d.shot, d.inst, d.ax, d.rax, d.pb = nil, nil, nil, nil, nil, nil
 	d.raxErr = nil
+	// The locks go only once resting is set, so that a call that takes one
+	// next and needs a service wakes the phone (link) for a new one.
 	d.lmu.Lock()
 	d.resting, d.wakeLost = true, nil
 	d.lmu.Unlock()
+	d.axMu.Unlock()
+	d.shotMu.Unlock()
 	d.svcMu.Unlock()
 	d.logs.stopAll()
 	for _, c := range closers {

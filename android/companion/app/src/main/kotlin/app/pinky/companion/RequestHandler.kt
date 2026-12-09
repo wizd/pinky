@@ -78,6 +78,12 @@ class RequestHandler(
                     Reply(ok(id, service.setOnPhone(req.getBoolean("enabled"))))
                 }
                 "claim" -> Reply(ok(id, claim(req, conn)))
+                // On the connection's thread: opening waits for Android.
+                "overlay_display" -> {
+                    if (!service.onPhoneBuild) throw RequestError("unknown_command", "unknown command: $cmd")
+                    if (!conn.own) throw RequestError("forbidden", "only Pinky on the phone may change its overlay display")
+                    Reply(ok(id, service.overlayDisplay.handle(req)))
+                }
                 "debug_model" -> Reply(ok(id, debugModel(req, conn)))
                 else -> service.actionCommand(cmd, req)?.let { Reply(ok(id, it)) }
                     ?: throw RequestError("unknown_command", "unknown command: $cmd")

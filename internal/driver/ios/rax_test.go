@@ -458,5 +458,8 @@ func TestRAXTimingConstants(t *testing.T) {
 	if raxPushAfter >= raxPushTrust || raxSecondPush >= raxPushTrust || raxRequestTimeout <= 0 {
 		t.Error("inconsistent timing constants")
 	}
+	if raxLimits.Budget < raxRequestTimeout || raxLimits.Budget > raxLimitsWiFi.Budget {
+		t.Errorf("walk budget %s out of range [%s, %s]", raxLimits.Budget, raxRequestTimeout, raxLimitsWiFi.Budget)
+	}
 	_ = time.Second
 }

@@ -110,6 +110,51 @@ func TestHTTP(t *testing.T) {
 	waitIdle(t, h.g)
 }
 
+// A new agent token (SetToken) ends the sessions agents started with the
+// old one, leases and all; from then on the old token gets 401, and the new
+// one works.
+func TestHTTPSetToken(t *testing.T) {
+	h := newHarness(t)
+	web := h.srv.HTTP("old-token")
+	ts := httptest.NewServer(web)
+	defer ts.Close()
+	cs := httpClient(t, ts.URL, "old-token", "codex")
+	defer cs.Close()
+	if text := callText(t, cs, "phone_connect", map[string]any{"task": "Lunch"}); !strings.HasPrefix(text, "settled") {
+		t.Fatalf("connect:\n%s", text)
+	}
+
+	web.SetToken("new-token")
+	n := 0
+	for range web.srv.Sessions() {
+		n++
+	}
+	if n != 0 {
+		t.Fatalf("%d sessions after a new token", n)
+	}
+	waitIdle(t, h.g)
+	if _, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "phone_observe", Arguments: map[string]any{}}); err == nil {
+		t.Fatal("the old session went on")
+	}
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+HTTPPath, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer old-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("the old token: status %d", resp.StatusCode)
+	}
+
+	cs2 := httpClient(t, ts.URL, "new-token", "codex")
+	defer cs2.Close()
+	if text := callText(t, cs2, "phone_connect", map[string]any{"task": "Lunch"}); !strings.HasPrefix(text, "settled") {
+		t.Fatalf("connect with the new token:\n%s", text)
+	}
+}
+
 // The first connection of an agent asks the person over HTTP too.
 func TestHTTPNewAgentAsks(t *testing.T) {
 	h := newHarness(t, func(o *gateway.Options) { o.TrustNewAgents = false; o.MaxBlock = 300 * time.Millisecond })

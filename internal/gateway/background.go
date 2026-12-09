@@ -18,7 +18,9 @@ import (
 // (the Take over button still does). When the display cannot be opened,
 // or an app refuses to run on it (the driver's Launch returns
 // driver.ErrUnsupported), the task moves to the phone's own screen for
-// good, and the agent's next result says so.
+// good, and the agent's next result says so. A display that closes by
+// itself while the phone stays connected (driver.Ender) is replaced once
+// per task; after a second, the task moves to the phone's own screen.
 
 // bgOpenTimeout bounds opening a background display.
 const bgOpenTimeout = 20 * time.Second
@@ -110,15 +112,23 @@ func (g *Gateway) AgentStream(ctx context.Context, deviceID string, opt driver.S
 
 // readyScreen gets the screen the agent uses ready before a call reads or
 // acts on it: the background display when the person wants one (opening
-// it, again after the phone dropped), otherwise the phone's own screen,
-// woken when it is off. When the task moves to the phone's screen, the
-// agent's next result says so (finish).
+// it, again after the phone dropped or the display closed by itself),
+// otherwise the phone's own screen, woken when it is off. When the task
+// moves to the phone's screen, the agent's next result says so (finish).
 func (g *Gateway) readyScreen(ctx context.Context, l *lease) {
 	d := l.dev
 	g.mu.Lock()
+	closed, left := g.endedBackgroundLocked(l)
 	want := l.bgWanted && !l.bgOff && l.bg == nil && !l.ended
 	dev := d.dev
 	g.mu.Unlock()
+	if closed != nil {
+		// Its stream stops before the new display's starts under the same
+		// key.
+		g.stopHub(hubKey(d.id, true), errors.New("the background display closed"))
+		go closed.Close()
+		g.emit(Event{Kind: EventDevices, DeviceID: d.id})
+	}
 	if want && dev != nil {
 		if b, ok := dev.(driver.Backgrounder); ok {
 			g.openBackground(ctx, l, b)
@@ -127,10 +137,13 @@ func (g *Gateway) readyScreen(ctx context.Context, l *lease) {
 			l.bgOff = true
 			g.mu.Unlock()
 		}
-		// The display did not open, so the task moves to the phone's own
-		// screen. As in leaveForPhone, a person who used that screen in
-		// the last minute (whose touches did not pause the task while it
-		// waited for its display) keeps it until they hand it over.
+	}
+	if (want && dev != nil) || left {
+		// The display did not open, or closed again, so the task moves to
+		// the phone's own screen. As in leaveForPhone, a person who used
+		// that screen in the last minute (whose touches did not pause the
+		// task while it worked on its display) keeps it until they hand it
+		// over.
 		g.mu.Lock()
 		using := l.bg == nil && !l.ended && d.lease == l && !d.person && time.Since(d.personAt) < personRecent
 		g.mu.Unlock()
@@ -144,6 +157,43 @@ func (g *Gateway) readyScreen(ctx context.Context, l *lease) {
 	if !onBG {
 		g.wake(ctx, d)
 	}
+}
+
+// errBackgroundClosed is a read's error when the background display closed
+// by itself during the call (driver.Ender). Nothing was done: the agent's
+// next call gets another display, or the phone's own screen (readyScreen).
+var errBackgroundClosed = errors.New("the background display closed")
+
+// endedBackgroundLocked handles a background display that closed by itself
+// while the phone stayed connected (driver.Ender), taking its apps with
+// it. The first in a task is dropped and returned for the caller to close,
+// so that readyScreen opens another; after that, the task moves to the
+// phone's own screen and left is set. The agent's next result says what
+// happened. Callers hold g.mu.
+func (g *Gateway) endedBackgroundLocked(l *lease) (closed driver.Device, left bool) {
+	e, ok := l.bg.(driver.Ender)
+	if !ok || l.ended {
+		return nil, false
+	}
+	why := e.Ended()
+	if why == nil {
+		return nil, false
+	}
+	d := l.dev
+	g.log.Warn("background display closed by itself", "device", d.id, "err", why, "earlier", l.bgLost)
+	if l.bgLost > 0 {
+		g.leaveBackgroundLocked(l, fmt.Sprintf("The background display on %s closed again (%v), and the apps open on it closed with it, so the task runs on the phone's own screen.", d.name(), why))
+		return nil, true
+	}
+	l.bgLost++
+	closed, l.bg = l.bg, nil
+	l.bgNote = joinNote(l.bgNote, fmt.Sprintf("The background display on %s closed (%v), and the apps open on it closed with it, so open them again.", d.name(), why))
+	d.kept = nil
+	if p := d.shot; p != nil {
+		g.dropShotLocked(d, p)
+	}
+	g.inputLocked(d)
+	return closed, false
 }
 
 // openBackground opens a background display for the lease, or moves the
@@ -168,6 +218,16 @@ func (g *Gateway) openBackground(ctx context.Context, l *lease, b driver.Backgro
 		l.bgOff = true
 		l.bgNote = joinNote(l.bgNote, fmt.Sprintf("Pinky could not open a background display on %s (%v), so the task runs on the phone's own screen.", d.name(), err))
 		g.log.Warn("background display", "device", d.id, "err", err)
+		// A recording of the display that closed (or went with the
+		// phone) goes on with the phone's own screen.
+		if v := d.video; v != nil {
+			v.mu.Lock()
+			onBG := v.key == hubKey(d.id, true)
+			v.mu.Unlock()
+			if onBG {
+				g.moveVideoLocked(d, hubKey(d.id, false))
+			}
+		}
 		return
 	}
 	if l.ended || d.lease != l {
@@ -337,6 +397,104 @@ func (g *Gateway) useOwnScreen(l *lease) bool {
 		g.mu.Unlock()
 	}
 	return true
+}
+
+// A handoff an agent opens while it works on a background display first
+// moves the apps open there to the phone's own screen (driver.AppMover,
+// GitHub issue #289). On the display they are out of the person's reach:
+// the phone does not show it, its mirror takes no input, and opening the
+// app on the phone brings up its task on the display again. So whatever
+// the agent hands over in them (an install to confirm, a sign-in, a code
+// to type) the person could not do. The task then works on the phone's own
+// screen for the rest of it, as when an app refuses the display, and the
+// phone's screen is turned on, never unlocked: a locked phone shows its
+// lock screen, and the app is in front once the person unlocks it.
+//
+// Nothing moves for a handoff that only asks for the unlock or for the
+// step a phone waits for, nor while the person holds the phone (Take over
+// is how they use their own apps during background work, which the agent's
+// apps would cover), nor from a display with no app open. When the app in
+// front cannot be moved, the display stays open, as closing it would close
+// the app; the handoff opens all the same and the agent hears that the
+// person may not reach the app.
+
+// moveAppsTimeout bounds moving the apps for a handoff: a few shell
+// commands on Android.
+const moveAppsTimeout = 15 * time.Second
+
+// What the agent hears of the apps a handoff moved (handoffStuckNote: could
+// not move, with why).
+const (
+	handoffMovedNote = "For the handoff, the apps open on the background display moved to the phone's own screen, " +
+		"where the person can reach them and where the task continues."
+	handoffStuckNote = "Pinky could not move the apps open on the background display to the phone's own screen for the handoff (%v), " +
+		"so the app may still be on that display, where the person cannot reach it. If they need it, once the handoff ends " +
+		"call phone_connect again with the same task and own_screen: true, open the app on the phone's own screen and hand off again."
+)
+
+// moveForHandoff moves the apps on the lease's background display to the
+// phone's own screen for a handoff about to open, as described above. It
+// returns what the agent hears of it, "" when nothing was to move, or a
+// result when the handoff cannot open now. The caller holds nothing.
+func (g *Gateway) moveForHandoff(ctx context.Context, l *lease) (string, *Result) {
+	d := l.dev
+	g.mu.Lock()
+	bg := l.bg
+	skip := bg == nil || d.person || l.ended
+	g.mu.Unlock()
+	m, ok := bg.(driver.AppMover)
+	if skip || !ok {
+		return "", nil
+	}
+	// No action reads or acts on the display meanwhile.
+	if !lockAct(ctx, d) {
+		if ctx.Err() != nil {
+			return "", errResult(ErrInternal, "The call was cancelled. Nothing was done.")
+		}
+		return "", busyOutOfTime(g.opt.CallBudget)
+	}
+	g.mu.Lock()
+	same := l.bg == bg && !d.person && !l.ended
+	g.mu.Unlock()
+	if !same {
+		d.act.Unlock()
+		return "", nil
+	}
+	mctx, cancel := context.WithTimeout(ctx, moveAppsTimeout)
+	moved, err := m.MoveAppsToMain(mctx)
+	cancel()
+	if err != nil {
+		d.act.Unlock()
+		g.log.Warn("moving the apps on the background display for a handoff", "device", d.id, "moved", moved, "err", err)
+		return fmt.Sprintf(handoffStuckNote, err), nil
+	}
+	if moved == 0 {
+		d.act.Unlock()
+		return "", nil
+	}
+	g.mu.Lock()
+	if l.bg == bg {
+		// Closing the display closes what is left on it.
+		g.leaveBackgroundLocked(l, "")
+	}
+	g.mu.Unlock()
+	d.act.Unlock()
+	g.log.Info("moved the apps on the background display to the phone's own screen for a handoff", "device", d.id, "apps", moved)
+	g.wake(ctx, d)
+	return handoffMovedNote, nil
+}
+
+// takeMovedNote returns what the agent heard when handoff id opened of the
+// apps it moved, if any, for the handoff's last result, and forgets it.
+func (g *Gateway) takeMovedNote(l *lease, id string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if l.movedFor != id {
+		return ""
+	}
+	note := l.movedNote
+	l.movedFor, l.movedNote = "", ""
+	return note
 }
 
 // sameDevice compares two devices without panicking on a type that cannot

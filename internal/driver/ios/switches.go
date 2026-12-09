@@ -277,12 +277,16 @@ func (d *Device) launchLocale(ctx context.Context, app string, loc driver.Locale
 	// Relaunching ends the same way when sent twice, so a connection that
 	// drops before the phone answers is tried again once.
 	svc := coreDevice(d.link().entry, appService)
+	svc.dial = d.appDial
 	defer svc.Close()
 	c, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if _, err := svc.invokeRepeatable(c, featureLaunchApplication, "", input); err != nil {
+	_, err = svc.invokeRepeatable(c, featureLaunchApplication, "", input)
+	d.markLaunched()
+	if err != nil {
 		return fmt.Errorf("launch %s: %w", id, err)
 	}
+	d.launchedApp(id) // as startApp
 	return nil
 }
 
@@ -303,6 +307,32 @@ func lockdownLocale(ctx context.Context, e goios.DeviceEntry) (string, error) {
 			return "", errors.New("lockdown has no locale")
 		}
 		return s, nil
+	})
+}
+
+// lockdownLanguage reads the language the phone is set to from lockdown:
+// the first of its preferred languages ("ja", "zh-Hans"), or else its
+// locale's ("en_US" gives "en").
+func lockdownLanguage(ctx context.Context, e goios.DeviceEntry) (string, error) {
+	return bounded(ctx, lockdownTimeout, func() (string, error) {
+		conn, err := goios.ConnectLockdownWithSession(e)
+		if err != nil {
+			return "", err
+		}
+		defer conn.Close()
+		if v, err := conn.GetValueForDomain("Language", "com.apple.international"); err == nil {
+			if s, _ := v.(string); s != "" {
+				return s, nil
+			}
+		}
+		v, err := conn.GetValueForDomain("Locale", "com.apple.international")
+		if err != nil {
+			return "", err
+		}
+		if s, _ := v.(string); phoneLanguage(s) != "" {
+			return phoneLanguage(s), nil
+		}
+		return "", errors.New("lockdown has no language")
 	})
 }
 

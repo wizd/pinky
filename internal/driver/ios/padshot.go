@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/DIYgod/pinky/internal/ocr"
 )
 
 // The passcode pad in a screenshot. Unlock looks for the pad through
@@ -35,6 +37,16 @@ const padLookWait = 4 * time.Second
 
 var errPadReadBusy = errors.New("an earlier read of a screenshot is still running")
 
+// padLanguages are the languages the pad is read in, whatever the phone's
+// language: its digits are the same in every language, and Vision read
+// them best with Chinese first. On 18 pads drawn like the iPhone's (three
+// sizes, three colours, with and without the letters) it read all nine
+// digits on 3 with Chinese, Japanese, Korean or Thai first, and on 1 with
+// French, Russian, Vietnamese, Arabic or Hindi first, which missed "1" and
+// "3" most (docs/notes/android.md, "OCR languages"). warmWithPad loads
+// them as an iPhone opens.
+var padLanguages = ocr.Languages
+
 // padInScreenshot implements padShooter.
 func (p devicePower) padInScreenshot(ctx context.Context) (bool, error) {
 	d := p.d
@@ -54,7 +66,7 @@ func (p devicePower) padInScreenshot(ctx context.Context) (bool, error) {
 	done := make(chan result, 1)
 	go func() {
 		defer d.padReadMu.Unlock()
-		lines, err := recognizeText(png, ocrOptions{Languages: ocrLanguages})
+		lines, err := recognizeText(png, ocrOptions{Languages: padLanguages})
 		done <- result{lines, err}
 	}()
 	select {

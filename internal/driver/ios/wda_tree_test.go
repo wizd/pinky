@@ -253,7 +253,7 @@ func TestWDABackWithoutTree(t *testing.T) {
 	defer srv.Close()
 	d := &WDADevice{c: newWDAURL(srv.URL, ""), width: 100, height: 200, scale: 1}
 	defer d.trees.close()
-	d.trees.sawApp("com.ethena.app")
+	d.trees.sawApp(wdaApp{BundleID: "com.ethena.app"})
 	d.trees.slower("com.ethena.app", treeShallow, time.Now())
 	if err := d.Key(context.Background(), driver.KeyBack); err != nil {
 		t.Fatal(err)

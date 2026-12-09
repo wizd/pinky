@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -200,16 +201,25 @@ func TestScanDump(t *testing.T) {
 type ocrStub struct {
 	supported error
 	lines     []ocr.Line
-	images    int // RecognizeImage calls
-	encoded   int // Recognize calls
+	images    int      // RecognizeImage calls
+	encoded   int      // Recognize calls
+	langs     []string // the languages of the last call
 }
 
 func stubOCR(t *testing.T, s *ocrStub) {
 	t.Helper()
 	sup, img, enc := ocrSupported, ocrImage, ocrEncoded
 	ocrSupported = func() error { return s.supported }
-	ocrImage = func(image.Image, ocr.Options) ([]ocr.Line, error) { s.images++; return s.lines, nil }
-	ocrEncoded = func([]byte, ocr.Options) ([]ocr.Line, error) { s.encoded++; return s.lines, nil }
+	ocrImage = func(_ image.Image, o ocr.Options) ([]ocr.Line, error) {
+		s.images++
+		s.langs = o.Languages
+		return s.lines, nil
+	}
+	ocrEncoded = func(_ []byte, o ocr.Options) ([]ocr.Line, error) {
+		s.encoded++
+		s.langs = o.Languages
+		return s.lines, nil
+	}
 	t.Cleanup(func() { ocrSupported, ocrImage, ocrEncoded = sup, img, enc })
 }
 
@@ -262,6 +272,16 @@ func TestAddText(t *testing.T) {
 	if c := s.Elements[len(s.Elements)-1].Bounds.Center(); c.X != 500 || c.Y != 1500 {
 		t.Errorf("Repay now at %v", c)
 	}
+	if !slices.Equal(stub.langs, ocr.Languages) {
+		t.Errorf("read in %v without the phone's languages", stub.langs)
+	}
+
+	// In the phone's languages, when the source has them.
+	_, s = miniProgram(false)
+	addText(ctx, s, sc, opt, time.Now(), textSource{frame: opt.Frame, langs: func() []string { return ocr.LanguagesFor("ja-JP") }})
+	if len(stub.langs) == 0 || stub.langs[0] != "ja-JP" {
+		t.Errorf("read in %v on a phone in Japanese", stub.langs)
+	}
 
 	// Not asked: nothing captured.
 	_, s = miniProgram(false)
@@ -281,6 +301,19 @@ func TestAddText(t *testing.T) {
 	// All of it but the status bar and what the tree shows.
 	if got := ocrLabels(s); fmt.Sprint(got) != "[Balance 4,321.09 Repay now]" || stub.images != 1 {
 		t.Errorf("OCRAll on a native screen = %q", got)
+	}
+}
+
+func TestFirstLocale(t *testing.T) {
+	for out, want := range map[string]string{
+		"ja-JP\nzh-CN\n": "ja-JP",
+		"\r\nen-US\r\n":  "en-US", // persist.sys.locale unset
+		"zh-Hans-CN\n":   "zh-Hans-CN",
+		"\n\n":           "",
+	} {
+		if got := firstLocale(out); got != want {
+			t.Errorf("firstLocale(%q) = %q, want %q", out, got, want)
+		}
 	}
 }
 

@@ -21,6 +21,9 @@ type link struct {
 	// tunnelOnly marks a link without usbmuxd (OpenOverTunnel): lockdown
 	// services go through their twins on the tunnel (shim.go).
 	tunnelOnly bool
+	// connect connects to a lockdown service through usbmuxd
+	// (serviceConn); for tests, nil being goios.ConnectToService.
+	connect func(goios.DeviceEntry, string) (goios.DeviceConnectionInterface, error)
 
 	rsdConn  io.Closer // the RSD connection the host was announced on, open for rsdLinger
 	rsdClose sync.Once
@@ -187,6 +190,22 @@ func (l *link) handshake(ctx context.Context, asHost bool) (goios.RsdHandshakeRe
 
 // has reports whether the device offers a service.
 func (l *link) has(service string) bool { return l.rsd.GetPort(service) != 0 }
+
+// via names what the tunnel runs over, for diagnostics: "USB", "Wi-Fi", or
+// "the phone's loopback" for Pinky on the phone itself (tunnelOnly).
+func (l *link) via() string {
+	if l.tunnelOnly {
+		return "the phone's loopback"
+	}
+	switch c := l.base.Properties.ConnectionType; c {
+	case "Network":
+		return "Wi-Fi"
+	case "":
+		return "an unknown connection"
+	default:
+		return c
+	}
+}
 
 func (l *link) Close() error {
 	l.closeRSD()

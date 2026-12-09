@@ -441,7 +441,11 @@ func TestReadListContinuesOnASlowPhone(t *testing.T) {
 // reads the screen it led to first: each call gets a screen further.
 func TestReadListSwipesAheadWhenReadsTakeMostOfTheCall(t *testing.T) {
 	t.Parallel()
-	g, s, dev := slowList(t, 5500*time.Millisecond, 10600*time.Millisecond, nil)
+	// Each read takes 6 s of the call's 11.9 s. The 5.9 s left after one
+	// are less than a swipe and the read after it need, but more than the
+	// 5 s a swipe alone needs (minBatchStep), with 0.9 s to spare for a
+	// busy machine.
+	g, s, dev := slowList(t, 6*time.Second, 11900*time.Millisecond, nil)
 	one := s.ReadList(context.Background(), ReadListRequest{MaxScreens: 10, MaxMS: 45000})
 	if one.IsError() || one.Status != StatusSettled || one.Scan == nil || one.Scan.Pages != 1 || one.Scan.Swipes != 1 ||
 		one.Scan.Stop != "deadline" || one.Scan.Continuation == "" || dev.swipes != 1 {

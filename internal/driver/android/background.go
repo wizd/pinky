@@ -86,11 +86,21 @@ type Background struct {
 	launch     launchTarget
 	launchedAt time.Time
 	nudges     int
+	// nudging is held through a nudge, and by MoveAppsToMain as it ends
+	// them: a nudge would start the app on the display again after its
+	// task moved away.
+	nudging sync.Mutex
 	// shared: the display is in the main display's group and follows its
 	// power (Android 17), and Pinky keeps the phone awake and dark while
 	// it is open (dark.go); false where it has a group of its own.
 	shared bool
 	closed chan struct{} // closed once Close is done
+	// closing is set once Close starts: a session that ends then was
+	// ended by Pinky (watch).
+	closing atomic.Bool
+	// gone says why the display ended by itself while the phone stayed
+	// connected (Ended), nil while it works. Guarded by mu.
+	gone error
 }
 
 // alwaysUnlocked reports whether scrcpy's virtual displays ignore the
@@ -248,6 +258,7 @@ func (d *Device) OpenDisplay(ctx context.Context, opt DisplayOptions) (*Backgrou
 		go b.keepAwake(func() bool { return true })
 	}
 	d.addBackground(b)
+	go b.watch()
 	if app.pkg != "" {
 		if err := b.startApp(ctx, app); err != nil {
 			b.Close()
@@ -410,6 +421,7 @@ func (b *Background) ObserveWithText(ctx context.Context, opt driver.ObserveOpti
 			changed, ok := b.d.comp.windowSince(b.display, since)
 			return changed || !ok
 		},
+		langs: b.d.lang.Languages,
 	})
 	b.d.textLog.note(b.d.cfg.logf, b.d.info.ID, st)
 	return s, st, nil
@@ -437,7 +449,7 @@ func (b *Background) observeTree(ctx context.Context) (*screen.Screen, *companio
 		return nil, nil, fmt.Errorf("android: observing a virtual display needs the companion app: %w", driver.ErrUnsupported)
 	}
 	t, err := c.Dump(ctx, companion.DumpOptions{Display: b.display})
-	if err != nil && ctx.Err() == nil && !errors.Is(err, driver.ErrUnsupported) {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, driver.ErrUnsupported) && !errors.Is(err, driver.ErrNotFound) {
 		// The service went away (another client turned it off, Android
 		// restarted it): turn it on again and read once more, since there
 		// is no other way to read this display.
@@ -468,6 +480,13 @@ func (b *Background) observeTree(ctx context.Context) (*screen.Screen, *companio
 				return s, nil, err
 			}
 			return nil, nil, err
+		}
+		if errors.Is(err, driver.ErrNotFound) && ctx.Err() == nil {
+			// The companion finds no display with this id: the display is
+			// gone, and no read brings it back. The companion answered, so
+			// its service stays on; the gateway opens another display.
+			b.lose(err)
+			return nil, nil, fmt.Errorf("android: background display %d is gone: %w", b.display, err)
 		}
 		if ctx.Err() == nil {
 			b.d.companionFailed(err)
@@ -729,6 +748,12 @@ func (b *Background) sinceLaunch() time.Duration {
 // found no app on the display, and it is time for one. t is the read's
 // tree, nil when the display was not tracked.
 func (b *Background) nudge(ctx context.Context, t *companion.Tree) {
+	// One at a time; while another read nudges, or the apps move to the
+	// main display, there is nothing to add.
+	if !b.nudging.TryLock() {
+		return
+	}
+	defer b.nudging.Unlock()
 	b.mu.Lock()
 	since := time.Since(b.launchedAt)
 	step, target := b.nudges, b.launch
@@ -839,6 +864,82 @@ func (b *Background) returnTheirs() {
 	}
 }
 
+// MoveAppsToMain implements driver.AppMover with the shell command
+// returnTheirs uses. `cmd activity stack list` lists each display's root
+// tasks from the top one down (RootWindowContainer.getAllRootTaskInfos
+// walks them top to bottom; Android 11's getAllStackInfos does the same),
+// and a root task moved to the main display lands on top of it, so they
+// move from the bottom one up and the one in front ends up in front. A
+// move that Android refuses can still print nothing (Task.reparent only
+// logs a task that cannot run on the main display), so the tasks are
+// listed again to see which moved.
+//
+// A read that finds the display empty afterwards must not start the app
+// there again (nudge), so the nudges of the last launch end first; one
+// under way finishes before the tasks are listed, and what it started
+// moves too.
+func (b *Background) MoveAppsToMain(ctx context.Context) (int, error) {
+	b.nudging.Lock()
+	b.mu.Lock()
+	b.nudges = 2 // as if both were sent; the next launch starts over
+	b.mu.Unlock()
+	b.nudging.Unlock()
+	roots, err := b.d.rootTasks(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("android: listing the apps on display %d: %w", b.display, err)
+	}
+	var ids []int // top first
+	for _, r := range roots {
+		if r.display == b.display {
+			ids = append(ids, r.id)
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	for _, id := range slices.Backward(ids) {
+		out, err := b.d.client.Shell(ctx, b.d.info.ID, fmt.Sprintf("cmd activity display move-stack %d 0", id))
+		if err != nil {
+			// The listing below says what moved before the phone stopped
+			// answering, or fails too.
+			b.d.cfg.logf("android: %s: moving task %d to the main display: %v", b.d.info.ID, id, err)
+			break
+		}
+		if len(bytes.TrimSpace(out)) > 0 {
+			b.d.cfg.logf("android: %s: moving task %d to the main display: %s", b.d.info.ID, id, firstLine(out))
+		}
+	}
+	after, err := b.d.rootTasks(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("android: listing the apps after moving them off display %d: %w", b.display, err)
+	}
+	where := make(map[int]int, len(after))
+	for _, r := range after {
+		where[r.id] = r.display
+	}
+	moved := 0
+	var left []int
+	for _, id := range ids {
+		switch disp, ok := where[id]; {
+		case !ok:
+			// It closed meanwhile: nothing of it is left on the display.
+		case disp == b.display:
+			left = append(left, id)
+		default:
+			moved++
+		}
+	}
+	if len(left) > 0 && left[0] == ids[0] {
+		return moved, fmt.Errorf("android: the app in front (task %d) stayed on display %d", ids[0], b.display)
+	}
+	if len(left) > 0 {
+		b.d.cfg.logf("android: %s: tasks %v stayed on display %d and close with it; %d moved to the main display", b.d.info.ID, left, b.display, moved)
+	} else {
+		b.d.cfg.logf("android: %s: moved %d tasks from display %d to the main display", b.d.info.ID, moved, b.display)
+	}
+	return moved, nil
+}
+
 // Apps implements driver.Device.
 func (b *Background) Apps(ctx context.Context) ([]driver.App, error) { return b.d.Apps(ctx) }
 
@@ -913,11 +1014,114 @@ func (b *Background) VideoStats(ctx context.Context, since time.Time) (VideoStat
 	return VideoStats{Width: w, Height: h, Codec: string(b.l.codec), SettleBytes: b.l.settle.bytes(), Packets: b.l.stats.since(since)}, nil
 }
 
+// Ended implements driver.Ender: why the display ended by itself while
+// the phone stayed connected (its scrcpy session ended, or the companion
+// found it gone), nil while it works or before that is known. Its apps
+// closed with it, unless KeepContent was set.
+func (b *Background) Ended() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.gone
+}
+
+// setGone records why the display ended by itself and reports whether it
+// is the first reason; later ones are dropped.
+func (b *Background) setGone(why error) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.gone != nil {
+		return false
+	}
+	b.gone = why
+	return true
+}
+
+// watch waits for the display's session to end. When Pinky did not end
+// it and the phone still answers, the display ended by itself: Ended says
+// so, and the log keeps the server's last words. When the phone does not
+// answer, the display went with its connection, which the gateway handles
+// as the phone going offline.
+func (b *Background) watch() {
+	l, d := b.l, b.d
+	<-l.done
+	if b.closing.Load() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, err := d.client.Shell(ctx, d.info.ID, "true")
+	cancel()
+	if b.closing.Load() {
+		return
+	}
+	why := l.cause()
+	if why == nil {
+		why = errors.New("its session ended")
+	}
+	// Read after the phone answered, which gives the server's last lines
+	// time to arrive.
+	if err != nil {
+		d.cfg.logf("android: %s: background display %d closed, and the phone does not answer (%v): %v; the server's last words: %s",
+			d.info.ID, b.display, err, why, b.serverWords())
+		return
+	}
+	if b.setGone(why) {
+		d.cfg.logf("android: %s: background display %d closed while the phone stayed connected: %v; the server's last words: %s",
+			d.info.ID, b.display, why, b.serverWords())
+	}
+}
+
+// lose records that the companion found no display with the display's
+// id: Android removed it, whether or not its session still runs. The
+// gateway closes it and opens another (Ended).
+func (b *Background) lose(err error) {
+	if b.closing.Load() || !b.setGone(err) {
+		return
+	}
+	state := "its session still runs"
+	if b.l != nil && b.l.ended() {
+		state = fmt.Sprintf("its session ended (%v)", b.l.cause())
+	}
+	b.d.cfg.logf("android: %s: background display %d is gone (%v), and %s; the server's last words: %s",
+		b.d.info.ID, b.display, err, state, b.serverWords())
+}
+
+// serverWords returns the last lines the display's scrcpy server logged.
+func (b *Background) serverWords() string {
+	if b.l == nil || b.l.s == nil {
+		return "none"
+	}
+	return lastWords(b.l.s.Logs())
+}
+
+// lastWords joins the last few non-empty log lines, each cut short, for a
+// log line saying why a session ended.
+func lastWords(lines []string) string {
+	var out []string
+	for _, s := range lines {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	if len(out) > 8 {
+		out = out[len(out)-8:]
+	}
+	if len(out) == 0 {
+		return "none"
+	}
+	for i, s := range out {
+		if len(s) > 300 {
+			out[i] = strings.ToValidUTF8(s[:300], "") + "…"
+		}
+	}
+	return strings.Join(out, " | ")
+}
+
 // Close implements driver.Device. Unless KeepContent was set, the apps on
 // the display close with it. Where Pinky keeps the phone dark for the
 // display, Close first lets the phone time out by itself (up to
 // darkWindDown), so it is left asleep as it was.
 func (b *Background) Close() error {
+	b.closing.Store(true)
 	b.closeOnce.Do(func() {
 		defer close(b.closed)
 		defer b.d.removeBackground(b)
@@ -940,5 +1144,7 @@ var (
 	_ driver.Clipboard    = (*Background)(nil)
 	_ driver.Settler      = (*Background)(nil)
 	_ driver.Files        = (*Background)(nil)
+	_ driver.Ender        = (*Background)(nil)
+	_ driver.AppMover     = (*Background)(nil)
 	_ driver.Backgrounder = (*Device)(nil)
 )

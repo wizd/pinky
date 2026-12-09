@@ -209,6 +209,10 @@ class TreeDumper(private val service: PinkyAccessibilityService) {
         roleDescription(n)?.let { j.fieldIfNotEmpty("role", it) }
         n.getBoundsInScreen(st.rect)
         j.rect("bounds", st.rect.left, st.rect.top, st.rect.right, st.rect.bottom)
+        // What the app draws over what (GitHub issue #267): a row of a list
+        // keeps its whole bounds under the app's own bottom bar.
+        val order = n.drawingOrder
+        if (order != 0) j.field("drawing_order", order)
         j.flag("clickable", n.isClickable)
         j.flag("long_clickable", n.isLongClickable)
         j.flag("checkable", n.isCheckable)

@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"database/sql"
 	"image"
 	"os"
 	"path/filepath"
@@ -212,5 +213,126 @@ func TestDeleteDeviceHistory(t *testing.T) {
 	sessions, err := s.strings(ctx, `SELECT id FROM sessions ORDER BY id`)
 	if err != nil || !slices.Equal(sessions, []string{"s_both", "s_later", "s_open", "s_pixel"}) {
 		t.Fatalf("sessions %v, %v", sessions, err)
+	}
+}
+
+// TestSeenDevicesConnectionVirtual: a record keeps the way Pinky last
+// reached the phone and whether it is virtual, and SeenDevicesAt moves
+// its last sighting without making records.
+func TestSeenDevicesConnectionVirtual(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	then := time.Now().Add(-48 * time.Hour).Truncate(time.Millisecond)
+	if err := s.SaveDevice(ctx, Device{ID: "iphone", Platform: "ios", Name: "iPhone", Connection: "wifi", LastSeen: then}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveDevice(ctx, Device{ID: "sim", Platform: "ios", Name: "iPhone 17", Connection: "usb", Virtual: true, LastSeen: then}); err != nil {
+		t.Fatal(err)
+	}
+	later := then.Add(time.Hour)
+	if err := s.SeenDevicesAt(ctx, []string{"iphone", "never"}, later); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := s.SeenDevices(ctx)
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("SeenDevices = %+v, %v", recs, err)
+	}
+	if r := recs[0]; r.ID != "iphone" || r.Connection != "wifi" || r.Virtual || !r.LastSeen.Equal(later) {
+		t.Errorf("the iPhone's record: %+v", r)
+	}
+	if r := recs[1]; r.ID != "sim" || r.Connection != "usb" || !r.Virtual || !r.LastSeen.Equal(then) {
+		t.Errorf("the Simulator's record: %+v", r)
+	}
+	// Saved again, as a phone that was virtual is not (nor is there one).
+	if err := s.SaveDevice(ctx, Device{ID: "sim", Platform: "ios", Connection: "usb", LastSeen: then}); err != nil {
+		t.Fatal(err)
+	}
+	if recs, _ := s.SeenDevices(ctx); len(recs) != 2 || recs[1].Virtual {
+		t.Errorf("saved again: %+v", recs)
+	}
+}
+
+// TestOpenAddsDeviceColumns: a database from before version 10 gets the
+// devices table's connection and virtual columns, and the records of the
+// virtual phones in it are marked by their ids; so are those an older
+// Pinky saves after it, at the next Open, whose columns stay.
+func TestOpenAddsDeviceColumns(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "pinky.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The devices table as version 9 made it.
+	if _, err := db.Exec(`CREATE TABLE devices (id TEXT PRIMARY KEY, platform TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
+		model TEXT NOT NULL DEFAULT '', os_version TEXT NOT NULL DEFAULT '', backend TEXT NOT NULL DEFAULT '',
+		pairing_ref TEXT NOT NULL DEFAULT '', last_seen INTEGER NOT NULL DEFAULT 0); PRAGMA user_version = 9`); err != nil {
+		t.Fatal(err)
+	}
+	old := map[string]string{
+		"emulator-5554":             "android", // an emulator
+		"3e8be48e":                  "android", // a phone on its cable
+		"192.168.5.120:5555":        "android", // one connected by address
+		"emulator-x":                "android", // not an adb serial of an emulator
+		"00008110-001E30C9262A801E": "ios",     // an iPhone
+		"0123456789abcdef0123456789abcdef01234567": "ios", // an older iPhone
+		"4F2A6C1E-9B3D-4E8A-A1C2-7D5E6F708192":     "ios", // a Simulator
+		"emulator-5556":                            "ios", // not an Android phone
+	}
+	for id, platform := range old {
+		if _, err := db.Exec(`INSERT INTO devices (id, platform, name, last_seen) VALUES (?, ?, ?, 1)`, id, platform, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	virtual := func() []string {
+		t.Helper()
+		recs, err := s.SeenDevices(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range recs {
+			if r.Connection != "" {
+				t.Errorf("%s got a connection: %+v", r.ID, r)
+			}
+			if r.Virtual {
+				out = append(out, r.ID)
+			}
+		}
+		return out
+	}
+	if got, want := virtual(), []string{"4F2A6C1E-9B3D-4E8A-A1C2-7D5E6F708192", "emulator-5554"}; !slices.Equal(got, want) {
+		t.Fatalf("virtual after the upgrade: %q, want %q", got, want)
+	}
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != schemaVersion {
+		t.Errorf("user_version = %d, %v; want %d", version, err, schemaVersion)
+	}
+	// An older Pinky opens it: it sets the version back and saves a
+	// Simulator it ran, without the virtual column.
+	if _, err := s.db.Exec(`PRAGMA user_version = 9`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO devices (id, platform, name, last_seen) VALUES ('A1B2C3D4-0000-4000-8000-000000000001', 'ios', 'iPad', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatalf("opened again with its columns: %v", err)
+	}
+	defer s.Close()
+	if got, want := virtual(), []string{"4F2A6C1E-9B3D-4E8A-A1C2-7D5E6F708192", "A1B2C3D4-0000-4000-8000-000000000001", "emulator-5554"}; !slices.Equal(got, want) {
+		t.Fatalf("virtual after an older Pinky: %q, want %q", got, want)
 	}
 }

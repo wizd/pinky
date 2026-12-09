@@ -46,8 +46,12 @@ import (
 // lock out or wipe after repeated failures: the window ends at once and the
 // unlock card shows (Needs). The phone is not kept awake: it locks as it
 // would, and the next step unlocks it again. The first unlock after the
-// phone restarts stays the person's, on the phone, as with every unlock
-// from the computer.
+// phone restarts stays the person's: on an Android phone that has not been
+// unlocked since it started (driver.BootUnlockReporter), the window enters
+// nothing and stays open, the agent gets device_locked, and the unlock card
+// shows until the person unlocks the phone, on it or from the computer. An
+// iPhone that just restarted is not ready for Pinky until it is unlocked on
+// it.
 
 // UnlockWindowLengths are the lengths an unlock window may have.
 var UnlockWindowLengths = []time.Duration{time.Hour, 4 * time.Hour, 8 * time.Hour, 12 * time.Hour, 24 * time.Hour}
@@ -63,6 +67,18 @@ const windowActWait = 10 * time.Second
 // windowFailedNote tells the agent why it got device_locked although an
 // unlock window was open.
 const windowFailedNote = "Pinky could not unlock the phone with its saved PIN, so unlocking without asking has ended."
+
+// windowRestartNote tells the agent why it got device_locked although an
+// unlock window is open.
+const windowRestartNote = "The phone has not been unlocked since it restarted, and that first unlock is the person's, so Pinky did not unlock it."
+
+// bootCheckWait bounds asking the phone whether it was unlocked since it
+// started.
+const bootCheckWait = 5 * time.Second
+
+// errFirstUnlock stands, in recordWindowUnlock, for a phone that has not
+// been unlocked since it restarted.
+var errFirstUnlock = errors.New("the phone has not been unlocked since it restarted")
 
 // windowStaleMessage answers an action that was about to run when the
 // phone locked, and that an unlock window unlocked (windowStale).
@@ -82,10 +98,11 @@ type unlockWindow struct {
 type windowResult int
 
 const (
-	windowUnused   windowResult = iota // no window applies: the phone stays locked
-	windowUnlocked                     // Pinky entered the PIN and the phone is unlocked
-	windowNoNeed                       // the phone turned out to be unlocked already: nothing was entered
-	windowFailed                       // the phone stayed locked, and the window ended
+	windowUnused    windowResult = iota // no window applies: the phone stays locked
+	windowUnlocked                      // Pinky entered the PIN and the phone is unlocked
+	windowNoNeed                        // the phone turned out to be unlocked already: nothing was entered
+	windowFailed                        // the phone stayed locked, and the window ended
+	windowRestarted                     // the phone has not been unlocked since it started, which is the person's to do: nothing was entered, and the window stays open
 )
 
 // unlocked reports whether the phone is unlocked after r.
@@ -274,14 +291,26 @@ func (g *Gateway) windowOpenForLocked(l *lease) *unlockWindow {
 // unlock the locked phone for the lease now (windowForLocked). held says
 // whether the caller holds d.act; without it the unlock waits for the
 // action that runs, as long as windowActWait. The PIN goes in only on the
-// lock screen, once: a phone that does not take it ends the window.
+// lock screen, once: a phone that does not take it ends the window. It
+// never goes in for the first unlock after the phone restarts
+// (firstUnlockWaits).
 func (g *Gateway) windowUnlock(l *lease, approvalID string, held bool) windowResult {
 	d := l.dev
 	g.mu.Lock()
 	w := g.windowForLocked(l, approvalID)
+	var dev driver.Device
+	var until time.Time
+	if w != nil {
+		dev, until = d.dev, w.until
+	}
 	g.mu.Unlock()
 	if w == nil {
 		return windowUnused
+	}
+	// Asked first, so that a phone left to the person gets no input and the
+	// step does not wait for the action that runs.
+	if g.firstUnlockWaits(l, dev, until) {
+		return windowRestarted
 	}
 	release := func() {}
 	if !held {
@@ -298,7 +327,7 @@ func (g *Gateway) windowUnlock(l *lease, approvalID string, held bool) windowRes
 		release()
 		return windowUnused
 	}
-	dev := d.dev
+	dev = d.dev
 	u := dev.(driver.Unlocker) // windowForLocked checked
 	pin, until := string(w.pin), w.until
 	g.inputLocked(d)
@@ -360,6 +389,40 @@ func (g *Gateway) windowUnlock(l *lease, approvalID string, held bool) windowRes
 	return windowUnlocked
 }
 
+// firstUnlockWaits reports whether the lease's phone has not been unlocked
+// since it started (driver.BootUnlockReporter), an unlock that unlock
+// windows leave to the person. It keeps the answer on the device, where it
+// shows the unlock card although a window is open, and the first time it
+// finds the phone so also adds a step to the task. A phone that cannot
+// tell counts as unlocked since then: refusing there would keep unlocking
+// without asking from ever working on it.
+func (g *Gateway) firstUnlockWaits(l *lease, dev driver.Device, until time.Time) bool {
+	br, ok := dev.(driver.BootUnlockReporter)
+	if !ok {
+		return false
+	}
+	d := l.dev
+	ctx, cancel := context.WithTimeout(l.ctx, bootCheckWait)
+	since, err := br.UnlockedSinceBoot(ctx)
+	cancel()
+	if err != nil {
+		g.log.Info("unlock without asking: cannot tell whether the phone was unlocked since it started", "device", d.id, "err", err.Error())
+		return false
+	}
+	g.mu.Lock()
+	changed := d.firstUnlock == since
+	d.firstUnlock = !since
+	g.mu.Unlock()
+	if changed {
+		g.emit(Event{Kind: EventNeeds, DeviceID: d.id})
+		if !since {
+			g.log.Info("unlock without asking: the phone has not been unlocked since it started; that unlock is the person's", "device", d.id)
+			g.recordWindowUnlock(l, time.Now(), until, errFirstUnlock)
+		}
+	}
+	return !since
+}
+
 // windowEnd says when an unlock window ends, for the step of an unlock at
 // start: the time, and the date before it when the window ends on another
 // day, as a 12 or 24 hour one often does. The step is read later, in the
@@ -383,6 +446,8 @@ func (g *Gateway) recordWindowUnlock(l *lease, start, until time.Time, err error
 		st.Text, st.Status = "Unlocking without asking failed: the phone did not accept the saved PIN. Unlock without asking has ended", "wrong_pin"
 	case errors.Is(err, driver.ErrPINNotEntered):
 		st.Text, st.Status = "Unlocking without asking failed: Pinky could not get to the passcode screen and entered nothing. Unlock without asking has ended", "pin_not_entered"
+	case errors.Is(err, errFirstUnlock):
+		st.Text, st.Status = "Did not unlock without asking: the phone has not been unlocked since it restarted, and that first unlock is yours", string(StatusLocked)
 	case err != nil:
 		st.Text, st.Status = "Unlocking without asking failed. Unlock without asking has ended", string(ErrInternal)
 	}
@@ -412,10 +477,14 @@ func (g *Gateway) windowRead(l *lease, approvalID string, held bool, cur *screen
 }
 
 // lockedNote is msg, the agent's word that the phone is locked, with why
-// the unlock window did not help when it failed.
+// the unlock window did not help when it failed or left the unlock to the
+// person.
 func lockedNote(r windowResult, msg string) string {
-	if r == windowFailed {
+	switch r {
+	case windowFailed:
 		return windowFailedNote + " " + msg
+	case windowRestarted:
+		return windowRestartNote + " " + msg
 	}
 	return msg
 }

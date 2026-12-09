@@ -72,6 +72,8 @@ const (
 	avErrorEOF            = -541478725          // AVERROR_EOF
 	swsFastBilinear       = 1                   // SWS_FAST_BILINEAR
 	swsBilinear           = 2                   // SWS_BILINEAR
+	swsFullChrHInt        = 1 << 13             // SWS_FULL_CHR_H_INT
+	swsAccurateRnd        = 1 << 18             // SWS_ACCURATE_RND
 	avOptSearchChildren   = 1                   // AV_OPT_SEARCH_CHILDREN
 	avColorRangeMPEG      = 1                   // AVCOL_RANGE_MPEG, video's 16 to 235
 	avColorRangeJPEG      = 2                   // AVCOL_RANGE_JPEG, all of 0 to 255
@@ -101,6 +103,7 @@ type lib struct {
 	av_frame_alloc                func() unsafe.Pointer
 	av_frame_free                 func(*unsafe.Pointer)
 	av_frame_unref                func(unsafe.Pointer)
+	av_frame_ref                  func(unsafe.Pointer, unsafe.Pointer) int32
 	av_frame_get_buffer           func(unsafe.Pointer, int32) int32
 	av_hwdevice_find_type_by_name func(string) int32
 	av_hwdevice_ctx_create        func(*unsafe.Pointer, int32, unsafe.Pointer, unsafe.Pointer, int32) int32
@@ -328,6 +331,7 @@ func load() (*lib, error) {
 	reg(&l.av_frame_alloc, hAvutil, "av_frame_alloc")
 	reg(&l.av_frame_free, hAvutil, "av_frame_free")
 	reg(&l.av_frame_unref, hAvutil, "av_frame_unref")
+	reg(&l.av_frame_ref, hAvutil, "av_frame_ref")
 	reg(&l.av_frame_get_buffer, hAvutil, "av_frame_get_buffer")
 	reg(&l.av_hwdevice_find_type_by_name, hAvutil, "av_hwdevice_find_type_by_name")
 	reg(&l.av_hwdevice_ctx_create, hAvutil, "av_hwdevice_ctx_create")

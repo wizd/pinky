@@ -177,7 +177,8 @@ func (g *Gateway) knowLocked(d *device) {
 		info := d.info
 		g.rec.do(func(ctx context.Context) error {
 			return g.store.SaveDevice(ctx, history.Device{ID: info.ID, Platform: string(info.Platform), Name: info.Name,
-				Model: info.Model, OSVersion: info.OSVersion, Backend: info.Backend, LastSeen: time.Now()})
+				Model: info.Model, OSVersion: info.OSVersion, Backend: info.Backend, LastSeen: time.Now(),
+				Connection: info.Connection, Virtual: info.Virtual})
 		})
 	}
 }

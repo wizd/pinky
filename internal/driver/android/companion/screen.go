@@ -5,6 +5,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/DIYgod/pinky/internal/driver/android/cover"
 	"github.com/DIYgod/pinky/internal/screen"
 )
 
@@ -75,7 +76,8 @@ func (t *Tree) Screen(opt ScreenOptions) *screen.Screen {
 	if dpi <= 0 {
 		dpi = 160
 	}
-	cv := &converter{screenArea: float64(s.Width) * float64(s.Height), minTarget: minUnlabeledDP * dpi / 160}
+	cv := &converter{screenArea: float64(s.Width) * float64(s.Height), minTarget: minUnlabeledDP * dpi / 160,
+		bar: s.Height / 4, least: cover.MinVisibleDP * dpi / 160}
 	var above []screen.Rect // what the windows above the current one cover
 	for _, w := range t.Windows {
 		wb := w.Bounds.rect()
@@ -90,7 +92,10 @@ func (t *Tree) Screen(opt ScreenOptions) *screen.Screen {
 			}
 			cv.occluders = above
 			cv.prefix = w.Type + ":" + w.Package
+			start := len(cv.out)
+			cv.drawn, cv.from, cv.cur = &cover.Tree{}, cv.from[:0], -1
 			cv.node(w.Root, cv.prefix, false)
+			cv.cover(start)
 		}
 		above = append(above, w.covers()...)
 	}
@@ -197,9 +202,14 @@ type converter struct {
 	out        []screen.Element
 	screenArea float64
 	minTarget  int           // smallest side of an unlabeled target, in pixels
+	bar        int           // tallest a view of the app covering others may be, in pixels
+	least      int           // least width and height of what is left of a covered element
 	clip       screen.Rect   // the window's bounds on the screen
 	occluders  []screen.Rect // windows above this one
 	prefix     string
+	drawn      *cover.Tree // the window's nodes, for what the app draws over its lists
+	from       []int       // for each element of the window, its node in drawn
+	cur        int         // the node being converted, in drawn
 }
 
 // node converts n and its subtree. merged means an ancestor already took
@@ -208,6 +218,8 @@ func (cv *converter) node(n *Node, path string, merged bool) {
 	if n.Invisible {
 		return
 	}
+	up := cv.cur
+	cv.cur = cv.drawn.Add(up, n.DrawingOrder, n.Scrollable || isListClass(shortClass(n.Class)), intersect(n.Bounds.rect(), cv.clip))
 	self := path + ">" + segment(n)
 	switch {
 	case n.Editable:
@@ -249,6 +261,7 @@ func (cv *converter) node(n *Node, path string, merged bool) {
 		}
 		cv.children(n, self, merged)
 	}
+	cv.cur = up
 }
 
 func (cv *converter) children(n *Node, path string, merged bool) {
@@ -286,6 +299,7 @@ func (cv *converter) emit(n *Node, path, label string, check *Node) {
 		e.Hint = clean(firstNonEmpty(n.Hint, n.Desc))
 	}
 	cv.out = append(cv.out, e)
+	cv.from = append(cv.from, cv.cur)
 }
 
 // unoccluded drops an element whose center lies under a window above it,
@@ -302,6 +316,26 @@ func (cv *converter) unoccluded(b screen.Rect) (screen.Rect, bool) {
 		b = rest
 	}
 	return b, true
+}
+
+// cover cuts what the app draws over its own lists from the elements of
+// the window emitted from start on (GitHub issue #267; see package cover):
+// its bottom bar, a floating button, a snackbar. An element whose middle
+// lies under one of them keeps the largest part that none of them covers,
+// and goes when too little of it is left, as on iOS.
+func (cv *converter) cover(start int) {
+	kept := cv.out[:start]
+	for k, e := range cv.out[start:] {
+		if over := cv.drawn.Over(cv.from[k], cv.bar); len(over) > 0 {
+			b, ok := cover.Uncover(e.Bounds, over, cv.least)
+			if !ok {
+				continue
+			}
+			e.Bounds = b
+		}
+		kept = append(kept, e)
+	}
+	cv.out = kept
 }
 
 // last returns the element emitted last in this window, if any.

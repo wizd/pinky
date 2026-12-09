@@ -3,6 +3,7 @@ package ios
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/DIYgod/pinky/internal/screen"
@@ -41,6 +42,7 @@ var wdaTraitBits = map[string]uint64{
 	"Link":        traitLink,
 	"Image":       traitImage,
 	"Selected":    traitSelected,
+	"PlaysSound":  traitPlaysSound,
 	"KeyboardKey": traitKeyboardKey,
 	"StaticText":  traitStaticText,
 	"NotEnabled":  traitNotEnabled,
@@ -136,16 +138,41 @@ func wdaIsElement(accessible bool, e raxElement) bool {
 	return false
 }
 
+// wdaAccessible reports whether WDA's node is an accessibility element.
+// WDA's isAccessible also counts a cell that is not one when its first
+// child is (isWDAccessible), and that child counts too. On the iPhone 17e
+// Simulator (iOS 27.0, WDA 16.15.3, 2026-12-04), every item of a menu
+// (Preview's New Document menu, Safari's menu for a file input) is a Cell
+// with no label, not an accessibility element in XCTest's own flag, whose
+// first child is the item's Button of the same frame: each item was listed
+// twice, once as button "". Such a cell is left out when that child says
+// what the item is; one whose child carries no label still stands for it.
+func wdaAccessible(n *wdaNode, typ int) bool {
+	if typ == xcCell && n.Native != nil && !bool(*n.Native) && strings.TrimSpace(strOr(n.Label)) == "" && len(n.Children) > 0 {
+		first := &n.Children[0]
+		if first.Accessible && first.Visible && strings.TrimSpace(strOr(first.Label)) != "" {
+			return false
+		}
+	}
+	return bool(n.Accessible)
+}
+
 // XCUIElementType numbers of the bars content scrolls under.
 const (
 	xcNavigationBar = 21
 	xcToolbar       = 24
 )
 
+// xcWebView is the XCUIElementType of a web view, which holds a page's
+// elements.
+const xcWebView = 58
+
 // wdaScreenElements flattens WDA's page source into Pinky's elements, in
 // pixels, in the tree's order (which is reading order). The keyboard's keys
 // only mark the keyboard as shown, and the status bar is left out, as on the
-// iOS 27 path.
+// iOS 27 path. The keyboard is a Keyboard node, or keys of iOS's own
+// keyboard with no such node over them (systemKeys); its frame is the
+// node's, or the box of those keys.
 //
 // Two things WDA lists that a person does not see as separate (GitHub
 // issue #7, WeChat's chat list): a text inside an element whose label
@@ -153,19 +180,40 @@ const (
 // XCTest still lists), and elements scrolled under the navigation bar, a
 // tab bar, a toolbar, the status bar or the keyboard, which WDA counts as
 // visible. The texts are left out; covered elements too, unless a good part
-// of them shows, as on the iOS 27 path (unoccluded).
+// of them shows, as on the iOS 27 path (unoccluded). Elements in scroll
+// areas keep only the part of them the area shows and the app's own bars
+// and buttons leave uncovered, as on the iOS 27 path too (inScrollAreas,
+// GitHub issue #267).
+//
+// A web view WDA calls not visible is left out with its page. While an app
+// shows a menu or a sheet over a page, XCTest calls the app's own views
+// under it not visible, the web view and the toolbar included, but not the
+// page's elements, which WebKit's content process describes: on the iPhone
+// 17e Simulator (iOS 27.0, WDA 16.15.3, 2026-12-04) Safari's menu for a
+// file input and the file picker it opens left the page's elements listed
+// as visible, under the menu and the picker.
 //
 // app begins every element's path (wdaTreeApp).
 func wdaScreenElements(root *wdaNode, scale float64, w, h int, app string) ([]screen.Element, bool, screen.Rect) {
 	var out []screen.Element
+	var at []walkedEl // where each of out came from
+	var areas []scrollArea
+	var tops []topBar
+	pos := 0           // the next node's position in the walk
 	var kb screen.Rect // the keyboard's frame
 	var over []occluder
 	keyboard := false
-	var walk func(n *wdaNode, path string, inKeyboard, inTabBar bool, said string, depth int)
-	walk = func(n *wdaNode, path string, inKeyboard, inTabBar bool, said string, depth int) {
+	sys := wdaSystemKeys(root)
+	var keys screen.Rect // the box of sys's keys on screen
+	// area is the innermost scroll area n lies in, or -1, and bars its
+	// containers no taller than a bar, outermost first.
+	var walk func(n *wdaNode, path string, inKeyboard, inTabBar, inWeb bool, said string, depth, area int, bars []walkedBar)
+	walk = func(n *wdaNode, path string, inKeyboard, inTabBar, inWeb bool, said string, depth, area int, bars []walkedBar) {
 		if depth > 80 {
 			return
 		}
+		me := pos
+		pos++
 		e := raxFromWDA(n)
 		child := path
 		if depth > 0 {
@@ -192,6 +240,18 @@ func wdaScreenElements(root *wdaNode, scale float64, w, h int, app string) ([]sc
 			}
 		case xcTabBar:
 			inTabBar = true
+		case xcWebView:
+			if !e.Visible {
+				return // a page under a menu or a sheet (see above)
+			}
+			inWeb = true
+		}
+		if sys[n] && !inKeyboard {
+			inKeyboard = true
+			if e.Visible {
+				keyboard = true
+				keys = union(keys, bar)
+			}
 		}
 		if isBar(e.Type, bar, h) {
 			barPath, r := child, bar
@@ -199,7 +259,10 @@ func wdaScreenElements(root *wdaNode, scale float64, w, h int, app string) ([]sc
 				return strings.HasPrefix(el.Path, barPath) || (el.Path == path && el.Bounds == r)
 			}})
 		}
-		if depth > 0 && !inKeyboard && wdaIsElement(bool(n.Accessible), e) {
+		if isTopBar(e.Type, bar, h) {
+			tops = append(tops, topBar{r: bar, area: area})
+		}
+		if depth > 0 && !inKeyboard && wdaIsElement(wdaAccessible(n, e.Type), e) {
 			if r := pixelRect(e.Frame, scale, w, h); !r.Empty() {
 				role, states := raxRole(e, inTabBar)
 				label := raxLabel(e, role)
@@ -211,18 +274,42 @@ func wdaScreenElements(root *wdaNode, scale float64, w, h int, app string) ([]sc
 						Role: role, Label: label, Bounds: r, States: states,
 						Source: screen.SourceTree, Path: path, ID: e.Ident, Content: raxContent(e, role), Hint: raxHint(e, role),
 					})
+					inner := slices.Clone(bars)
+					slices.Reverse(inner)
+					at = append(at, walkedEl{pos: me, area: area, web: inWeb, bars: inner, pad: tapReach(e.Type, scale)})
 					if label != "" {
 						said = norm(label)
 					}
 				}
 			}
 		}
+		kidArea, kidBars := area, bars
+		if !bar.Empty() && !inWeb && isScrollArea(e.Type) {
+			kidArea = len(areas)
+			areas = append(areas, scrollArea{r: bar, up: area})
+		}
+		switch {
+		case bar.Empty():
+		case bar.H <= h/4:
+			kidBars = append(bars[:len(bars):len(bars)], walkedBar{pos: me, area: area, r: bar})
+		default:
+			kidBars = nil
+		}
 		for i := range n.Children {
-			walk(&n.Children[i], child, inKeyboard, inTabBar, said, depth+1)
+			walk(&n.Children[i], child, inKeyboard, inTabBar, inWeb, said, depth+1, kidArea, kidBars)
+		}
+		if kidArea != area {
+			areas[kidArea].end = pos
 		}
 	}
-	walk(root, app, false, false, "", 0)
-	return unoccluded(out, over, int(math.Round(minVisiblePoints*scale))), keyboard, kb
+	walk(root, app, false, false, false, "", 0, -1, nil)
+	if !keys.Empty() {
+		kb = union(kb, keys)
+		over = append(over, occluder{r: keys})
+	}
+	least := int(math.Round(minVisiblePoints * scale))
+	out = inScrollAreas(out, at, areas, tops, h/4, least)
+	return unoccluded(out, over, least), keyboard, kb
 }
 
 // wdaTreeApp names the app a tree is of, from the tree alone, to begin its

@@ -117,8 +117,20 @@ func (g *Gateway) CompanionState(ctx context.Context, deviceID string) (driver.C
 }
 
 // InstallCompanion installs or updates a phone's companion app from the APK
-// bundled with Pinky. Only the person asks for it, from the client.
+// bundled with Pinky. Only the person asks for it, from the client, also
+// while an agent holds the phone. It holds the phone's action lock while it
+// installs, as UpdateCompanion does, so the agent's actions wait for the
+// install rather than reach the app as it is replaced. Reads without an
+// action (phone_observe) do not wait for it. An app signed with another key
+// stays as it is, with driver.ErrNeedsReplace: ReplaceCompanion replaces it
+// once the person confirms.
 func (g *Gateway) InstallCompanion(ctx context.Context, deviceID string) error {
+	d, err := g.device(deviceID)
+	if err != nil {
+		return err
+	}
+	d.act.Lock()
+	defer d.act.Unlock()
 	ci, err := g.companionInstaller(deviceID)
 	if err != nil {
 		return err
@@ -128,6 +140,34 @@ func (g *Gateway) InstallCompanion(ctx context.Context, deviceID string) error {
 	}
 	g.emit(Event{Kind: EventDevices, DeviceID: deviceID})
 	return nil
+}
+
+// ReplaceCompanion is InstallCompanion for the person's Reinstall, once they
+// confirmed it: an app signed with another key is removed, all of its data
+// with it, and the bundled one installed (driver.CompanionReplacer). It holds
+// the phone's action lock as InstallCompanion does. The result says what it
+// did, also with an error: Removed means the app is gone and the new one did
+// not install.
+func (g *Gateway) ReplaceCompanion(ctx context.Context, deviceID string) (driver.CompanionReplace, error) {
+	d, err := g.device(deviceID)
+	if err != nil {
+		return driver.CompanionReplace{}, err
+	}
+	d.act.Lock()
+	defer d.act.Unlock()
+	dev := g.driverOf(d)
+	if dev == nil {
+		return driver.CompanionReplace{}, driver.ErrOffline
+	}
+	cr, ok := dev.(driver.CompanionReplacer)
+	if !ok {
+		return driver.CompanionReplace{}, fmt.Errorf("%s cannot reinstall its companion app: %w", d.name(), driver.ErrUnsupported)
+	}
+	res, err := cr.ReplaceCompanion(ctx)
+	if err == nil || res.Replaced || res.Removed {
+		g.emit(Event{Kind: EventDevices, DeviceID: deviceID})
+	}
+	return res, err
 }
 
 func (g *Gateway) companionInstaller(deviceID string) (driver.CompanionInstaller, error) {

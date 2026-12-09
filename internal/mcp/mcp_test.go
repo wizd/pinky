@@ -474,6 +474,18 @@ func TestStatusLine(t *testing.T) {
 	}
 }
 
+// A wait that ended because the screen changes all the time says so, and is
+// no read made early: its "no change" stands, unlike one settle_ms cut short.
+func TestStatusLineLive(t *testing.T) {
+	s := &screen.Screen{}
+	if got := StatusLine(&gateway.Result{Status: gateway.StatusSettled, DeviceName: "iPhone", Settle: "live", Screen: s}); got != "settled · iPhone · settle: live · no change" {
+		t.Fatal(got)
+	}
+	if got := StatusLine(&gateway.Result{Status: gateway.StatusSettled, DeviceName: "iPhone", Settle: "timeout", Early: true, Screen: s}); got != "settled · iPhone · settle: timeout" {
+		t.Fatal(got)
+	}
+}
+
 func TestRenderReadList(t *testing.T) {
 	result := render(&gateway.Result{
 		Status: gateway.StatusSettled,

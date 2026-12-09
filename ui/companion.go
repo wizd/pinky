@@ -22,9 +22,11 @@ import (
 // older one, gets an Install card on its page. Nothing is installed without
 // the person's click, except that with Update automatically on Pinky
 // updates an older one by itself while the phone is free (companionTick in
-// update.go), and replaces one signed with another key. Its accessibility
-// service is on only while an agent works on the phone: the phone's apps
-// can see it then, and banking apps refuse to sign in next to one.
+// update.go). One signed with another key only a reinstall replaces, which
+// deletes the app's data on the phone: Pinky does that only once the person
+// confirmed it (companionDialog). Its accessibility service is on only
+// while an agent works on the phone: the phone's apps can see it then, and
+// banking apps refuse to sign in next to one.
 
 // companionState is what the client knows of each phone's companion app.
 type companionState struct {
@@ -38,6 +40,16 @@ type companionState struct {
 	// pinky.log's line about it may have scrolled out of the last lines.
 	failure map[string]string
 	later   map[string]bool // phones whose card the person put off
+	// confirm is the phone whose reinstall companionDialog asks the person
+	// to confirm, "" for none; confirmOpen keeps the dialog open.
+	confirm     string
+	confirmOpen bool
+	// reinstalled: phones whose app Pinky reinstalled, which deleted its
+	// data on the phone; their card says so until the person closes it.
+	// removed: phones whose app Pinky removed for a reinstall, its data
+	// with it, and the new one then did not install; their card says so
+	// until an app is back.
+	reinstalled, removed map[string]bool
 	// byHand: phones that refused a companion build over USB, which Pinky
 	// leaves to the person, with the APK to install by hand
 	// (companionByHand); kept in update.json, so Pinky doesn't try the
@@ -170,13 +182,19 @@ func (a *app) setCompanionState(id string, cs driver.CompanionState) {
 	case driver.CompanionOn, driver.CompanionOff, driver.CompanionReady, driver.CompanionManual, driver.CompanionManualOn:
 		a.forgetRefused(id) // installed by hand, or the phone allows installs over USB now
 	}
+	switch cs {
+	case driver.CompanionMissing, driver.CompanionNoAPK:
+	default:
+		delete(a.comp.removed, id) // an app is back, installed by hand say
+	}
 }
 
-// companionByHand offers a phone that refused an install over USB the
+// companionByHand offers a phone that refused an install over USB, or
+// whose app Pinky removed for a reinstall that then did not install, the
 // way to install the app by hand: the APK on this computer, and the
 // README's steps.
 func (a *app) companionByHand(c *mg.Context, d gateway.DeviceView) {
-	if a.refusedUSB(d.Info.ID) {
+	if a.refusedUSB(d.Info.ID) || a.comp.removed[d.Info.ID] {
 		a.companionByHandLinks(c)
 	}
 }
@@ -239,23 +257,41 @@ func (a *app) companionFor(d gateway.DeviceView) driver.CompanionState {
 
 // installCompanion installs or updates the phone's companion app and checks
 // that its service comes on. The phone may ask the person to allow the
-// install, so it can take a while.
-func (a *app) installCompanion(d gateway.DeviceView) {
+// install, so it can take a while. One signed with another key stays as it
+// is, and the person is asked to reinstall it (askReinstall).
+func (a *app) installCompanion(d gateway.DeviceView) { a.setUpCompanion(d, false) }
+
+// replaceCompanion is installCompanion for the reinstall the person
+// confirmed (companionDialog): one signed with another key is removed, all
+// of its data on the phone with it, and the bundled one installed, once
+// the phone took the bundled one over USB (driver.CompanionReplacer).
+func (a *app) replaceCompanion(d gateway.DeviceView) { a.setUpCompanion(d, true) }
+
+// setUpCompanion is installCompanion, and with replace replaceCompanion.
+func (a *app) setUpCompanion(d gateway.DeviceView, replace bool) {
 	ci, ok := a.api.(companionInstaller)
+	cr, canReplace := a.api.(companionReplacer)
 	st := &a.comp
 	id, name := d.Info.ID, d.Info.Name
-	if !ok || !st.installing[id].IsZero() {
+	if !ok || replace && !canReplace || !st.installing[id].IsZero() {
 		return
 	}
 	st.installing[id] = time.Now()
 	delete(st.err, id)
 	delete(st.failure, id)
-	// One signed with the old public key gets replaced: say so after.
-	replacing := st.state[id] == driver.CompanionPublicKey
+	// The app Pinky removed for a reinstall that did not install had its
+	// data deleted then: installing it now completes that reinstall.
+	removed := st.removed[id]
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 5*time.Minute)
 		defer cancel()
-		err := ci.InstallCompanion(ctx, id)
+		var res driver.CompanionReplace
+		var err error
+		if replace {
+			res, err = cr.ReplaceCompanion(ctx, id)
+		} else {
+			err = ci.InstallCompanion(ctx, id)
+		}
 		// Only this wait running out means the install did not finish: a
 		// shorter wait inside it (the service's) says so itself.
 		timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
@@ -278,18 +314,90 @@ func (a *app) installCompanion(d gateway.DeviceView) {
 					a.runCheckup(*dv)
 				}
 			}
-			if err != nil {
+			// The data went with the old app: the phone's card says so until
+			// the person closes it, in place of a toast they might miss.
+			reinstalled := res.Replaced || removed && err == nil
+			switch {
+			case res.Removed:
+				st.removed[id] = true
+			case reinstalled:
+				delete(st.removed, id)
+				st.reinstalled[id] = true
+			}
+			switch {
+			case errors.Is(err, driver.ErrNewerElsewhere):
+				// Newer than the bundled build and signed with another key:
+				// nothing replaces it, and Pinky removed nothing. Its card
+				// says how the person switches (companionCard), also where
+				// the state read before the install was older.
+				if serr != nil {
+					a.setCompanionState(id, driver.CompanionNewerElsewhere)
+				}
+			case errors.Is(err, driver.ErrNeedsReplace):
+				// Signed with another key: only a reinstall, which deletes
+				// the app's data, replaces it, so the person decides. The
+				// driver put that in pinky.log, as it does for every
+				// install.
+				a.askReinstall(id)
+			case err != nil:
 				st.err[id] = companionError(err, a.chk.family[id], timedOut)
 				st.failure[id] = err.Error()
-				return
+			case !reinstalled && replace && res.From != "":
+				// The person confirmed a reinstall, which would have deleted
+				// the app's data, and the app took the bundled build in place
+				// after all (its certificate showed the bundled key), or had
+				// it already: nothing was removed, which the toast says.
+				a.toasts = append(a.toasts, locales.CompanionKeptToast(name))
+			case !reinstalled:
+				a.toasts = append(a.toasts, locales.CompanionOnToast(name))
 			}
-			if replacing {
-				a.toasts = append(a.toasts, locales.UpdateCompanionReplacedToast(name))
-				return
-			}
-			a.toasts = append(a.toasts, locales.CompanionOnToast(name))
 		})
 	}()
+}
+
+// needsReinstall reports whether a phone's companion app is signed with
+// another key than the bundled one, which only a reinstall replaces.
+func (a *app) needsReinstall(id string) bool {
+	cs := a.comp.state[id]
+	return cs == driver.CompanionPublicKey || cs == driver.CompanionSignedElsewhere
+}
+
+// canReinstall reports whether Pinky offers to reinstall a phone's
+// companion app. Not on a phone that refused an install over USB: the
+// new app might not install once the old one is gone, so Pinky removes
+// nothing there, and the person reinstalls it by hand.
+func (a *app) canReinstall(id string) bool {
+	_, ok := a.api.(companionReplacer)
+	return ok && !a.refusedUSB(id)
+}
+
+// askReinstall asks the person to confirm the reinstall of a phone's
+// companion app (companionDialog), where Pinky offers it.
+func (a *app) askReinstall(id string) {
+	if a.canReinstall(id) {
+		a.comp.confirm, a.comp.confirmOpen = id, true
+	}
+}
+
+// companionDialog asks the person to confirm a reinstall of the companion
+// app, which deletes its data on the phone.
+func (a *app) companionDialog(c *mg.Context) {
+	st := &a.comp
+	if st.confirm == "" {
+		return
+	}
+	d := a.device(st.confirm)
+	if d == nil {
+		st.confirm, st.confirmOpen = "", false // the phone went meanwhile
+		return
+	}
+	if mg.AlertDialog(c.Key("companion-reinstall"), &st.confirmOpen, locales.CompanionReinstallConfirmTitle(d.Info.Name),
+		locales.CompanionReinstallConfirmMessage(), locales.CompanionReinstallCancel(), locales.CompanionReinstall()) == 1 {
+		a.replaceCompanion(*d)
+	}
+	if !st.confirmOpen {
+		st.confirm = ""
+	}
 }
 
 // companionError says why installing the companion app failed and what to
@@ -338,8 +446,8 @@ func companionError(err error, family string, timedOut bool) string {
 	return locales.CompanionErrOther(msg)
 }
 
-// companionCard offers to install, update or turn on the companion app on
-// a phone's page.
+// companionCard offers to install, update, reinstall or turn on the
+// companion app on a phone's page.
 func (a *app) companionCard(c *mg.Context, d gateway.DeviceView) {
 	st := &a.comp
 	id := d.Info.ID
@@ -348,24 +456,55 @@ func (a *app) companionCard(c *mg.Context, d gateway.DeviceView) {
 	// phone asking anything.
 	auto := a.companionUpdating(id)
 	busy := !st.installing[id].IsZero() || auto
+	if st.reinstalled[id] && !busy {
+		a.companionReinstalledCard(c, d)
+	}
 	if st.later[id] && !busy {
 		return
 	}
-	title, body, action, actionLabel, extra := "", "", "", "", ""
+	title, body, action, actionLabel := "", "", "", ""
+	var extra []string
+	reinstall, showErr := false, true
 	switch cs {
 	case driver.CompanionMissing:
 		title, action = locales.CompanionInstallTitle(), locales.CompanionInstall()
 		actionLabel = locales.CompanionInstallLabel(d.Info.Name)
 		body = locales.CompanionInstallBody(d.Info.Name)
-	case driver.CompanionOutdated, driver.CompanionPublicKey:
+		if st.removed[id] {
+			// Pinky removed it for a reinstall, and the new one did not
+			// install: the error below says why.
+			title, body = locales.CompanionRemovedTitle(), locales.CompanionRemovedBody()
+		}
+	case driver.CompanionOutdated:
 		title, action = locales.CompanionUpdateTitle(), locales.CompanionUpdate()
 		actionLabel = locales.CompanionUpdateLabel(d.Info.Name)
 		body = locales.CompanionUpdateBody()
+		if line := a.companionAutoLine(id); line != "" {
+			extra = append(extra, line)
+		}
+	case driver.CompanionPublicKey, driver.CompanionSignedElsewhere:
+		// Signed with another key: only a reinstall, which deletes the
+		// app's data, replaces it, once the person confirms it.
+		title, body = locales.CompanionReinstallTitle(), locales.CompanionSignedElsewhereBody()
 		if cs == driver.CompanionPublicKey {
-			// Why this update matters: anyone could sign one of the old.
+			// Why it matters: anyone could sign an update of the old one.
 			body = locales.CompanionPublicKeyBody()
 		}
-		extra = a.companionAutoLine(id)
+		extra = append(extra, locales.CompanionReinstallDeletes())
+		if a.canReinstall(id) {
+			reinstall, action, actionLabel = true, locales.CompanionReinstall(), locales.CompanionReinstallLabel(d.Info.Name)
+		} else if a.refusedUSB(id) {
+			// Its error would say to try again, which Pinky does not
+			// offer here: this says what to do instead.
+			extra, showErr = append(extra, locales.CompanionReinstallRefusedUSB()), false
+		}
+	case driver.CompanionNewerElsewhere:
+		// Signed with another key and newer than the bundled build: Android
+		// refuses an older build before any other check, so not even a
+		// reinstall can show that the phone takes Pinky's, and Pinky removes
+		// nothing. The body says how the person switches; an Install that
+		// ended here would only say the same again.
+		title, body, showErr = locales.CompanionNewerElsewhereTitle(), locales.CompanionNewerElsewhereBody(), false
 	case driver.CompanionOff:
 		title, action = locales.CompanionTurnOnTitle(), locales.CompanionTurnOn()
 		actionLabel = locales.CompanionTurnOnLabel(d.Info.Name)
@@ -375,7 +514,7 @@ func (a *app) companionCard(c *mg.Context, d gateway.DeviceView) {
 		// can, on the phone. The body says why, which the error of an
 		// Install that ended here would say again.
 		title, body = locales.CompanionManualTitle(), locales.CompanionManualBody()
-		extra = companionManualWhere(a.chk.family[id])
+		extra, showErr = []string{companionManualWhere(a.chk.family[id])}, false
 	default:
 		if !busy {
 			return // on, ready, unknown, or no app to install (or none this Android can take)
@@ -395,8 +534,10 @@ func (a *app) companionCard(c *mg.Context, d gateway.DeviceView) {
 		if body != "" && !busy {
 			mg.Text(c, body).FontSize(fsSmall).TextColor(p.ink2).LineHeight(1.4)
 		}
-		if extra != "" && !busy {
-			mg.Text(c, extra).FontSize(fsSmall).TextColor(p.ink2)
+		if !busy {
+			for _, line := range extra {
+				mg.Text(c, line).FontSize(fsSmall).TextColor(p.ink2).LineHeight(1.4)
+			}
 		}
 		if auto {
 			mg.Progress(c, -1).FillWidth().Label(locales.CompanionUpdatingLabel())
@@ -413,13 +554,17 @@ func (a *app) companionCard(c *mg.Context, d gateway.DeviceView) {
 			}
 			return
 		}
-		if msg := st.err[id]; msg != "" && cs != driver.CompanionManual {
+		if msg := st.err[id]; msg != "" && showErr {
 			mg.Text(c, msg).FontSize(fsSmall).TextColor(p.red).Role(mg.RoleStatus)
 		}
 		a.companionByHand(c, d)
 		mg.Row(c).Gap(12).AlignItems(mg.Center).Margin(4, 0, 0, 0).Children(func() {
 			if action != "" && button(c, action, btnOpt{kind: btnPrimary}).Label(actionLabel).Clicked() {
-				a.installCompanion(d)
+				if reinstall {
+					a.askReinstall(id)
+				} else {
+					a.installCompanion(d)
+				}
 			}
 			if quietButton(c, locales.CompanionNotNow()).Clicked() {
 				st.later[id] = true
@@ -428,6 +573,27 @@ func (a *app) companionCard(c *mg.Context, d gateway.DeviceView) {
 		if action != "" {
 			mg.Text(c, a.allowHint(id)).FontSize(fsCaption).TextColor(p.ink3)
 		}
+	})
+}
+
+// companionReinstalledCard says that Pinky reinstalled the app on a phone,
+// which deleted its data there, until the person closes it.
+func (a *app) companionReinstalledCard(c *mg.Context, d gateway.DeviceView) {
+	id := d.Info.ID
+	p := pal(c)
+	title := locales.CompanionReplacedTitle()
+	mg.Column(c.Key("companion-reinstalled-"+id)).Padding(14).Radius(12).Background(p.bg2).Border(1, p.line).Gap(8).
+		Label(title).Children(func() {
+		mg.Row(c).Gap(8).AlignItems(mg.Center).Children(func() {
+			mg.Icon(c, icAndroid).FontSize(iconBody).TextColor(p.ink2)
+			mg.Text(c, title).FontSize(fsHeadline).FontWeight(fwSemibold).Grow(1).MinWidth(0)
+		})
+		mg.Text(c, locales.CompanionReplacedBody()).FontSize(fsSmall).TextColor(p.ink2).LineHeight(1.4).Role(mg.RoleStatus)
+		mg.Row(c).Margin(4, 0, 0, 0).Children(func() {
+			if button(c, locales.CompanionReplacedDismiss(), btnOpt{}).Clicked() {
+				delete(a.comp.reinstalled, id)
+			}
+		})
 	})
 }
 
@@ -474,6 +640,10 @@ func companionLine(cs driver.CompanionState) string {
 		return locales.CompanionLineOutdated()
 	case driver.CompanionPublicKey:
 		return locales.CompanionLinePublicKey()
+	case driver.CompanionSignedElsewhere:
+		return locales.CompanionLineSignedElsewhere()
+	case driver.CompanionNewerElsewhere:
+		return locales.CompanionLineNewerElsewhere()
 	case driver.CompanionNoAPK:
 		return locales.CompanionLineNoAPK()
 	case driver.CompanionOldAndroid:

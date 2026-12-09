@@ -211,6 +211,8 @@ func normKey(k any) any {
 
 func toInt(v any) int {
 	switch x := v.(type) {
+	case int: // a key normKey made comparable
+		return x
 	case uint64:
 		return int(x)
 	case int64:

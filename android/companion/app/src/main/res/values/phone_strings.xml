@@ -193,6 +193,7 @@
     <string name="phone_check_no_model">Choose a model first.</string>
     <string name="phone_check_no_key">Add an API key first.</string>
     <string name="phone_check_bad_key">The service didn\'t accept the API key. Check that it is a key of this service.</string>
+    <string name="phone_check_forbidden">The service refused the request. Check that this key may use this model, and that the service takes requests from your region and network: some services don\'t serve every country.</string>
     <string name="phone_check_no_credit">The service says the account has no credit left. Top it up on the service\'s site.</string>
     <string name="phone_check_not_found">The service doesn\'t know this model or address. Check the model\'s name and the API address.</string>
     <string name="phone_check_busy">The service is busy or limited the request. Try again in a moment.</string>
@@ -510,4 +511,23 @@
     <string name="phone_memory_drop">Don\'t</string>
     <string name="phone_memory_kept">Remembered</string>
     <string name="phone_memory_dropped">Not remembered</string>
+
+    <!-- Settings: agents on this phone (LocalAgents), and the pill while one works. -->
+    <string name="phone_section_agents">Agents on this phone</string>
+    <string name="phone_agents">Let agents connect</string>
+    <string name="phone_agents_desc">For an agent that runs on this phone, such as Claude Code in Termux.</string>
+    <string name="phone_agents_confirm_title">Let agents on this phone use Pinky?</string>
+    <string name="phone_agents_confirm_message">An agent that runs on this phone, such as Claude Code in Termux, can then connect to Pinky with the command you copy here. Pinky asks you before each new agent, and your rules and approvals apply to it. Allow is remembered: Pinky then lets an agent of that name connect without asking again, even after a new token. Other apps on this phone can reach Pinky too, but get nothing without the token.</string>
+    <string name="phone_agents_turn_on">Turn On</string>
+    <string name="phone_agents_copy">Copy command for Claude Code</string>
+    <string name="phone_agents_copy_desc">Paste it in Termux. It holds the token: keep it to yourself.</string>
+    <string name="phone_agents_copied">Copied</string>
+    <string name="phone_agents_new_token">New token</string>
+    <string name="phone_agents_new_token_desc">Agents that use the old token are disconnected.</string>
+    <string name="phone_agents_new_token_done">New token made. Copy the command again.</string>
+    <!-- %1$s is the error, such as "address already in use". -->
+    <string name="phone_agents_err">Couldn\'t start: %1$s</string>
+    <string name="phone_agents_failed">Couldn\'t change this. Try again.</string>
+    <!-- Short: %1$s is the agent's name, such as "Claude Code". -->
+    <string name="phone_pill_agent">%1$s is using the phone</string>
 </resources>

@@ -131,6 +131,15 @@ func hasPrefixAny(s string, prefixes []string) bool {
 	return false
 }
 
+func hasSuffixAny(s string, suffixes []string) bool {
+	for _, x := range suffixes {
+		if strings.HasSuffix(s, x) {
+			return true
+		}
+	}
+	return false
+}
+
 func containsAny(s string, subs []string) bool {
 	for _, x := range subs {
 		if strings.Contains(s, x) {
@@ -424,21 +433,96 @@ func looksLikeURL(s string) bool {
 	return !strings.ContainsAny(s, " \t") && domainRe.MatchString(s)
 }
 
-// IsSearchField reports whether an input is a search box, by its label or
-// resource id.
+// IsSearchField reports whether an input is a search box: its name says
+// that search is what it is for (namesSearch), or its resource id names
+// search (idNamesSearch). Its name is fieldName: its label, or its
+// placeholder once it holds text, but not the text typed into it. What
+// someone typed says nothing about the field: a chat's compose field that
+// holds "Did you find it?" stays one, whose Enter sends the message, and a
+// search box that only its placeholder names stays one once the agent has
+// typed into it (GitHub issue #269). Nor does a search word elsewhere in
+// its name: "Message #find-a-job", a channel's compose field, sends.
 func IsSearchField(e *screen.Element) bool {
 	if e == nil {
 		return false
 	}
-	text := strings.ToLower(e.Label + " " + e.ID)
-	return containsAny(text, searchWords)
+	return namesSearch(fieldName(e)) || idNamesSearch(e.ID)
+}
+
+// mentionRe matches a channel or someone a name mentions, up to the next
+// space: "#find-a-job", "@sam".
+var mentionRe = regexp.MustCompile(`[#＃@＠]\S*`)
+
+// namesSearch reports whether a field's name says that search is what the
+// field is for: a search word where the name's language puts what a field
+// does, once the channels and people it mentions are left out (mentionRe).
+// That is:
+//
+//   - first: "Search", "Search messages", "Find in conversation", "Buscar",
+//     "搜索本地或网络结果", "검색어를 입력하세요";
+//   - last, in Japanese and Korean: "YouTube を検索", "채팅방 검색";
+//   - in Chinese, last after 在 ("在微信中搜索"), or anywhere after a
+//     prompt to type ("请输入搜索内容", "输入关键词搜索"). Elsewhere it may
+//     end the name of a group a compose field sends to ("发送给 专利检索").
+//
+// A search word anywhere else does not count: in the channel or person a
+// compose field names ("Message #search-team", "Message Findlay Smith"),
+// or in a field that does more than search ("Ask Meta AI or Search"). Enter
+// in such a field asks once more, which costs less than a message sent
+// without asking.
+func namesSearch(name string) bool {
+	name = strings.TrimSpace(mentionRe.ReplaceAllString(name, " "))
+	if name == "" {
+		return false
+	}
+	if isSearchLabel(name) {
+		return true
+	}
+	if ws := tokenize(name); len(ws) > 0 && searchWords[ws[0]] {
+		return true
+	}
+	if !hasCJK(name) {
+		return false
+	}
+	core := cjkCore(name)
+	if hasPrefixAny(core, cjkSearchWords) || hasSuffixAny(core, []string{"検索", "검색"}) ||
+		(strings.HasPrefix(core, "在") && hasSuffixAny(core, cjkSearchWords)) {
+		return true
+	}
+	for _, p := range cjkTypePrompts {
+		if rest, ok := strings.CutPrefix(core, p); ok && containsAny(rest, cjkSearchWords) {
+			return true
+		}
+	}
+	return false
+}
+
+// idNamesSearch reports whether a field's resource id or identifier names
+// search: one of its words (identifierWords) is a search word ("query",
+// "search_src_text"), or has "search" in it ("searchbox", "edtsearch") and
+// is no "research". An Android id's package, before ":id/", names the app
+// and not the field: in "com.google.android.googlequicksearchbox" every
+// field would be a search box.
+func idNamesSearch(id string) bool {
+	if _, after, ok := strings.Cut(id, ":id/"); ok {
+		id = after
+	}
+	for _, w := range identifierWords(id) {
+		if searchWords[w] || (strings.Contains(w, "search") && !strings.Contains(w, "research")) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsSearchBox reports whether a text field typed into is a search box:
 // target, the field, reads as one (IsSearchField) or sits where a search
 // box does (searchBoxByPlace), or, when the screen shows no field with
 // focus (target nil), the field is one the app draws itself and the
-// screen shows a search box at its top (impliedSearchBox).
+// screen shows a search box at its top (impliedSearchBox). It decides
+// where read-only may type, not whether Enter sends: Enter in a box known
+// only by its place or its drawn placeholder still sends (see detect's
+// OpType).
 func IsSearchBox(target *screen.Element, s *screen.Screen) bool {
 	if target != nil {
 		return IsSearchField(target) || searchBoxByPlace(target, s)
@@ -458,12 +542,20 @@ func IsSearchBox(target *screen.Element, s *screen.Screen) bool {
 //   - it is one line high and sits in the top quarter of the screen, where
 //     apps put their search box; a chat's or a comment's compose field
 //     sits at the bottom, above the keyboard;
-//   - on its row, a "Search" button or text ("搜索", "検索"), or a button
-//     whose resource id names search (a magnifier icon); or, anywhere on
-//     the screen, a search page's heading: "历史搜索", "Recent searches".
+//   - on its row, and not inside it, a "Search" button or text ("搜索",
+//     "検索"), a button whose resource id names search (a magnifier icon),
+//     or a button that says only that it closes search ("Close search",
+//     "关闭搜索", "検索を閉じる"; closesSearch); or, anywhere on the screen,
+//     a text that is all of a search page's heading: "历史搜索", "Recent
+//     searches", "Recent mail searches" (isSearchHeading); or, in the
+//     field, a text that reads as a search box's name: its placeholder,
+//     which the app draws on its own (isSearchPlaceholder). Proton Mail's
+//     search box names nothing; "Close search" beside it and "Recent mail
+//     searches" below say what it is (GitHub issue #281).
 //
 // A "Send" or "Post" button beside a field at the top does not count, nor
-// do search words in a message's text.
+// does a bare "Close" or "Cancel", nor do search words in a message's text
+// ("I cleared my recent mail searches").
 func searchBoxByPlace(target *screen.Element, s *screen.Screen) bool {
 	if target == nil || s == nil || s.Height <= 0 || target.Bounds.Empty() || !isInput(target) ||
 		IsCredentialField(target) || hasCurrency(target.Label) || hasCurrency(target.Content) {
@@ -486,11 +578,23 @@ func searchBoxByPlace(target *screen.Element, s *screen.Screen) bool {
 			continue
 		}
 		if isSearchHeading(e.Label) ||
-			sameRow(b, e.Bounds) && !overlaps(b, e.Bounds) && isSearchButton(e) {
+			sameRow(b, e.Bounds) && !overlaps(b, e.Bounds) && (isSearchButton(e) || closesSearch(e)) ||
+			isSearchPlaceholder(b, e) {
 			signal = true
 		}
 	}
 	return signal
+}
+
+// isSearchPlaceholder reports whether e, no text field, is the placeholder
+// of the field at b that the app draws as a text of its own: a text that
+// lies in the field and reads as a search box's name (IsSearchField).
+// WeChat's search box on iPhone names nothing, and its placeholder,
+// "搜索本地或网络结果", comes as a text over it (GitHub issue #269). A
+// button or link in a field is no placeholder.
+func isSearchPlaceholder(b screen.Rect, e *screen.Element) bool {
+	return e.Role != screen.RoleButton && e.Role != screen.RoleLink &&
+		b.Contains(e.Bounds.Center()) && IsSearchField(e)
 }
 
 // searchBoxMaxHeight bounds a one-line field: at most an eighth of the
@@ -516,11 +620,41 @@ var cjkSearchLabels = []string{"搜索", "搜尋", "搜", "搜一搜", "检索",
 var searchLabelWords = words("search", "find", "buscar", "rechercher", "suchen", "pesquisar", "cerca", "cercare",
 	"поиск", "найти", "искать")
 
-// searchHeadings head a search page's history and suggestions.
+// searchHeadings head a search page's history and suggestions. English
+// ones such as "Recent searches" follow searchHeadingStarts instead.
 var searchHeadings = []string{
 	"历史搜索", "搜索历史", "最近搜索", "搜索发现", "热门搜索", "大家都在搜", "猜你想搜",
 	"歷史搜尋", "搜尋紀錄", "最近搜尋", "熱門搜尋", "検索履歴", "最近の検索", "最近検索した項目", "최근 검색어",
-	"recent searches", "search history", "recent search", "popular searches", "trending searches",
+	"search history", "recent search",
+}
+
+// searchHeadingStarts start an English heading of a search page's history
+// or suggestions that ends in "searches", with at most maxHeadingTopic
+// words between that say what was searched (isSearchHeading): "Recent
+// searches", "Recent mail searches" (Proton Mail's, GitHub issue #281),
+// "Trending video searches".
+var searchHeadingStarts = words("recent", "popular", "trending", "previous")
+
+// maxHeadingTopic bounds the words between one of searchHeadingStarts and
+// "searches" in a heading.
+const maxHeadingTopic = 2
+
+// closeSearchPhrases and cjkCloseSearchLabels are labels of a button that
+// closes search and says nothing more (closesSearch), in the languages of
+// searchLabelWords and cjkSearchLabels.
+var closeSearchPhrases = phrases(
+	"close search", "exit search", "cancel search",
+	"cerrar búsqueda", "cancelar búsqueda", "salir de la búsqueda",
+	"fermer la recherche", "annuler la recherche", "quitter la recherche",
+	"suche schließen", "suche beenden", "suche abbrechen",
+	"fechar pesquisa", "cancelar pesquisa", "sair da pesquisa",
+	"chiudi ricerca", "annulla ricerca", "esci dalla ricerca",
+	"закрыть поиск", "отменить поиск", "выйти из поиска",
+)
+
+var cjkCloseSearchLabels = []string{
+	"关闭搜索", "取消搜索", "退出搜索", "關閉搜尋", "關閉搜索", "取消搜尋", "退出搜尋",
+	"検索を閉じる", "検索をキャンセル", "検索を終了", "검색 닫기", "검색 취소", "검색 종료",
 }
 
 // isSearchButton reports whether e, on a text field's row, searches: its
@@ -564,7 +698,11 @@ func isSearchLabel(label string) bool {
 	return len(ws) == 1 && searchLabelWords[ws[0]]
 }
 
-// isSearchHeading reports whether a label is a search page's heading.
+// isSearchHeading reports whether a label is all of a search page's
+// heading: one of searchHeadings, or one of searchHeadingStarts, at most
+// maxHeadingTopic words and "searches" ("Recent mail searches"). A text
+// that says more, as a message does ("I cleared my recent mail searches"),
+// is none.
 func isSearchHeading(label string) bool {
 	l := strings.ToLower(strings.TrimSpace(label))
 	if hasCJK(l) {
@@ -575,6 +713,33 @@ func isSearchHeading(label string) bool {
 			h = cjkCore(h)
 		}
 		if l == h {
+			return true
+		}
+	}
+	ws := tokenize(label)
+	return len(ws) >= 2 && len(ws) <= maxHeadingTopic+2 && searchHeadingStarts[ws[0]] && ws[len(ws)-1] == "searches"
+}
+
+// closesSearch reports whether e, a button or an icon, closes search and
+// says nothing more: "Close search", "Exit search", "Cancel search",
+// "关闭搜索", "検索を閉じる". A text that says so is no button, and a bare
+// "Close" or "Cancel" may close anything.
+func closesSearch(e *screen.Element) bool {
+	if e.Role != screen.RoleButton && e.Role != screen.RoleImage {
+		return false
+	}
+	if hasCJK(e.Label) {
+		core := cjkCore(e.Label)
+		for _, l := range cjkCloseSearchLabels {
+			if core == cjkCore(l) {
+				return true
+			}
+		}
+		return false
+	}
+	ws := tokenize(e.Label)
+	for _, p := range closeSearchPhrases {
+		if len(p) == len(ws) && equalWords(ws, p) {
 			return true
 		}
 	}
@@ -857,12 +1022,21 @@ func detect(in Input, cats []string) []Kind {
 			}
 		}
 	case OpType:
-		// A line break may press Enter, which sends in many chat apps.
+		// A line break may press Enter, which sends in many chat apps. Only
+		// a field that names itself a search box (IsSearchField) sends
+		// nothing. One known as a search box only by where it sits or by the
+		// placeholder drawn over it (searchBoxByPlace, isSearchPlaceholder:
+		// WeChat's search on iPhone) still sends, though read-only may type
+		// into it (IsSearchBox): else a chat's compose field with a text that
+		// names search lying over it would send a message without asking.
+		// Where sending asks, that costs one more question in such a box, and
+		// read-only refuses Enter there; WeChat shows results as one types.
 		submit := in.Submit || strings.ContainsAny(in.Text, "\n\r")
 		if submit && (has(CatMessaging) || has(CatSocial)) && !IsSearchField(t) {
 			add(SendMessage)
 		}
 	case OpKey:
+		// Enter sends as a typed line break does, above.
 		if in.Key == "enter" && (has(CatMessaging) || has(CatSocial)) && !IsSearchField(t) {
 			add(SendMessage)
 		}

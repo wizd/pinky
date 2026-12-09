@@ -13,22 +13,30 @@ type CompanionUpdate struct {
 	// Updated is false when the phone already had the bundled build or a
 	// newer one.
 	Updated bool
-	// Replaced: the installed app was signed with another key, so it was
-	// removed and the bundled one installed in its place. OldPublicKey: that
-	// key was the public one every build was signed with until 2026-11-08,
-	// with which anyone could sign an update of it.
+	// Replaced and OldPublicKey are always false: an update no longer
+	// replaces an app signed with another key, which only a reinstall the
+	// person confirms does (CompanionReplacer, CompanionReplace). Until
+	// 2026-12-06 an update removed such an app, with its data, and installed
+	// the bundled one in its place (Replaced), saying whether its key was
+	// the public one of the builds until 2026-11-08 (OldPublicKey).
 	Replaced, OldPublicKey bool
 	// ServiceOn: the app's accessibility service is on afterwards. An
-	// update leaves it off: it comes on while an agent works on the phone.
+	// update leaves it off, as the end of a task does: it comes on while an
+	// agent works on the phone. What the end of a task leaves on, such as
+	// a service Pinky on the phone keeps on (on-phone mode), stays on.
 	ServiceOn bool
 }
 
 // CompanionUpdater updates an installed companion app without asking the
 // person, for automatic updates while the phone is free. Unlike
 // CompanionInstaller it never installs an app that is not there and never
-// turns the service on; an app signed with another key is replaced. It
-// refuses with ErrNeedsPerson when the phone would ask its owner (Google
-// Play Protect checks installs over USB).
+// turns the service on. It refuses with ErrNeedsPerson when the phone would
+// ask its owner (Google Play Protect checks installs over USB), and with
+// ErrNeedsReplace, unchanged, when the app is signed with another key: only
+// a reinstall, which deletes the app's data, replaces that, and only the
+// person decides on it (CompanionReplacer); with ErrNewerElsewhere,
+// unchanged, when the app is also newer than the bundled build
+// (CompanionNewerElsewhere).
 type CompanionUpdater interface {
 	UpdateCompanion(ctx context.Context) (CompanionUpdate, error)
 }

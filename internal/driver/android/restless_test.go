@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/DIYgod/pinky/internal/driver"
 	"github.com/DIYgod/pinky/internal/driver/android/adb"
@@ -247,5 +248,14 @@ func TestObserveRestlessCompanion(t *testing.T) {
 	}
 	if !d.companionInUse() {
 		t.Error("the companion is not on after the restless read")
+	}
+}
+
+// The first line of what uiautomator said is cut on a character.
+func TestADumpErrorKeepsWholeCharacters(t *testing.T) {
+	for _, pad := range []string{"", "a", "ab"} {
+		if s := firstLine([]byte(pad + strings.Repeat("中", 100))); !utf8.ValidString(s) {
+			t.Errorf("the line ends in half a character: %q", s)
+		}
 	}
 }

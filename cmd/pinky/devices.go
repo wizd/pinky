@@ -76,7 +76,11 @@ func runDevices(args []string) error {
 		if *fake {
 			providers, _ = demo.World()
 		} else {
-			providers = realProviders(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+			// What the providers log is for the app's log; this command
+			// says what a missing tool means itself, below, on the same
+			// stream. The iOS provider's hint at start-up would otherwise
+			// come twice, once timestamped and once as "ios: …".
+			providers = realProviders(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -148,11 +152,16 @@ func devicesJSON(w io.Writer, devs []gateway.DeviceView) error {
 
 // statusColumn is a phone's STATUS: its status line, then the driver's
 // detail when the phone is not online, unless the line already ends with
-// it (the gateway's "Offline · <detail>").
+// it (the gateway's "Offline · <detail>"), or, for an offline phone with
+// nothing more to say, when Pinky last had it connected, as its page in
+// the app says (gateway.DeviceView.LastSeen).
 func statusColumn(d gateway.DeviceView) string {
 	line := d.StatusLine
 	if d.Info.Detail != "" && d.Info.State != driver.StateOnline && !strings.HasSuffix(line, d.Info.Detail) {
 		line += " · " + d.Info.Detail
+	}
+	if line == "Offline" && !d.LastSeen.IsZero() {
+		line += " · last connected " + d.LastSeen.Local().Format("Jan 2 15:04")
 	}
 	return line
 }
@@ -184,15 +193,29 @@ func runNeeds(args []string) error {
 	return w.Flush()
 }
 
+// decideDecisions are the words `pinky decide` answers a need with, and the
+// decision each one sends: `allow` is the one the app offers as Allow.
+var decideDecisions = map[string]gateway.Decision{
+	"allow":        gateway.AllowOnce,
+	"allow_task":   gateway.AllowTask,
+	"allow_always": gateway.AllowAlways,
+	"deny":         gateway.Deny,
+	"take_over":    gateway.TakeOver,
+}
+
 // runDecide answers a need. The gateway accepts it only when it runs fake
 // phones; real approvals happen in the app.
 func runDecide(args []string) error {
 	if len(args) < 2 {
-		return errors.New("usage: pinky decide <need-id> allow|allow_task|allow_always|deny|take_over [note]")
+		return &exitError{code: 2, err: errors.New("needs a request and a decision: pinky decide <need-id> allow|allow_task|allow_always|deny|take_over [note]")}
 	}
-	d := gateway.Decision(args[1])
-	if args[1] == "allow" {
-		d = gateway.AllowOnce
+	// The word is checked before the gateway is looked for: as it was, a
+	// typo read as "no gateway running", and with a gateway as its "unknown
+	// decision", which names no word to pick instead. A word `pinky decide`
+	// does not take is a usage error, as in the other commands: 2.
+	d, ok := decideDecisions[args[1]]
+	if !ok {
+		return &exitError{code: 2, err: fmt.Errorf("%q is not a decision: use allow, allow_task, allow_always, deny or take_over", args[1])}
 	}
 	ctl, err := control()
 	if err != nil {

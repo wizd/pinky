@@ -141,6 +141,9 @@ func TestWDAOCRPictureTurnedAway(t *testing.T) {
 // as a calendar widget's weekdays, pass for a keyboard's keys. The read
 // names the home screen, whose tree says whether a keyboard shows.
 func TestWDAHomeScreenViewService(t *testing.T) {
+	// Settings, at the end, lists nothing as it comes to the front: its
+	// read waits this long for it (wda_start.go).
+	startTimes(t, 50*time.Millisecond, 50*time.Millisecond, 10*time.Millisecond)
 	var app, tree atomic.Value // activeAppInfo's answer ("" fails it), /source's tree
 	f := &fakeWDA{png: jpegBytes(t, 10, 20, color.White)}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

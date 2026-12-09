@@ -643,10 +643,11 @@ func (d *Device) waitValue(ctx context.Context, field *axpObject, done func(stri
 }
 
 // raxNow returns the remoteAXService session if it is connected, without
-// connecting: typing must not wait for a dial.
+// connecting: typing must not wait for a dial, nor for svcMu, which the
+// inspector's holds.
 func (d *Device) raxNow() (*raxSession, error) {
-	d.svcMu.Lock()
-	defer d.svcMu.Unlock()
+	d.axMu.Lock()
+	defer d.axMu.Unlock()
 	if d.rax != nil && d.rax.alive() {
 		return d.rax, nil
 	}

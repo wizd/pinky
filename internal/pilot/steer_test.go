@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -257,6 +259,94 @@ func TestContinue(t *testing.T) {
 	}
 	if r.header.Get("Authorization") != "Bearer "+testKey {
 		t.Fatalf("no key: %v", r.header)
+	}
+}
+
+// The person continues a task with passages of Pinky's reply they quoted:
+// the passages go in their message, each in a <quote> of its own before
+// their words, and with the message's step, apart from their words. A
+// message may be only quotes.
+func TestContinueQuoting(t *testing.T) {
+	h := newHarness(t)
+	finish := func(id, summary string) func(string, *http.Request) any {
+		return func(string, *http.Request) any {
+			return message("tool_use", 100, use(id, finishName, map[string]any{"outcome": "done", "summary": summary}))
+		}
+	}
+	h.api.turns = []func(string, *http.Request) any{
+		finish("f1", "Battery at 12%. Wi-Fi is off."),
+		finish("f2", "Wi-Fi is off to save power."),
+		finish("f3", "Turned Wi-Fi on."),
+	}
+	// What waits for the model as each stretch starts, which the person
+	// could still edit or withdraw.
+	var mu sync.Mutex
+	var pending []Message
+	h.r.opt.Key = func(context.Context, string) (string, error) {
+		st, _ := h.r.Status("pixel")
+		mu.Lock()
+		pending = append(pending, st.Pending...)
+		mu.Unlock()
+		return testKey, nil
+	}
+	if err := h.r.ContinueQuoting("pixel", "", []string{"Wi-Fi is off."}); !errors.Is(err, ErrCannotContinue) {
+		t.Fatalf("continue with no task: %v", err)
+	}
+	if st := h.run(t, Config{}, "Check the battery"); st.End != Done {
+		t.Fatalf("status: %+v", st)
+	}
+	if err := h.r.ContinueQuoting("pixel", " ", []string{"", "  "}); !errors.Is(err, ErrEmpty) {
+		t.Fatalf("continue with empty quotes: %v", err)
+	}
+	if err := h.r.ContinueQuoting("pixel", "", []string{" Wi-Fi is off. "}); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.wait(t); st.End != Done || st.Continues != 1 || st.Summary != "Wi-Fi is off to save power." {
+		t.Fatalf("status: %+v", st)
+	}
+	if err := h.r.ContinueQuoting("pixel", "Turn it on", []string{"Wi-Fi is off to save power.", "Battery at 12%."}); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.wait(t); st.End != Done || st.Continues != 2 {
+		t.Fatalf("status: %+v", st)
+	}
+
+	mu.Lock()
+	if len(pending) != 2 || pending[0].Text != "" || !slices.Equal(pending[0].Quotes, []string{"Wi-Fi is off."}) ||
+		pending[1].Text != "Turn it on" || !slices.Equal(pending[1].Quotes, []string{"Wi-Fi is off to save power.", "Battery at 12%."}) {
+		t.Errorf("pending: %+v", pending)
+	}
+	mu.Unlock()
+
+	reqs := h.api.requests()
+	if len(reqs) != 3 {
+		t.Fatalf("%d requests", len(reqs))
+	}
+	text := func(r request) string {
+		blocks := lastUser(t, r)
+		s, _ := blocks[len(blocks)-1]["text"].(string)
+		return s
+	}
+	// A quote alone: no words of theirs, so nothing tells their language.
+	if s := text(reqs[1]); !strings.Contains(s, "<message>\n<quote>\nWi-Fi is off.\n</quote>\n</message>") ||
+		!strings.Contains(s, "Each <quote> is a passage of your earlier reply that they quoted, not their words.") ||
+		strings.Contains(s, "They wrote in") {
+		t.Fatalf("a quote alone: %s", s)
+	}
+	if s := text(reqs[2]); !strings.Contains(s, "<message>\n<quote>\nWi-Fi is off to save power.\n</quote>\n<quote>\nBattery at 12%.\n</quote>\nTurn it on\n</message>") ||
+		!strings.Contains(s, "They wrote in English") {
+		t.Fatalf("quotes and words: %s", s)
+	}
+
+	var got []string
+	for _, s := range h.task(t).Steps {
+		if s.Tool == gateway.PersonStep {
+			got = append(got, s.Text+" | "+strings.Join(s.Quotes, " | "))
+		}
+	}
+	want := []string{"You quoted Pinky's reply | Wi-Fi is off.", "You said: “Turn it on” | Wi-Fi is off to save power. | Battery at 12%."}
+	if !slices.Equal(got, want) {
+		t.Fatalf("steps: %q", got)
 	}
 }
 

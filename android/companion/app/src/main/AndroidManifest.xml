@@ -33,6 +33,15 @@
         android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
         tools:ignore="BatteryLife" />
 
+    <!-- The background screen without Wireless debugging (OverlayDisplay):
+         the developer option Simulate secondary displays, which the app
+         changes only when its own core asks for the display. Android never grants
+         it to an app by itself; the person can, once, from a computer:
+         adb shell pm grant <package> android.permission.WRITE_SECURE_SETTINGS -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
     <!-- Lets the service resolve the display name of launchable apps, and
          Pinky on the phone list and open them. -->
     <queries>

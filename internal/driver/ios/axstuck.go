@@ -20,11 +20,13 @@ import (
 // Mirroring: eight minutes of the same, until restarting the iPhone
 // brought it back (docs/notes/ios.md).
 //
-// Pinky cannot restart the daemon, and never presses the power key. So it
-// tells: the agent, in the error of each read while it lasts, to hand the
-// phone to the person to restart it (axStuckError); the person, in the
-// checkup's reading item (checkReading). A read finds the daemon silent
-// when
+// Pinky does not restart the daemon for this, and never presses the power
+// key. It ends axauditd in one case only: a session of its own that the
+// phone may still hold (axorphan.go; not yet tried on a phone), which is not
+// this one. So it tells: the agent, in the error of each read while it
+// lasts, to hand the phone to the person to restart it (axStuckError); the
+// person, in the checkup's reading item (checkReading). A read finds the
+// daemon silent when
 //
 //   - remoteAXService did not answer (errRAXTimeout), and the inspector did
 //     not either: its session's handshake, its walk's first requests, or

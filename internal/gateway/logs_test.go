@@ -18,6 +18,13 @@ const crashTest = "dev.pinky.crashtest"
 // Crash Test, a finance app, Pinky (Pinky on the phone) and Settings installed.
 func newLogsGateway(t *testing.T) (*Gateway, *fake.Device) {
 	t.Helper()
+	return newLogsGatewayOf(t, nil)
+}
+
+// newLogsGatewayOf is newLogsGateway with the phone's driver as wrap makes
+// it from the fake phone, when wrap is set.
+func newLogsGatewayOf(t *testing.T, wrap func(*fake.Device) driver.Device) (*Gateway, *fake.Device) {
+	t.Helper()
 	dev := fake.NewDevice("pixel", "Pixel 9")
 	dev.AddApp(driver.App{ID: crashTest, Name: "Crash Test"})
 	dev.AddApp(driver.App{ID: "com.example.mybank", Name: "My Bank"})
@@ -25,8 +32,12 @@ func newLogsGateway(t *testing.T) (*Gateway, *fake.Device) {
 	dev.AddApp(driver.App{ID: "com.example.notes", Name: "Notes Two"})
 	pol := testPolicy(t)
 	pol.AddApps(policy.CatFinance, policy.CategoryEntries{IDs: []string{"com.example.mybank"}})
+	var p driver.Provider = fake.NewProvider(dev)
+	if wrap != nil {
+		p = fakeOpens{fake.NewProvider(dev), wrap(dev)}
+	}
 	g, err := New(Options{
-		Providers: []driver.Provider{fake.NewProvider(dev)}, Policy: pol, TrustNewAgents: true, DataDir: t.TempDir(),
+		Providers: []driver.Provider{p}, Policy: pol, TrustNewAgents: true, DataDir: t.TempDir(),
 		ApprovalTimeout: 3 * time.Second, MaxBlock: 2 * time.Second, SettleMax: 200 * time.Millisecond,
 		PollInterval: 5 * time.Millisecond, DiscoverEvery: 20 * time.Millisecond, NoScreenshots: true,
 	})
@@ -36,6 +47,14 @@ func newLogsGateway(t *testing.T) (*Gateway, *fake.Device) {
 	t.Cleanup(func() { g.Close() })
 	return g, dev
 }
+
+// fakeOpens is a fake provider whose phone opens as d.
+type fakeOpens struct {
+	*fake.Provider
+	d driver.Device
+}
+
+func (p fakeOpens) Open(context.Context, string) (driver.Device, error) { return p.d, nil }
 
 // The first read of an app's logs in a task asks; Allow for this task
 // covers its logs and crash reports until the task ends, and history keeps

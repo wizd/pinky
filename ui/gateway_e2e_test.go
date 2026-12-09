@@ -164,15 +164,15 @@ func TestGatewayLunch(t *testing.T) {
 	// The first connection asks.
 	ga.waitFor(t, "the New agent approval", func() bool { _, ok := ga.need(newAgentNeed); return ok })
 	tt.Frame()
-	for _, want := range []string{"Let Claude Code use your phones?", "First connection", "Let Claude Code", "All apps except blocked ones", "Approve"} {
+	for _, want := range []string{"Let Claude Code use your phones?", "First connection", "Let Claude Code", "All apps except blocked ones", "Allow"} {
 		if !hasText(tt, want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
 		}
 	}
-	if hasText(tt, "Allowing gives it") {
+	if hasText(tt, "If allowed, it") {
 		t.Errorf("the scope sentence shows next to the scope picker: %q", tt.Texts())
 	}
-	if err := tt.Click("Approve"); err != nil {
+	if err := tt.Click("Allow"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -313,7 +313,7 @@ func TestGatewayAgentScope(t *testing.T) {
 	if !hasText(tt, "Only the apps I choose") {
 		t.Fatalf("no scope picker: %q", tt.Texts())
 	}
-	if err := tt.Click("Approve"); err != nil {
+	if err := tt.Click("Allow"); err != nil {
 		t.Fatal(err)
 	}
 	ga.waitFor(t, "the agent to connect", func() bool {
@@ -459,7 +459,7 @@ func TestGatewayAgentAppsPicker(t *testing.T) {
 	ga.agents.find[n.ID] = ""
 	frames()
 
-	click("Approve")
+	click("Allow")
 	want := gateway.Scope{Mode: gateway.ScopeApps, Apps: []string{"Dinely", "Chatter", "Calendar"}}
 	ga.waitFor(t, "the answer", func() bool {
 		rec.mu.Lock()
@@ -516,7 +516,7 @@ func TestGatewayAgentAppsWait(t *testing.T) {
 // asks again gets another: what the person chose on the first goes to it.
 // A card the person answered is forgotten.
 func TestGatewayAgentCardKeepsChoice(t *testing.T) {
-	ga := newGatewayApp(t, false, func(o *demogw.Options) { o.ApprovalTimeout = time.Second })
+	ga := newGatewayApp(t, false, func(o *demogw.Options) { o.ApprovalTimeout, o.NewAgentTimeout = time.Second, time.Second })
 	n := firstConnection(t, ga, "Dinely")
 	pickerApps(ga)
 	tt := mg.NewTester(ga.view, 1280, 820)

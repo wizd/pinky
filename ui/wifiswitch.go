@@ -292,6 +292,10 @@ func networkOfflineText(d gateway.DeviceView) string {
 	case driver.SetupNotOnWiFi:
 		// An iPhone unplugged that is not seen on Wi-Fi (internal/driver/ios/lost.go).
 		return locales.PhoneNotSeenOnWiFi(name)
+	case driver.SetupServerNoNetwork:
+		// An Android phone that Pinky reaches and the computer's adb server
+		// does not (adbserver.go).
+		return locales.PhoneServerNoNetwork(name)
 	}
 	return ""
 }

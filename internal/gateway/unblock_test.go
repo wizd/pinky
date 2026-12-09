@@ -146,7 +146,7 @@ func TestNewAgentAsksForReadOnly(t *testing.T) {
 		done <- s.Connect(context.Background(), ConnectRequest{Task: "Read the balances", ReadOnly: true})
 	}()
 	n := waitNeedKind(t, g, NeedApproval)
-	if !newAgentNeedView(n) || !n.ReadOnly || !strings.Contains(n.Detail, "read_only access") {
+	if !newAgentNeedView(n) || !n.ReadOnly || !strings.HasSuffix(n.Detail, " If allowed, it can browse and read, never commit.") {
 		t.Fatalf("first connection: %+v", n)
 	}
 	g.Decide(n.ID, Deny, "")

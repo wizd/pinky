@@ -215,6 +215,12 @@ func TestChineseScreenshots(t *testing.T) {
 	ta.add.pair.form, ta.add.pair.connect, ta.add.pair.connAddr = true, true, "192.168.1.20:41234"
 	main(ta, "pair-connect", nil)
 	ta.add.pair.form, ta.add.pair.connect, ta.add.pair.connAddr = false, false, ""
+	// Connect by IP address, where nothing answered at the address.
+	step := ta.add.step
+	ta.add.step, ta.add.pair.connAddr = "address", "192.168.1.20:5555"
+	ta.add.pair.formErr = connectError(fmt.Errorf("adb: connect 192.168.1.20:5555: failed to connect to '192.168.1.20:5555': Connection refused"), true)
+	main(ta, "pair-address", nil)
+	ta.add.step, ta.add.pair.connAddr, ta.add.pair.formErr = step, "", ""
 
 	// Activity, a task, its recording.
 	ta = newTestApp(t, fakeapi.OnePhone)

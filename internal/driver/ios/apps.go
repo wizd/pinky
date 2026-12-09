@@ -3,6 +3,7 @@ package ios
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -12,7 +13,9 @@ import (
 	"time"
 
 	"github.com/DIYgod/pinky/internal/driver"
+	goios "github.com/danielpaulus/go-ios/ios"
 	"github.com/danielpaulus/go-ios/ios/installationproxy"
+	"github.com/danielpaulus/go-ios/ios/xpc"
 	"howett.net/plist"
 )
 
@@ -23,12 +26,26 @@ const (
 
 // appCatalog caches the installed apps for a short while; Launch resolves
 // display names through it, Observe app bundles and LinkApp URL schemes.
+// The list is read by one read at a time (catalogRead), which those who need
+// it join; one begun before an install or uninstall (invalidate) is not kept.
 type appCatalog struct {
 	mu      sync.Mutex
 	apps    []driver.App
 	byPath  map[string]driver.App   // bundle path -> app, hidden apps included
 	schemes map[string][]driver.App // lowercase URL scheme -> the apps that declare it
-	at      time.Time
+	at      time.Time               // when the list came; zero: none yet, or dropped by invalidate
+	from    time.Time               // when the read of the list began
+	gen     uint64                  // counts invalidate: a read begun before one is not kept
+	reading *catalogRead            // the read that runs, if any
+}
+
+// catalogRead is one read of the app list from the phone.
+type catalogRead struct {
+	gen   uint64
+	began time.Time
+	done  chan struct{} // closed once err and kept are set
+	err   error
+	kept  bool // the list became the catalog's
 }
 
 // appList is what the installation proxy says about the installed apps.
@@ -38,10 +55,110 @@ type appList struct {
 	schemes map[string][]driver.App
 }
 
-// set replaces the catalog's apps with a fresh list.
-func (c *appCatalog) set(l appList) {
+// fresh reports whether the catalog holds a list that came within ttl.
+// c.mu is held.
+func (c *appCatalog) fresh(ttl time.Duration) bool {
+	return c.apps != nil && !c.at.IsZero() && time.Since(c.at) < ttl
+}
+
+// read returns the read of the list that runs, or starts one with browse. A
+// read begun before invalidate, or more than ttl ago (one the phone never
+// answers), is not joined but left to end on its own. c.mu is held.
+func (c *appCatalog) read(ttl time.Duration, browse func() (appList, error)) *catalogRead {
+	if r := c.reading; r != nil && r.gen == c.gen && time.Since(r.began) < ttl {
+		return r
+	}
+	r := &catalogRead{gen: c.gen, began: time.Now(), done: make(chan struct{})}
+	c.reading = r
+	go func() {
+		l, err := browse()
+		c.mu.Lock()
+		r.err = err
+		// Not a list read across an install, nor one older than the
+		// catalog's (a read that outlasted the one after it).
+		if err == nil && r.gen == c.gen && !r.began.Before(c.from) {
+			c.apps, c.byPath, c.schemes = l.apps, l.byPath, l.schemes
+			c.at, c.from = time.Now(), r.began
+			r.kept = true
+		}
+		if c.reading == r {
+			c.reading = nil
+		}
+		c.mu.Unlock()
+		close(r.done)
+	}()
+	return r
+}
+
+// await returns once the catalog holds a list that came within ttl, at once
+// when it does; else it waits for a read, the one that runs or a new one
+// (read), and for another when that one was not kept (an install or
+// uninstall dropped it). waited says it waited.
+func (c *appCatalog) await(ctx context.Context, ttl time.Duration, browse func() (appList, error)) (waited bool, err error) {
+	for {
+		c.mu.Lock()
+		if c.fresh(ttl) {
+			c.mu.Unlock()
+			return waited, nil
+		}
+		r := c.read(ttl, browse)
+		c.mu.Unlock()
+		waited = true
+		select {
+		case <-r.done:
+			if r.err != nil {
+				return true, r.err
+			}
+			if r.kept {
+				return true, nil
+			}
+		case <-ctx.Done():
+			return true, ctx.Err()
+		}
+	}
+}
+
+// serve reports whether the catalog has a list to answer from at once, and
+// how old it is. One older than appCacheTTL is read again in the
+// background, by the read that runs or a new one. A catalog never read, or
+// dropped by invalidate, has none.
+func (c *appCatalog) serve(browse func() (appList, error)) (ok bool, age time.Duration) {
 	c.mu.Lock()
-	c.apps, c.byPath, c.schemes, c.at = l.apps, l.byPath, l.schemes, time.Now()
+	defer c.mu.Unlock()
+	if c.apps == nil || c.at.IsZero() {
+		return false, 0
+	}
+	age = time.Since(c.at)
+	if age >= appCacheTTL {
+		c.read(appCacheTTL, browse)
+	}
+	return true, age
+}
+
+// ready returns once the catalog has a list to answer from: at once when it
+// has one, which serve reads again in the background when it is older than
+// appCacheTTL, else once a read brought one (await).
+func (c *appCatalog) ready(ctx context.Context, browse func() (appList, error)) error {
+	if ok, _ := c.serve(browse); ok {
+		return nil
+	}
+	_, err := c.await(ctx, appCacheTTL, browse)
+	return err
+}
+
+// list returns the apps on the home screen, as the catalog has them.
+func (c *appCatalog) list() []driver.App {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]driver.App(nil), c.apps...)
+}
+
+// invalidate drops the list after an install or uninstall: the next caller
+// waits for a new one, and a read begun before is not kept.
+func (c *appCatalog) invalidate() {
+	c.mu.Lock()
+	c.at = time.Time{}
+	c.gen++
 	c.mu.Unlock()
 }
 
@@ -61,15 +178,27 @@ func (d *Device) Apps(ctx context.Context) ([]driver.App, error) {
 	return list, d.gone(err)
 }
 
+// AppsNow implements driver.AppsNower: the apps from the list as it is
+// (catalogNow), one older than appCacheTTL read again in the background.
+// The gateway finds the app phone_launch and phone_app name in it, and
+// Launch finds it in the same list (resolve).
+func (d *Device) AppsNow(ctx context.Context) ([]driver.App, error) {
+	c, err := d.catalogNow(ctx)
+	if err != nil {
+		return nil, d.gone(err)
+	}
+	return c.list(), nil
+}
+
+var _ driver.AppsNower = (*Device)(nil)
+
 // listApps is Apps without marking a dropped connection (gone).
 func (d *Device) listApps(ctx context.Context) ([]driver.App, error) {
 	c, err := d.catalog(ctx)
 	if err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]driver.App(nil), c.apps...), nil
+	return c.list(), nil
 }
 
 // catalog returns the app catalog, refreshed when older than appCacheTTL.
@@ -89,37 +218,53 @@ const appRecheck = 10 * time.Second
 
 // catalogWithin returns the app catalog, read again when older than ttl.
 func (d *Device) catalogWithin(ctx context.Context, ttl time.Duration) (*appCatalog, error) {
-	d.svcMu.Lock()
+	c := d.appCache()
+	start := time.Now()
+	waited, err := c.await(ctx, ttl, d.readAppList)
+	if waited {
+		lookupsOf(ctx).waited(time.Since(start))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// catalogNow returns the app catalog for naming the app on screen, without
+// waiting for the phone: a list older than appCacheTTL serves as it is and
+// is read again in the background (GitHub issue #276, where each read after
+// it expired waited for the phone's whole app list). Only a catalog never
+// read, or one an install or uninstall dropped (appsChanged), is waited for.
+func (d *Device) catalogNow(ctx context.Context) (*appCatalog, error) {
+	c := d.appCache()
+	if ok, age := c.serve(d.readAppList); ok {
+		if age >= appCacheTTL {
+			lookupsOf(ctx).servedOld(age)
+		}
+		return c, nil
+	}
+	return d.catalogWithin(ctx, appCacheTTL)
+}
+
+// appCache returns the device's app catalog, empty until read. It takes
+// appMu, not svcMu: a dial of the inspector or a CoreDevice service holds
+// svcMu for seconds without a context, and finding the catalog behind one
+// would have the list it serves at once wait for it all the same.
+func (d *Device) appCache() *appCatalog {
+	d.appMu.Lock()
+	defer d.appMu.Unlock()
 	if d.apps == nil {
 		d.apps = &appCatalog{}
 	}
-	c := d.apps
-	d.svcMu.Unlock()
-	c.mu.Lock()
-	fresh := c.apps != nil && time.Since(c.at) < ttl
-	c.mu.Unlock()
-	if fresh {
-		return c, nil
+	return d.apps
+}
+
+// readAppList reads the app list from the phone (browseFn in tests).
+func (d *Device) readAppList() (appList, error) {
+	if d.browseFn != nil {
+		return d.browseFn()
 	}
-	type result struct {
-		list appList
-		err  error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		list, err := browseApps(d.link())
-		ch <- result{list, err}
-	}()
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			return nil, r.err
-		}
-		c.set(r.list)
-		return c, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return browseApps(d.link())
 }
 
 func browseApps(l *link) (appList, error) {
@@ -315,16 +460,32 @@ func (c *appCatalog) appForExecutable(exe string) (driver.App, bool) {
 
 const springBoard = "com.apple.springboard"
 
+const featureListProcesses = "com.apple.coredevice.feature.listprocesses"
+
 // processPaths lists the device's processes as pid -> executable path.
 func (d *Device) processPaths(ctx context.Context) (map[uint64]string, error) {
-	svc := coreDevice(d.link().entry, appService)
-	defer svc.Close()
+	start := time.Now()
+	m, err := d.listProcesses(ctx)
+	lookupsOf(ctx).listed(time.Since(start), err)
+	return m, err
+}
+
+func (d *Device) listProcesses(ctx context.Context) (map[uint64]string, error) {
+	if d.procsFn != nil {
+		return d.procsFn(ctx)
+	}
 	c, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := svc.invokeRepeatable(c, "com.apple.coredevice.feature.listprocesses", "", nil)
+	out, err := d.procs.list(c, d.link())
 	if err != nil {
 		return nil, err
 	}
+	return readProcesses(out), nil
+}
+
+// readProcesses reads the app service's process list as pid -> executable
+// path.
+func readProcesses(out map[string]any) map[uint64]string {
 	procs, _ := out["processTokens"].([]any)
 	m := make(map[uint64]string, len(procs))
 	for _, p := range procs {
@@ -336,7 +497,96 @@ func (d *Device) processPaths(ctx context.Context) (map[uint64]string, error) {
 			m[pid] = executablePath(rel)
 		}
 	}
-	return m, nil
+	return m
+}
+
+// procConn is the connection to the app service that the process list is
+// read on, kept from one list to the next: over Wi-Fi a new one costs a
+// round of handshakes through the tunnel each time, and a read lists the
+// processes for each app that comes to the front. A list asked for while
+// another is read goes on a connection of its own, closed after it, so no
+// list waits for another.
+type procConn struct {
+	mu     sync.Mutex
+	busy   bool       // a list is read on svc
+	closed bool       // the device closed: keep nothing
+	l      *link      // the link svc goes through
+	svc    *cdService // dials on its first request, and again after one fails
+
+	dial func(goios.DeviceEntry, string) (*xpc.Connection, error) // for tests
+}
+
+// list asks the phone for its processes over l.
+func (p *procConn) list(ctx context.Context, l *link) (map[string]any, error) {
+	p.mu.Lock()
+	if p.busy || p.closed {
+		p.mu.Unlock()
+		svc := p.service(l)
+		defer svc.Close()
+		return svc.invokeRepeatable(ctx, featureListProcesses, "", nil)
+	}
+	p.busy = true
+	var old *cdService
+	if p.svc == nil || p.l != l {
+		// A new link (the phone woke from resting): the old connection went
+		// with the old tunnel.
+		old, p.svc, p.l = p.svc, p.service(l), l
+	}
+	svc := p.svc
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.busy = false
+		var gone *cdService
+		if p.closed && p.svc == svc {
+			gone, p.svc, p.l = svc, nil, nil // the device closed while it was read
+		}
+		p.mu.Unlock()
+		if gone != nil {
+			gone.Close()
+		}
+	}()
+	if old != nil {
+		old.Close()
+	}
+	if svc.connected() {
+		out, err := svc.invoke(ctx, featureListProcesses, "", nil)
+		var nr *noReplyError
+		if !errors.As(err, &nr) {
+			return out, err
+		}
+		// The phone closed the connection while it sat unused (it does,
+		// when it locks, say): a new one now, without invokeRepeatable's
+		// pause, which is for a service that just restarted.
+	}
+	return svc.invokeRepeatable(ctx, featureListProcesses, "", nil)
+}
+
+// service is a new connection to the app service over l, dialled on its
+// first request.
+func (p *procConn) service(l *link) *cdService {
+	s := coreDevice(l.entry, appService)
+	s.dial = p.dial
+	return s
+}
+
+// take hands over the kept connection for the caller to close, as the
+// phone rests or, with closed set, as the device closes: then each list
+// goes on a connection of its own. A list read on it now keeps it; once
+// the device closed, that list closes it as it ends, so closing does not
+// wait for the phone.
+func (p *procConn) take(closed bool) *cdService {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if closed {
+		p.closed = true
+	}
+	if p.busy {
+		return nil
+	}
+	s := p.svc
+	p.svc, p.l = nil, nil
+	return s
 }
 
 // visibleApp reports whether an app shows on the home screen: user and
@@ -392,6 +642,7 @@ func (d *Device) startApp(ctx context.Context, id, link string) error {
 		return err
 	}
 	svc := coreDevice(d.link().entry, appService)
+	svc.dial = d.appDial
 	defer svc.Close()
 	c, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -403,9 +654,11 @@ func (d *Device) startApp(ctx context.Context, id, link string) error {
 		invoke = svc.invoke
 	}
 	out, err := invoke(c, featureLaunchApplication, "", input)
+	d.markLaunched()
 	if err != nil {
 		return fmt.Errorf("launch %s: %w", id, err)
 	}
+	d.launchedApp(id) // the inspector walk may scroll web pages (observe.go)
 	tok, _ := out["processToken"].(map[string]any)
 	d.logs.launched(id, int(toInt64(tok["processIdentifier"])))
 	return nil
@@ -442,23 +695,56 @@ func launchInput(id, link string) (map[string]any, error) {
 
 // resolveApp turns a bundle id or display name into a bundle id.
 func (d *Device) resolveApp(ctx context.Context, app string) (string, error) {
+	return d.appCache().resolve(ctx, app, d.readAppList)
+}
+
+// resolve turns a bundle id or display name into a bundle id, from the
+// list as it is: one older than appCacheTTL serves and is read again in
+// the background (serve). An app it lacks, which may have been installed
+// since, is looked for again in a list read now, unless the list came
+// within appRecheck. Only a catalog never read, or one an install or
+// uninstall dropped, is waited for first.
+func (c *appCatalog) resolve(ctx context.Context, app string, browse func() (appList, error)) (string, error) {
 	app = strings.TrimSpace(app)
 	if app == "" {
 		return "", fmt.Errorf("no app given: %w", driver.ErrNotFound)
 	}
-	apps, err := d.Apps(ctx)
-	if err != nil {
+	if err := c.ready(ctx, browse); err != nil {
 		return "", err
 	}
-	for _, a := range apps {
-		if a.ID == app {
-			return a.ID, nil
-		}
+	if id, ok := c.appID(app); ok {
+		return id, nil
 	}
-	for _, a := range apps {
-		if strings.EqualFold(a.Name, app) || strings.EqualFold(a.ID, app) {
-			return a.ID, nil
-		}
+	if _, err := c.await(ctx, appRecheck, browse); err != nil {
+		return "", err
+	}
+	if id, ok := c.appID(app); ok {
+		return id, nil
 	}
 	return "", fmt.Errorf("app %q: %w", app, driver.ErrNotFound)
+}
+
+// appID finds an app in the catalog (findAppID).
+func (c *appCatalog) appID(app string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return findAppID(c.apps, app)
+}
+
+// findAppID finds an app by its bundle id, else by its name, an alias (the
+// bundle's own name where the home screen's differs) or its bundle id in
+// any case.
+func findAppID(apps []driver.App, app string) (string, bool) {
+	for _, a := range apps {
+		if a.ID == app {
+			return a.ID, true
+		}
+	}
+	for _, a := range apps {
+		if strings.EqualFold(a.Name, app) || strings.EqualFold(a.ID, app) ||
+			slices.ContainsFunc(a.Aliases, func(n string) bool { return strings.EqualFold(n, app) }) {
+			return a.ID, true
+		}
+	}
+	return "", false
 }

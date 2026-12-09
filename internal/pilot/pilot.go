@@ -248,6 +248,9 @@ type Step struct {
 	// From is, for a message, the agent that sent it; empty for the
 	// person's (Message.From).
 	From string
+	// Quoted is, for a message, how many passages of Pinky's reply it
+	// quoted (Message.Quotes). The passages stay out of the log.
+	Quoted int
 }
 
 // maxLog is how many steps Status.Log keeps.
@@ -279,6 +282,12 @@ type Message struct {
 	// From is the agent that handed Pinky the task when it sent the
 	// message (Runner.SteerFor); empty for the person.
 	From string
+	// Quotes are the passages of Pinky's reply the person quoted to
+	// continue the task (ContinueQuoting), in the order they quoted them:
+	// what Text is about. Text may be empty when they wrote nothing else.
+	// The passages are Pinky's own words, which may hold text from the
+	// phone's screen, never the person's: a said note cannot quote them.
+	Quotes []string
 }
 
 // Errors of Start.
@@ -470,7 +479,7 @@ func (ru *run) steer(text, from string) (Message, error) {
 		ru.mu.Unlock()
 		return Message{}, ErrNotRunning
 	}
-	m := ru.addLocked(text, from)
+	m := ru.addLocked(text, from, nil)
 	ru.mu.Unlock()
 	ru.r.notify()
 	return m, nil
@@ -534,9 +543,18 @@ func (r *Runner) pending(device, id string, f func(p []Message, i int) []Message
 // and limits; Status's steps, cost and time keep counting the whole task.
 // The API key is asked for again, as at Start.
 func (r *Runner) Continue(device, text string) error {
-	text = strings.TrimSpace(text)
+	return r.ContinueQuoting(device, text, nil)
+}
+
+// ContinueQuoting continues the task on a phone as Continue does, with
+// passages of Pinky's reply that the person quoted (Message.Quotes): the
+// model reads them inside the person's message as what it is about, never
+// as the person's words. text may be empty when they quoted something and
+// wrote nothing else; empty passages count as none.
+func (r *Runner) ContinueQuoting(device, text string, quotes []string) error {
+	text, quotes = strings.TrimSpace(text), cleanQuotes(quotes)
 	r.mu.Lock()
-	if err := r.continueLocked(device, text); err != nil {
+	if err := r.continueLocked(device, text, quotes); err != nil {
 		r.mu.Unlock()
 		return err
 	}
@@ -545,7 +563,19 @@ func (r *Runner) Continue(device, text string) error {
 	return nil
 }
 
-func (r *Runner) continueLocked(device, text string) error {
+// cleanQuotes trims the passages the person quoted and leaves out the
+// empty ones: nil when none is left.
+func cleanQuotes(quotes []string) []string {
+	var out []string
+	for _, q := range quotes {
+		if q = strings.TrimSpace(q); q != "" {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+func (r *Runner) continueLocked(device, text string, quotes []string) error {
 	if r.closed {
 		return ErrClosed
 	}
@@ -553,13 +583,14 @@ func (r *Runner) continueLocked(device, text string) error {
 	if ru == nil {
 		return ErrCannotContinue
 	}
-	return r.continueRunLocked(ru, text, "")
+	return r.continueRunLocked(ru, text, "", quotes)
 }
 
 // continueRunLocked continues ru, the last task on its phone (Continue),
-// with a message from the person or from the agent that handed Pinky the
-// task (Message.From). The caller holds r.mu.
-func (r *Runner) continueRunLocked(ru *run, text, from string) error {
+// with a message from the person, with the passages of Pinky's reply they
+// quoted, or from the agent that handed Pinky the task (Message.From). The
+// caller holds r.mu.
+func (r *Runner) continueRunLocked(ru *run, text, from string, quotes []string) error {
 	ru.mu.Lock()
 	switch {
 	case ru.st.Running():
@@ -568,12 +599,12 @@ func (r *Runner) continueRunLocked(ru *run, text, from string) error {
 	case !ru.st.Continuable:
 		ru.mu.Unlock()
 		return ErrCannotContinue
-	case text == "" && len(ru.st.Pending) == 0:
+	case text == "" && len(quotes) == 0 && len(ru.st.Pending) == 0:
 		ru.mu.Unlock()
 		return ErrEmpty
 	}
-	if text != "" {
-		ru.addLocked(text, from)
+	if text != "" || len(quotes) > 0 {
+		ru.addLocked(text, from, quotes)
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
 	now := time.Now()
@@ -721,8 +752,9 @@ type run struct {
 	base Status
 	seq  int             // numbers the person's messages
 	read map[string]bool // the messages the model has read, by id
-	// said are the words of the messages the model has read: with the
-	// task, what a said note may quote.
+	// said are the words the person wrote in the messages the model has
+	// read, without the passages they quoted: with the task, what a said
+	// note may quote.
 	said []string
 
 	// The conversation, kept after the task ends for Continue; carry are
@@ -776,9 +808,9 @@ func (ru *run) stop() {
 
 // addLocked adds a message from the person to those the model has not
 // read. The caller holds ru.mu.
-func (ru *run) addLocked(text, from string) Message {
+func (ru *run) addLocked(text, from string, quotes []string) Message {
 	ru.seq++
-	m := Message{ID: fmt.Sprintf("m%d", ru.seq), Text: text, At: time.Now(), From: from}
+	m := Message{ID: fmt.Sprintf("m%d", ru.seq), Text: text, At: time.Now(), From: from, Quotes: quotes}
 	ru.st.Pending = append(slices.Clone(ru.st.Pending), m)
 	ru.changedLocked()
 	return m
@@ -792,9 +824,10 @@ func (ru *run) takePending() []Message {
 	ru.st.Pending = nil
 	for _, m := range msgs {
 		ru.read[m.ID] = true
-		if m.From == "" {
+		if m.From == "" && m.Text != "" {
 			// The person's own words, which a said note may quote; an
-			// agent's message is not.
+			// agent's message is not, nor are the passages of Pinky's
+			// reply they quoted (Message.Quotes).
 			ru.said = append(ru.said, m.Text)
 		}
 	}
@@ -807,7 +840,7 @@ func (ru *run) takePending() []Message {
 		if m.From != "" {
 			_ = ru.r.opt.Server.AgentSaid(device, m.From, m.Text)
 		} else {
-			_ = ru.r.opt.Server.PersonSaid(device, m.Text)
+			_ = ru.r.opt.Server.PersonSaidQuoting(device, m.Text, m.Quotes)
 		}
 	}
 	ru.logMessages(msgs)

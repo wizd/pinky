@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -111,7 +112,8 @@ func (l *Listener) Close() error {
 type Server struct {
 	Gateway *gateway.Gateway
 	MCP     *mcp.Server
-	// Token is the agent token MCP connections must present.
+	// Token is the agent token MCP connections must present, until
+	// SetToken replaces it.
 	Token string
 	// Trusted lets control clients approve, hand back and unlock. Set it only
 	// when every device is fake: a process on the socket cannot prove that a
@@ -132,7 +134,22 @@ type Server struct {
 	// calls it when the person opens Pinky while it already runs.
 	Show func()
 
-	wg sync.WaitGroup
+	wg    sync.WaitGroup
+	token atomic.Pointer[string] // SetToken's, once set
+}
+
+// SetToken makes MCP connections present tok from now on, as after the
+// person made a new agent token. Connections already open stay open: only
+// this user's processes reach the socket, and they can read the new token
+// anyway, so closing them would only cut off agents' running tasks.
+func (s *Server) SetToken(tok string) { s.token.Store(&tok) }
+
+// agentToken is the agent token MCP connections must present now.
+func (s *Server) agentToken() string {
+	if t := s.token.Load(); t != nil {
+		return *t
+	}
+	return s.Token
 }
 
 // Serve accepts connections until ctx ends, then waits for them to finish.
@@ -211,7 +228,7 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 	}
 	switch h.Role {
 	case RoleMCP:
-		if s.Token == "" || subtle.ConstantTimeCompare([]byte(h.Token), []byte(s.Token)) != 1 {
+		if tok := s.agentToken(); tok == "" || subtle.ConstantTimeCompare([]byte(h.Token), []byte(tok)) != 1 {
 			writeJSON(c, HelloReply{Error: "bad agent token"})
 			return
 		}

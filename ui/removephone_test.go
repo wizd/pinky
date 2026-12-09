@@ -81,7 +81,7 @@ func TestRemovePhoneHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	mustHave(t, tt, "Remove Galaxy S25?", "To add it back later, plug it in, or pair it again over Wi-Fi in Add phone.")
+	mustHave(t, tt, "Remove Galaxy S25?", "To add it back later, plug it in, or pair it again over Wi-Fi or connect by IP address in Add phone.")
 	if hasText(tt, "task on it stops") || hasText(tt, "connected with a cable") {
 		t.Errorf("notes that do not apply to an offline phone: %q", tt.Texts())
 	}
@@ -125,7 +125,7 @@ func TestRemovePhoneNotes(t *testing.T) {
 	ta.api.SetTransport("pixel-9", "wifi", true)
 	ta.sync()
 	for _, c := range []struct{ id, want string }{
-		{"pixel-9", "Pinky disconnects from it and won't connect to it again by itself. To add it back, pair it again in Add phone, or plug it in."},
+		{"pixel-9", "Pinky disconnects from it and won't connect to it again by itself. To add it back, pair it again or connect by IP address in Add phone, or plug it in."},
 		{"iphone-17", "Pinky stops using it over Wi-Fi. To add it back, plug it in."},
 	} {
 		ta.askRemove(*ta.device(c.id))

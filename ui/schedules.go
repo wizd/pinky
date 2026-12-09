@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"slices"
 	"strings"
@@ -205,7 +204,7 @@ func (h schedHost) denyPayments(device string, denied map[string]bool) {
 		}
 		denied[n.ID] = true
 		if err := a.api.Decide(n.ID, gateway.Deny, locales.SchedPaymentDenied()); err != nil {
-			log.Printf("pinky: scheduled task: deny %s: %v", n.ID, err)
+			a.logWarn("pinky: scheduled task: could not deny a payment", "device", device, "err", err)
 		}
 	}
 }
@@ -238,7 +237,7 @@ func (a *app) notifySchedule(s schedule.Schedule, r schedule.Run) {
 	})
 	go func() {
 		if err := nt.Show(); err != nil && !errors.Is(err, mygo.ErrNotificationsDenied) {
-			log.Printf("pinky: notification: %v", err)
+			a.logWarn("pinky: scheduled task: could not show a notification", "err", err)
 		}
 	}()
 }

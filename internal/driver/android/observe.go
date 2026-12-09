@@ -51,6 +51,7 @@ func (d *Device) ObserveWithText(ctx context.Context, opt driver.ObserveOptions)
 	src := textSource{
 		shot:  d.screencap,
 		moved: d.movedSince(0),
+		langs: d.lang.Languages,
 	}
 	if d.info.Connection != "usb" {
 		// Over Wi-Fi a screenshot's PNG (1 to 2 MB) takes seconds to come,
@@ -367,7 +368,7 @@ func firstLine(out []byte) string {
 		s = s[:i]
 	}
 	if len(s) > 200 {
-		s = s[:200]
+		s = strings.ToValidUTF8(s[:200], "")
 	}
 	return s
 }
@@ -396,17 +397,19 @@ func (d *Device) Locked(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, wrapErr(err)
 	}
-	if showing, ok := parseKeyguard(string(out)); ok {
-		return showing, nil
-	}
-	// Some builds keep the flag only in the full window dump.
-	out, err = d.client.Shell(ctx, d.info.ID, `dumpsys window | grep -E 'isKeyguardShowing=|mShowingLockscreen=|isStatusBarKeyguard='`)
-	if err != nil {
-		return false, wrapErr(err)
-	}
 	showing, ok := parseKeyguard(string(out))
 	if !ok {
-		return false, errors.New("android: cannot tell whether the phone is locked")
+		// Some builds keep the flag only in the full window dump.
+		out, err = d.client.Shell(ctx, d.info.ID, `dumpsys window | grep -E 'isKeyguardShowing=|mShowingLockscreen=|isStatusBarKeyguard='`)
+		if err != nil {
+			return false, wrapErr(err)
+		}
+		if showing, ok = parseKeyguard(string(out)); !ok {
+			return false, errors.New("android: cannot tell whether the phone is locked")
+		}
+	}
+	if !showing {
+		d.companionSeenUnlocked()
 	}
 	return showing, nil
 }

@@ -177,6 +177,10 @@ type Node struct {
 	Invisible     bool    `json:"invisible,omitempty"` // only with DumpOptions.Invisible
 	Handle        int64   `json:"node"`                // stable while the view lives
 	Children      []*Node `json:"children,omitempty"`
+	// DrawingOrder is the node's place among its siblings in the order its
+	// parent draws them (getDrawingOrder): 1 for the first, so the highest
+	// lies on top. 0 when unknown, and from apps built before 2026-12-04.
+	DrawingOrder int `json:"drawing_order,omitempty"`
 }
 
 // SetTextResult is the set_text result.

@@ -52,7 +52,7 @@ func TestNewAgentCardScopes(t *testing.T) {
 	ta := newTestApp(t, fakeapi.OnePhone)
 	asked := gateway.NeedView{ID: "ap-agent-1", Kind: gateway.NeedApproval, Rule: "New agent", Agent: "Bookkeeper",
 		Title: "Let Bookkeeper use your phones?", ReadOnly: true,
-		Detail: "Bookkeeper wants to connect for “Read the balances”. Allowing gives it read_only access."}
+		Detail: "Bookkeeper wants to connect for “Read the balances”. If allowed, it can browse and read, never commit."}
 	tt := mg.NewTester(func(c *mg.Context) { ta.needCard(c, asked, false) }, 420, 640)
 	tt.Frame()
 	for _, want := range []string{"Bookkeeper asked to only browse and read.", "Read only: browse, never commit",
@@ -62,7 +62,7 @@ func TestNewAgentCardScopes(t *testing.T) {
 		}
 	}
 	plain := gateway.NeedView{ID: "ap-agent-2", Kind: gateway.NeedApproval, Rule: "New agent", Agent: "Shopper",
-		Title: "Let Shopper use your phones?", Detail: "Shopper wants to connect for “Lunch”. Allowing gives it everything access."}
+		Title: "Let Shopper use your phones?", Detail: "Shopper wants to connect for “Lunch”. If allowed, it can use all apps except blocked ones."}
 	tt = mg.NewTester(func(c *mg.Context) { ta.needCard(c, plain, false) }, 420, 640)
 	tt.Frame()
 	if hasText(tt, "asked to only browse") || !hasText(tt, "All apps except blocked ones") ||

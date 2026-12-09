@@ -17,8 +17,8 @@ import (
 )
 
 // The gateway's methods beyond gateway.API, which the client looks for:
-// step screenshots, agents and their scopes, read-only mode and deleting
-// history. The signatures are internal/gateway's.
+// step screenshots, agents and their scopes (and removing them), read-only
+// mode and deleting history. The signatures are internal/gateway's.
 
 // agent is one agent the fake knows.
 type agent struct {
@@ -146,6 +146,30 @@ func (a *API) SetAgentScope(name string, scope gateway.Scope) {
 	}
 	ag.approved, ag.scope = true, cloneScope(scope)
 	a.mu.Unlock()
+}
+
+// RemoveAgent forgets an agent, as the gateway's does: its running task
+// stops as with Stop, and it leaves the list. An agent the fake does not
+// list is gateway.ErrUnknownAgent.
+func (a *API) RemoveAgent(ctx context.Context, name string) error {
+	a.mu.Lock()
+	if _, ok := a.agents[name]; !ok {
+		a.mu.Unlock()
+		return gateway.ErrUnknownAgent
+	}
+	delete(a.agents, name)
+	var stopped []string
+	for _, d := range a.devices {
+		if t := d.task; t != nil && !isFinished(t.view.State) && t.view.Agent == name {
+			a.stopLocked(d)
+			stopped = append(stopped, d.info.ID)
+		}
+	}
+	a.mu.Unlock()
+	for _, id := range stopped {
+		a.emitAll(id)
+	}
+	return nil
 }
 
 func cloneScope(s gateway.Scope) gateway.Scope {

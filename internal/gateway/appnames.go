@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -64,6 +65,65 @@ var knownApps = map[string][]string{
 	"itunes store":     {"com.apple.MobileStore"},
 	"apple store":      {"com.apple.store.Jolly"},
 	"image playground": {"com.apple.GenerativePlaygroundApp"},
+}
+
+// appsNow returns the apps on a phone as its driver has them at once
+// (driver.AppsNower): an iPhone's list as it was read last, where Apps would
+// first read it again once it is 30 s old, seconds over Wi-Fi (GitHub issue
+// #276). now says the list came from AppsNow; other phones' come from Apps.
+func appsNow(ctx context.Context, dev driver.Device) (apps []driver.App, now bool, err error) {
+	if dev == nil {
+		return nil, false, driver.ErrOffline
+	}
+	if an, ok := dev.(driver.AppsNower); ok {
+		apps, err = an.AppsNow(ctx)
+		return apps, true, err
+	}
+	apps, err = dev.Apps(ctx)
+	return apps, false, err
+}
+
+// findAppNow finds an app by the name an agent gives (findApp) in the list
+// the driver has at once (appsNow). A name that list has no sure match for,
+// which may be an app installed since it was read, is looked up once more
+// in the list Apps returns, read again when it is old.
+func findAppNow(ctx context.Context, dev driver.Device, name string) (appMatch, error) {
+	ms, err := findAppsNow(ctx, dev, []string{name})
+	if err != nil {
+		return appMatch{}, err
+	}
+	return ms[0], nil
+}
+
+// findAppsNow is findAppNow for several names, with one list for them all
+// and at most one more look in Apps, for every name the first list has no
+// sure match for. When that look fails, ms still holds the first list's
+// matches and err says why: whether the names without a sure match name
+// apps installed since cannot be told. When the first list fails, ms is
+// nil.
+func findAppsNow(ctx context.Context, dev driver.Device, names []string) (ms []appMatch, err error) {
+	apps, now, err := appsNow(ctx, dev)
+	if err != nil {
+		return nil, err
+	}
+	ms = make([]appMatch, len(names))
+	again := false
+	for i, name := range names {
+		ms[i] = findApp(apps, name)
+		again = again || (!ms[i].ok && now)
+	}
+	if !again {
+		return ms, nil
+	}
+	if apps, err = dev.Apps(ctx); err != nil {
+		return ms, err
+	}
+	for i, name := range names {
+		if !ms[i].ok {
+			ms[i] = findApp(apps, name)
+		}
+	}
+	return ms, nil
 }
 
 // matchApp finds an app by a sure match (see findApp).

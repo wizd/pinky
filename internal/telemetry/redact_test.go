@@ -44,6 +44,24 @@ func TestRedactor(t *testing.T) {
 	}
 }
 
+// IPv6 addresses shortened with "::", as the phones' link-local and tunnel
+// addresses usually are, are taken out too; words that only look like one
+// stay.
+func TestRedactorShortIPv6(t *testing.T) {
+	r := &Redactor{phones: map[string]string{}}
+	for in, want := range map[string]string{
+		`msg="iphone: found on Wi-Fi" addr=fe80::1c2b:3a4d%en0`: `msg="iphone: found on Wi-Fi" addr=<ip>%en0`,
+		`tunnel [fd7b:8d2c:3e4f::1]:58783 up`:                   `tunnel [<ip>]:58783 up`,
+		`2001:db8::8a2e:370:7334, fe80::`:                       `<ip>, <ip>`,
+		`address fe80::1c2b:3a4d:62078: too many colons`:        `address <ip>:62078: too many colons`,
+		`std::string cc::Foo be::adapter at ::1 and 10:52:33`:   `std::string cc::Foo be::adapter at ::1 and 10:52:33`,
+	} {
+		if got := r.String(in); got != want {
+			t.Errorf("%q read as %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestRedactorKeepsPinkysModule(t *testing.T) {
 	r := &Redactor{phones: map[string]string{}}
 	r.add("DIYgod", "<user>", true)

@@ -657,6 +657,39 @@ Turning Pinky off only stops the agent, so it is not the danger. The danger is t
    - Pinky on a computer can unlock with a saved PIN after Touch ID (DESIGN.md, "Unlock from the computer"). On the phone the person is holding it, so that feature has no place there and Pinky should not store the passcode at all.
 8. **Watching is easier.** The person sees the same screen the agent drives. Android can draw a frame around the screen while the agent acts: an accessibility overlay sits above the notification shade and the lock screen, needs no overlay permission, and stays out of the agent's window screenshots (`takeScreenshotOfWindow`, Android 14). iOS has the Live Activity. What is lost is the second screen: the person cannot keep using the phone for something else while the agent works, unless Android's hidden second screen is available (the shell tier).
 
+## Agents on this phone
+
+Pinky's own agent (Ask Pinky) needs a model API key. An agent that runs on the phone itself, such as Claude Code in Termux with the person's own subscription, can drive the phone through Pinky instead: the core serves its MCP tools over Streamable HTTP, the same endpoint as desktop Pinky's Remote agents ([mcp.md](../mcp.md#over-http)), on the phone's loopback address (`internal/standalone/agents.go`, Android only).
+
+- **Off by default.** Settings › Agents on this phone › Let agents connect asks the person first, then listens on `127.0.0.1:7465`. Off ends every session at once, with its task and approvals. The choice and the token are kept in `agents.json` (0600) in the app's private storage.
+- **A token.** Every request needs it as a bearer token; Copy command for Claude Code puts the whole `claude mcp add` line on the clipboard, marked sensitive. New token ends the sessions that used the old one. Other apps on the phone can reach the port too, as any app can reach loopback, but get `401` without the token.
+- **The gateway's rules, as for any agent.** Each agent's first connection waits for the person's yes on Pinky's card (the approval names no phone, so the phone's state lists it), and its steps meet the same rules, approvals and blocked apps as Pinky's own agent.
+- **Allow is remembered.** Allow on the card approves the agent for good, under the name it gives (with " (remote)" after it, as over HTTP on a computer), with the default scope: everything. The phone has no screen yet to list approved agents, narrow their scope or take an approval back. A new token keeps out anyone who holds the old one, but an agent that comes back with the new token under the same name is let in without asking again: the token decides who may connect, the name decides whether the card shows. The confirmation that turns the endpoint on says this in short. The pill says which agent works ("Claude Code is using the phone") and its Stop stops the task; the agent's later sessions then wait 10 minutes, as over HTTP on a computer.
+- **One driver at a time.** While Pinky on a computer holds the phone (claim), requests get `503`. The endpoint does not claim the phone itself: a computer that takes the phone while an agent on it works makes that agent's next call fail rather than stopping a call already running.
+
+From Termux, once Let agents connect is on:
+
+```sh
+claude mcp add --transport http pinky http://127.0.0.1:7465/mcp --header "Authorization: Bearer <token>"
+```
+
+Tested with the core's unit tests on a demo phone (`agents_test.go`: off by default, the token, the first-connection card, Stop, a new token, off, kept across a restart, `503` while a computer holds the phone), and on an emulator (2026-12-08, Android 16, API 36, `google_apis` arm64 image, the debug APK with the arm64 core from `scripts/androidcore.sh`). The client was a small Go MCP client (go-sdk, Streamable HTTP, the bearer header, named `claude-code` as Claude Code names itself) run from `adb shell`, and `curl` in Termux 0.118.3 for plain JSON-RPC:
+
+| Step | Seen |
+| --- | --- |
+| Let agents connect | The confirmation, with the sentence on Allow; Turn On. `agents.json` 0600, listening on `127.0.0.1:7465` only |
+| Without the token, another token | `401` (from `adb shell` and from Termux, another app's uid) |
+| First connection | `phone_connect` waited on the card "Let Claude Code (remote) use your phones?" ("Allowing gives it everything access", with a countdown to Deny); Allow, and it settled 11.6 s after the call |
+| A small task | `phone_launch` Settings (0.7 s), `phone_observe`, then a `phone_swipe` every 3 s; the pill read "Claude Code is using the phone" |
+| Stop on the pill | The next call got `stopped`: "The person pressed Stop and the lease is gone"; a new session of the same agent got `stopped` too, for 10 min after the Stop, without a card |
+| New token | The old token `401`, the new one `200` |
+| Off | Connection refused; `agents.json` kept the token with `on: false` |
+| App restarted (force stop, service on again) | The switch still Off; On asked again and reused the same token. With On, a force stop and the service back on brought the endpoint back by itself with the same token |
+| The same agent with the new token after the restart | Settled in 4 ms with no card: Allow was remembered. Stop's 10 minutes did not outlast the restart |
+| Termux, `curl` (JSON-RPC, after Stop's 10 minutes) | `401` without a token and with the old one; with the new one a session, `tools/list` 27 tools, `phone_connect` settled with no card, `phone_launch` Clock, `phone_release` "Released" |
+
+Not tried: Claude Code itself in Termux (it needs a model login, and a model would only choose the same calls), a real phone, battery, Android stopping the service in the background while Termux works, and `503` with a computer holding the phone (unit test only).
+
 ## Recommended architecture
 
 ### Android: one app, the companion grown up

@@ -7,6 +7,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,12 +27,12 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func noPictureText(image.Image) ([]ocr.Line, error) { return nil, driver.ErrUnsupported }
+func noPictureText(image.Image, []string) ([]ocr.Line, error) { return nil, driver.ErrUnsupported }
 
 // pictureText makes reading a picture return lines, for one test.
 func pictureText(t *testing.T, lines ...ocr.Line) {
 	t.Helper()
-	readPicture = func(image.Image) ([]ocr.Line, error) { return lines, nil }
+	readPicture = func(image.Image, []string) ([]ocr.Line, error) { return lines, nil }
 	t.Cleanup(func() { readPicture = noPictureText })
 }
 
@@ -308,7 +309,7 @@ func TestPictureCodesWithThisComputersOCR(t *testing.T) {
 	}
 	readPicture = readPictureHere
 	t.Cleanup(func() { readPicture = noPictureText })
-	boxes, err := pictureCodes(img)
+	boxes, err := pictureCodes(img, ocr.Languages)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,8 +321,40 @@ func TestPictureCodesWithThisComputersOCR(t *testing.T) {
 			in = in || p.In(b)
 		}
 		if in != l.code {
-			read, _ := readPictureHere(img)
+			read, _ := readPictureHere(img, ocr.Languages)
 			t.Errorf("%q: covered %v, want %v (boxes %v, read %+v)", l.text, in, l.code, boxes, read)
 		}
+	}
+}
+
+// langDevice is a device whose driver knows its phone's language.
+type langDevice struct {
+	driver.Device
+	lang string
+}
+
+func (d langDevice) Language() string { return d.lang }
+
+// Pictures of a phone's screen are read for codes in the languages its
+// driver reads the screen in.
+func TestScreenLanguages(t *testing.T) {
+	for _, c := range []struct {
+		dev  driver.Device
+		want []string
+	}{
+		{langDevice{lang: "ko-KR"}, ocr.LanguagesFor("ko-KR")},
+		{langDevice{lang: "en-US"}, ocr.Languages},
+		{langDevice{}, ocr.Languages},
+		{struct{ driver.Device }{}, ocr.Languages},
+	} {
+		if got := screenLanguages(c.dev); !slices.Equal(got, c.want) {
+			t.Errorf("screenLanguages(%#v) = %v, want %v", c.dev, got, c.want)
+		}
+	}
+	var read []string
+	readPicture = func(_ image.Image, langs []string) ([]ocr.Line, error) { read = langs; return nil, nil }
+	t.Cleanup(func() { readPicture = noPictureText })
+	if _, err := pictureCodes(image.NewRGBA(image.Rect(0, 0, 8, 8)), ocr.LanguagesFor("ja-JP")); err != nil || len(read) == 0 || read[0] != "ja-JP" {
+		t.Fatalf("pictureCodes read in %v (%v)", read, err)
 	}
 }

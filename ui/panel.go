@@ -371,7 +371,12 @@ func (a *app) panelAnswered(c *mg.Context, x answer) {
 	mg.Column(c).Grow(1).MinHeight(0).Padding(16).Gap(2).Children(func() {
 		needEyebrow(c, x.need)
 		mg.Text(c, needTitle(x.need)).FontSize(fsHeadline).FontWeight(fwSemibold).LineHeight(1.3).MaxLines(2).Margin(6, 0, 0, 0)
-		mg.Text(c, needDetail(x.need)).FontSize(fsSmall).TextColor(p.ink2).MaxLines(2)
+		detail := needDetail(x.need)
+		if newAgentNeed(x.need) {
+			_, picker := a.api.(agentScoper)
+			detail = agentRequestDetail(x.need, picker)
+		}
+		mg.Text(c, detail).FontSize(fsSmall).TextColor(p.ink2).MaxLines(2)
 		if x.need.Screenshot != nil && x.need.Kind == gateway.NeedApproval && !newAgentNeed(x.need) {
 			// What was answered, in the room the panel had for it.
 			a.approvalFigure(c, x.need, nil).Margin(12, 0, 0, 0).Grow(1).MinHeight(60)

@@ -274,7 +274,7 @@ func TestStuckClearsOnAnAnswer(t *testing.T) {
 		{"elements", func(p *fallbackPhone) { p.insp.nodes = []axNode{owned(951, "Shopping list, Heading")} }},
 		{"elements of no app", func(p *fallbackPhone) { p.insp.nodes = []axNode{owned(953, "Allow, Button")} }},
 		{"no handle", func(p *fallbackPhone) { p.insp.walkErr = fmt.Errorf("%w: %w", errAXWalk, errAXNoHandle) }},
-		{"a ping", func(p *fallbackPhone) { p.d.noteReadWeb(true) }},
+		{"a ping", func(p *fallbackPhone) { p.d.noteReadWeb(true, notesApp.ID, time.Now()) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := newFallbackPhone()

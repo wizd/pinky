@@ -20,7 +20,7 @@
 //	androidctl [-s serial] stream [-seconds N] [-max-size N] [-out FILE.h264]
 //	androidctl [-s serial] settle [-max MS]  (time until the screen is still)
 //	androidctl [-s serial] run [-person] STEP...  (steps with action and settle timings)
-//	androidctl [-s serial] companion-install [-force] (install or update the companion app)
+//	androidctl [-s serial] companion-install [-force] [-replace] (install or update the companion app)
 //	androidctl [-s serial] companion-state
 //	androidctl [-s serial] checkup [-json]   (what the phone needs for Pinky, item by item)
 //	androidctl [-s serial] bg [-app APP] [-out FILE.h264] [-seconds N] [-input scrcpy|companion] [STEP...]
@@ -131,8 +131,11 @@ commands:
   settle [-max MS]                time until the screen stops changing
   run [-person] STEP...           run steps, timing each action and its settle;
                                   -person counts PersonWatcher signals meanwhile
-  companion-install [-force]      install or update the companion app and turn
-                                  its service on (setup only)
+  companion-install [-force] [-replace]
+                                  install or update the companion app and turn
+                                  its service on (setup only); -replace removes
+                                  a build signed with another key first, which
+                                  deletes the app's data
   companion-state                 on, off, missing, outdated, no_apk or old_android
   bg [-app APP] [-seconds N] [-out FILE.h264] [-input scrcpy|companion] [STEP...]
                                   open a virtual display and run steps on it;
@@ -373,15 +376,30 @@ func run(ctx context.Context, p *android.Provider, serial, cmd string, args []st
 	case "companion-install":
 		fs := flag.NewFlagSet("companion-install", flag.ExitOnError)
 		force := fs.Bool("force", false, "install even when the phone has the same version (a build with other changes)")
+		replace := fs.Bool("replace", false, "replace a build signed with another key: remove it, which deletes the app's data, and install the bundled one")
 		fs.Parse(args)
 		start := time.Now()
+		if *replace {
+			r, err := d.ReplaceCompanion(ctx)
+			switch {
+			case r.Removed:
+				fmt.Printf("removed %s, and the app's data with it; the bundled build did not install\n", r.From)
+			case r.Replaced:
+				fmt.Printf("replaced %s (signed with another key) with %s\n", r.From, r.To)
+			case r.To != r.From:
+				fmt.Printf("installed %s (was %q)\n", r.To, r.From)
+			}
+			if err != nil {
+				return err
+			}
+			fmt.Printf("its service is on (%v)\n", time.Since(start).Round(time.Millisecond))
+			return nil
+		}
 		res, err := d.SetUpCompanion(ctx, *force)
 		if err != nil {
 			return err
 		}
 		switch {
-		case res.Replaced:
-			fmt.Printf("replaced build %d (signed with another key) with %s build %d\n", res.Before.Code, res.Bundled.Name, res.Bundled.Code)
 		case res.Installed && res.Before.Code > 0:
 			fmt.Printf("updated build %d to %s build %d\n", res.Before.Code, res.Bundled.Name, res.Bundled.Code)
 		case res.Installed:

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +39,12 @@ type askState struct {
 	msgErr string
 	msgFor string // the phone msgErr is for
 
+	// quoted is what the person quoted of Pinky's reply for Continue
+	// (askReply), and focusNext moves the focus to Continue's field once a
+	// passage is quoted, for the words that go with it.
+	quoted    askQuoted
+	focusNext bool
+
 	// keys says which services have an API key saved, by the name it is
 	// saved under (pilot.Config.KeyName), once looked up off the main
 	// thread.
@@ -65,6 +72,14 @@ type askState struct {
 	usage     []pilot.UsageRow
 	usageAt   time.Time
 	usageBusy bool
+}
+
+// askQuoted is what the person quoted of Pinky's reply on a phone's ended
+// task: the phone, the task's quoteKey, and the passages in the order
+// they were quoted.
+type askQuoted struct {
+	device, task string
+	quotes       []string
 }
 
 // The editors of Ask Pinky's settings.
@@ -193,6 +208,11 @@ func (a *app) askBox(c *mg.Context) {
 	st := &a.ask
 	id := d.Info.ID
 	ps, has := a.opt.Pilot.Status(id)
+	// Quotes last as long as the reply they are of: Continue, Dismiss and
+	// another task, from wherever they come, end them.
+	if st.quoted.device == id && (!has || st.quoted.task != quoteKey(ps)) {
+		st.dropQuotes(id)
+	}
 	card(c, mg.Column(c.Key("ask")).Padding(14)).Gap(sp3).Label(locales.AskTitle()).Children(func() {
 		if has && ps.Running() {
 			a.askRunning(c, ps)
@@ -306,6 +326,7 @@ func (a *app) askStart(id string, screen bool) {
 	case err == nil:
 		st.draft, st.err, st.errFor = "", "", ""
 		st.gen++
+		st.dropQuotes(id)
 	case errors.Is(err, pilot.ErrNoTask):
 	case errors.Is(err, pilot.ErrNoModel):
 		a.openAskSettings()
@@ -358,7 +379,14 @@ func (a *app) askPending(c *mg.Context, s pilot.Status) {
 				})
 				return
 			}
-			mg.Text(c, m.Text).FontSize(fsSmall).LineHeight(1.4).Selectable()
+			// A message that continues the task may quote Pinky's reply,
+			// or be only quotes.
+			for _, q := range m.Quotes {
+				quoteText(c, q, fsSmall, 3)
+			}
+			if m.Text != "" || len(m.Quotes) == 0 {
+				mg.Text(c, m.Text).FontSize(fsSmall).LineHeight(1.4).Selectable()
+			}
 			if !s.Running() {
 				// Once it ended, askUnread above says what became of them.
 				return
@@ -393,11 +421,15 @@ func (a *app) askMessageRow(c *mg.Context, device string, ended bool) {
 	}
 	mg.Row(c).Gap(sp2).AlignItems(mg.Center).Children(func() {
 		in := mg.TextInput(c.Key(key), text).Label(label).Placeholder(placeholder).Grow(1).MinWidth(0)
-		// Continue sends the unread messages even with nothing typed.
+		if ended && st.focusNext {
+			in.Focus()
+		}
+		// Continue sends the unread messages and the quotes even with
+		// nothing typed.
 		can := strings.TrimSpace(*text) != ""
 		if ended && !can {
 			s, _ := a.opt.Pilot.Status(device)
-			can = len(s.Pending) > 0
+			can = len(s.Pending) > 0 || len(a.askQuotes(s)) > 0
 		}
 		send := button(c, action, btnOpt{small: true, kind: btnPrimary}).Disabled(!can)
 		if can && (send.Clicked() || in.Submitted()) {
@@ -448,13 +480,23 @@ func (a *app) askEdit(device, id, text string) {
 	}
 }
 
+// askContinue continues the ended task with the words typed for it and
+// the passages of Pinky's reply quoted.
 func (a *app) askContinue(device string) {
 	st := &a.ask
-	if err := a.opt.Pilot.Continue(device, st.next); err != nil {
+	s, _ := a.opt.Pilot.Status(device)
+	var err error
+	if qs := a.askQuotes(s); len(qs) > 0 {
+		err = a.opt.Pilot.(PilotQuoting).ContinueQuoting(device, st.next, qs)
+	} else {
+		err = a.opt.Pilot.Continue(device, st.next)
+	}
+	if err != nil {
 		st.msgErr, st.msgFor = locales.AskErrSend(err.Error()), device
 		return
 	}
 	st.next, st.msgErr = "", ""
+	st.dropQuotes(device)
 	st.mgen++
 }
 
@@ -481,9 +523,14 @@ func (a *app) askEnded(c *mg.Context, s pilot.Status) {
 			mg.Text(c, title).FontWeight(fwSemibold).Grow(1).MinWidth(0)
 			if quietButton(c, locales.AskDismiss()).Clicked() {
 				a.opt.Pilot.Dismiss(s.Device)
+				a.ask.dropQuotes(s.Device)
 			}
 		})
-		if reason != "" {
+		switch {
+		case reason == "":
+		case a.quotable(s):
+			a.askReply(c, s, reason)
+		default:
 			mg.Text(c, reason).FontSize(fsSmall).LineHeight(1.4).Selectable()
 		}
 		mg.Text(c, usageText(s, c.Now())).FontSize(fsCaption).TextColor(p.ink3).FontFeatures("tnum")
@@ -499,7 +546,125 @@ func (a *app) askEnded(c *mg.Context, s pilot.Status) {
 		mg.Text(c, locales.AskUnread()).FontSize(fsSmall).LineHeight(1.4).TextColor(p.ink2)
 		a.askPending(c, s)
 	}
+	a.askQuoteList(c, s)
 	a.askMessageRow(c, s.Device, true)
+	a.ask.focusNext = false
+}
+
+// quotable is whether the person may quote the reply on a task that
+// ended, for Continue: a reply the model wrote (Done, Failed), not
+// Pinky's own words about a limit or an error, on a task that can go on,
+// with a runner that takes quotes (PilotQuoting).
+func (a *app) quotable(s pilot.Status) bool {
+	if _, ok := a.opt.Pilot.(PilotQuoting); !ok || !s.Continuable || strings.TrimSpace(s.Summary) == "" {
+		return false
+	}
+	return s.End == pilot.Done || s.End == pilot.Failed
+}
+
+// quoteKey tells an ended task's reply from another: the task's start
+// and its end, which Continue moves.
+func quoteKey(s pilot.Status) string {
+	return fmt.Sprintf("%d/%d", s.Started.UnixNano(), s.Ended.UnixNano())
+}
+
+// askQuotes are the passages the person quoted of the reply on the ended
+// task s, nil when none.
+func (a *app) askQuotes(s pilot.Status) []string {
+	if q := a.ask.quoted; q.device == s.Device && q.task == quoteKey(s) && a.quotable(s) {
+		return q.quotes
+	}
+	return nil
+}
+
+// dropQuotes forgets what the person quoted on the phone's ended task.
+func (st *askState) dropQuotes(device string) {
+	if st.quoted.device == device {
+		st.quoted = askQuoted{}
+	}
+}
+
+// askReply is Pinky's reply on a task that ended, which the person may
+// select and quote for Continue: its menu has Quote, which needs a
+// selection, before Copy and Select All. Quote again adds another passage,
+// as long as it is not quoted already.
+func (a *app) askReply(c *mg.Context, s pilot.Status, reply string) {
+	box := mg.Column(c.Key("ask-reply")).Selectable()
+	box.ContextMenu(func(m *mg.Menu) {
+		q := selectedQuote(box.SelectedTexts())
+		if m.Item(locales.AskQuote()).Disabled(q == "").Chosen() && q != "" {
+			a.addQuote(s, q)
+		}
+		m.Separator()
+		m.EditItems()
+	})
+	box.Children(func() {
+		mg.Text(c, reply).FontSize(fsSmall).LineHeight(1.4)
+	})
+}
+
+// selectedQuote is the text a selection holds, its paragraphs' parts
+// joined by newlines, "" when it is only space.
+func selectedQuote(parts []mg.SelectedText) string {
+	var out []string
+	for _, p := range parts {
+		r := []rune(p.Text)
+		from, to := min(max(p.Start, 0), len(r)), min(max(p.End, 0), len(r))
+		if from < to {
+			out = append(out, string(r[from:to]))
+		}
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+// addQuote adds a passage of the reply on the ended task s to the quotes
+// for Continue, unless it is there already. Quotes of another reply make
+// way for it.
+func (a *app) addQuote(s pilot.Status, q string) {
+	st := &a.ask
+	if k := quoteKey(s); st.quoted.device != s.Device || st.quoted.task != k {
+		st.quoted = askQuoted{device: s.Device, task: k}
+	}
+	if !slices.Contains(st.quoted.quotes, q) {
+		st.quoted.quotes = append(slices.Clone(st.quoted.quotes), q)
+	}
+	st.focusNext = true
+}
+
+// askQuoteList is the passages of Pinky's reply quoted for Continue, above
+// its field, each with a button that takes it out.
+func (a *app) askQuoteList(c *mg.Context, s pilot.Status) {
+	qs := a.askQuotes(s)
+	if len(qs) == 0 {
+		return
+	}
+	st := &a.ask
+	mg.Column(c.Key("ask-quotes")).Gap(sp1).Children(func() {
+		for _, q := range qs {
+			mg.Row(c.Key("ask-quote-" + q)).Gap(sp1).AlignItems(mg.Start).Children(func() {
+				// The first line beside the button's middle.
+				quoteText(c, q, fsSmall, 3).Grow(1).MinWidth(0).Margin(4, 0, 0, 0)
+				if iconButton(c, icX, locales.AskQuoteRemoveLabel(clipTask(q)), locales.AskQuoteRemove(), false).Shrink(0).Clicked() {
+					if i := slices.Index(st.quoted.quotes, q); i >= 0 {
+						st.quoted.quotes = slices.Delete(slices.Clone(st.quoted.quotes), i, i+1)
+					}
+				}
+			})
+		}
+	})
+}
+
+// quoteText is a passage of Pinky's reply the person quoted, as a quote:
+// dimmed, after a bar down its left side, in at most lines lines (all for
+// 0), and named as a quote for assistive technology.
+func quoteText(c *mg.Context, q string, size float32, lines int) mg.Element {
+	p := pal(c)
+	t := mg.Text(c, q).FontSize(size).LineHeight(1.4).TextColor(p.ink2).Label(locales.AskQuoted(q)).
+		Padding(0, 0, 0, sp2).BorderWidth(0, 0, 0, 2).BorderColor(p.line2)
+	if lines > 0 {
+		t.MaxLines(lines)
+	}
+	return t
 }
 
 // askSetup is the box while Ask Pinky lacks a key or a model.
@@ -924,6 +1089,8 @@ func checkText(r pilot.CheckResult) string {
 		return locales.CheckNoKey()
 	case pilot.CheckBadKey:
 		return locales.CheckBadKey()
+	case pilot.CheckForbidden:
+		return locales.CheckForbidden()
 	case pilot.CheckNoCredit:
 		return locales.CheckNoCredit()
 	case pilot.CheckNotFound:

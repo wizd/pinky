@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,7 +21,8 @@ type quietProvider struct {
 	quiet   atomic.Int32 // restarts without a password
 	allows  atomic.Int32
 	failing atomic.Bool
-	stuck   atomic.Bool // a restart does not bring the phone back
+	stuck   atomic.Bool                   // a restart does not bring the phone back
+	hold    atomic.Pointer[chan struct{}] // a restart returns once it is closed
 }
 
 func (p *quietProvider) QuietRestart() (bool, bool) { return true, p.allowed.Load() }
@@ -32,11 +34,18 @@ func (p *quietProvider) AllowQuietRestart(_ context.Context, on bool, reason str
 	return nil
 }
 
-func (p *quietProvider) RestartDeviceServiceQuietly(context.Context) error {
+func (p *quietProvider) RestartDeviceServiceQuietly(ctx context.Context) error {
 	if !p.allowed.Load() {
 		return errors.New("not allowed")
 	}
 	p.quiet.Add(1)
+	if h := p.hold.Load(); h != nil {
+		select {
+		case <-*h:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if p.failing.Load() {
 		return errors.New("killall failed")
 	}
@@ -171,6 +180,120 @@ func TestQuietRestartForAgent(t *testing.T) {
 	obs = s.Observe(context.Background(), ObserveRequest{})
 	if obs.IsError() || !strings.Contains(obs.Message, "Pinky restarted it without a password") {
 		t.Fatalf("observing after the restart: %+v", obs)
+	}
+}
+
+// TestQuietRestartCallWaits: an agent's call that comes while the device
+// service restarts by itself for its phone (discovery restarts it while
+// the task holds the phone) waits for the restart and then for the phone,
+// as the call that restarts it does, instead of telling the agent to look
+// again in a minute; so does a call that comes after such a restart,
+// before the service lists the phone again.
+func TestQuietRestartCallWaits(t *testing.T) {
+	g, p := lostGateway(t, true)
+	ctx := context.Background()
+	s := g.OpenSession(agent)
+	defer s.Close()
+	if res := s.Connect(ctx, ConnectRequest{Task: "Check the weather"}); res.Status != StatusSettled {
+		t.Fatalf("connecting: %+v", res)
+	}
+	// lose has the service lose the phone again, quietRestartEvery after
+	// the last restart, so discovery restarts it.
+	lose := func() {
+		t.Helper()
+		p.lost.Store(true)
+		waitFor(t, "the iPhone lost again", func() bool { v, _ := viewOf(g, "iphone"); return v.StatusLine == "Lost on Wi-Fi" })
+		g.mu.Lock()
+		g.serviceRestarts[driver.IOS] = time.Now().Add(-quietRestartEvery)
+		g.mu.Unlock()
+	}
+	// observe starts an observation and checks that it waits.
+	observe := func() <-chan *Result {
+		t.Helper()
+		ch := make(chan *Result, 1)
+		go func() { ch <- s.Observe(ctx, ObserveRequest{}) }()
+		select {
+		case obs := <-ch:
+			t.Fatalf("observing did not wait for the phone: %+v", obs)
+		case <-time.After(200 * time.Millisecond):
+		}
+		return ch
+	}
+	back := func(ch <-chan *Result) {
+		t.Helper()
+		select {
+		case obs := <-ch:
+			if obs.IsError() || obs.Status != StatusSettled || !strings.Contains(obs.Message, "Pinky restarted it without a password") {
+				t.Fatalf("observing once the phone was back: %+v", obs)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("observing did not return once the phone was back")
+		}
+	}
+
+	// The call comes while discovery's restart runs.
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release)
+	p.hold.Store(&hold)
+	lose()
+	go g.Refresh(ctx)
+	waitFor(t, "discovery restarting the service", func() bool { return p.quiet.Load() == 2 })
+	ch := observe()
+	release()
+	back(ch)
+
+	// The call comes once the restart returned, before the phone is back.
+	p.hold.Store(nil)
+	p.stuck.Store(true)
+	lose()
+	g.Refresh(ctx)
+	waitFor(t, "discovery restarting the service again", func() bool { return p.quiet.Load() == 3 })
+	ch = observe()
+	p.lost.Store(false)
+	g.Refresh(ctx)
+	back(ch)
+	if n := p.quiet.Load(); n != 3 {
+		t.Fatalf("%d restarts, want 3", n)
+	}
+}
+
+// TestConnectWaitsForOpen: phone_connect, which found its phone lost, waits
+// for it when the phone is back by its first read and Pinky opens it again,
+// as an action does (gateOnce). A discovery pass that restarted the device
+// service as the agent connected, or the service listing the phone again,
+// had the first read find the phone listed but not open yet, and tell the
+// agent it was offline.
+func TestConnectWaitsForOpen(t *testing.T) {
+	g, p := lostGatewayWith(t, false, false, func(o *Options) { o.DiscoverEvery = time.Hour })
+	ctx := context.Background()
+	s := g.OpenSession(agent)
+	defer s.Close()
+	// What phone_connect did with the phone lost, before its first read.
+	g.mu.Lock()
+	d := g.devices["iphone"]
+	l := g.newLeaseLocked(s, d, "Check the weather", nil)
+	l.inflight++
+	g.mu.Unlock()
+	defer s.done(l)
+
+	p.mu.Lock()
+	p.openDelay = 300 * time.Millisecond
+	p.mu.Unlock()
+	p.lost.Store(false)
+	refreshed := make(chan struct{})
+	go func() {
+		defer close(refreshed)
+		g.Refresh(ctx)
+	}()
+	defer func() { <-refreshed }()
+	waitFor(t, "Pinky opening the iPhone", func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return d.opening
+	})
+	if res := g.firstScreen(ctx, l); res.IsError() || res.Status != StatusSettled {
+		t.Fatalf("the first read: %+v", res)
 	}
 }
 
@@ -328,4 +451,30 @@ func TestQuietRestartInVain(t *testing.T) {
 	})
 	p.lost.Store(true)
 	waitFor(t, "a restart for the phone lost again", func() bool { return p.quiet.Load() == 2 })
+}
+
+// TestRestartListedAtItsTime: a listing with the restart's own time, which
+// Windows' clock gives a quick restart and the listing right after it,
+// counts as the service listing the phone since the restart: calls do not
+// wait out lostBackWait for it, and the restart is not taken as in vain
+// (TestQuietRestartForAgent failed on Windows that way).
+func TestRestartListedAtItsTime(t *testing.T) {
+	r := time.Now().Add(-time.Second)
+	d := &device{serviceRestarted: r, serviceListedAt: r}
+	if restartWorkingLocked(d) {
+		t.Error("a restart the service listed the phone at counts as still working")
+	}
+	d.serviceListedAt = r.Add(-time.Millisecond)
+	if !restartWorkingLocked(d) {
+		t.Error("a restart the service has not listed the phone since does not count as working")
+	}
+	r = time.Now().Add(-2 * lostBackWait)
+	d = &device{serviceRestarted: r, serviceListedAt: r}
+	if restartInVainLocked(d) {
+		t.Error("a restart the service listed the phone at counts as in vain")
+	}
+	d.serviceListedAt = r.Add(-time.Millisecond)
+	if !restartInVainLocked(d) {
+		t.Error("a restart the service has not listed the phone since does not count as in vain")
+	}
 }

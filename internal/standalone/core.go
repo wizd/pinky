@@ -70,7 +70,13 @@ type Options struct {
 	// BackgroundTouch sends the person's finger on the floating window to
 	// the background display the task works on.
 	BackgroundTouch func(ctx context.Context, a driver.TouchAction, p screen.Point) error
-	Log             *slog.Logger
+	// Agents offers the MCP tools over HTTP to agents on the phone itself,
+	// such as Claude Code in Termux, while the person has them on
+	// (agents.go). AgentsAddr is where they connect, a loopback address;
+	// empty is DefaultAgentsAddr.
+	Agents     bool
+	AgentsAddr string
+	Log        *slog.Logger
 }
 
 // Core is Pinky on the phone.
@@ -101,6 +107,10 @@ type Core struct {
 	sc        *schedule.Scheduler
 	notices   []Notice
 	noticeSeq int64
+
+	// local serves agents on the phone (agents.go); nil without
+	// Options.Agents.
+	local *localAgents
 }
 
 // Errors of the control commands.
@@ -153,6 +163,16 @@ func New(o Options) (*Core, error) {
 		cancel()
 		g.Close()
 		return nil, err
+	}
+	if o.Agents {
+		a, err := newLocalAgents(c, o.DataDir, o.AgentsAddr)
+		if err != nil {
+			cancel()
+			c.sc.Close()
+			g.Close()
+			return nil, err
+		}
+		c.local = a
 	}
 	popt := o.Pilot
 	popt.Server, popt.Version, popt.Notify = c.MCP, o.Version, c.changed
@@ -207,6 +227,9 @@ func New(o Options) (*Core, error) {
 
 // Close stops the task and the gateway.
 func (c *Core) Close() {
+	if c.local != nil {
+		c.local.close()
+	}
 	c.cancel()
 	c.sc.Close()
 	c.pilot.Close()

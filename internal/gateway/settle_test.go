@@ -247,6 +247,12 @@ func (d *laggyDev) waits() []time.Duration {
 // there.
 func laggyCheckout(t *testing.T, opts ...func(*Options)) (*Gateway, *laggyDev, screen.Point) {
 	t.Helper()
+	return laggyCheckoutOn(t, func(d *laggyDev) driver.Device { return d }, opts...)
+}
+
+// laggyCheckoutOn is laggyCheckout on the driver wrap makes of the phone.
+func laggyCheckoutOn(t *testing.T, wrap func(*laggyDev) driver.Device, opts ...func(*Options)) (*Gateway, *laggyDev, screen.Point) {
+	t.Helper()
 	ctx := context.Background()
 	probe := demo.NewDevice("probe", "Probe", driver.Android)
 	probe.Show("cart")
@@ -268,7 +274,7 @@ func laggyCheckout(t *testing.T, opts ...func(*Options)) (*Gateway, *laggyDev, s
 		}
 	}
 	dev := &laggyDev{Device: base, lag: 300 * time.Millisecond}
-	g := newDevGateway(t, base, dev, append([]func(*Options){func(o *Options) {
+	g := newDevGateway(t, base, wrap(dev), append([]func(*Options){func(o *Options) {
 		o.SettleMax = time.Second
 		o.MaxBlock = 100 * time.Millisecond
 	}}, opts...)...)
@@ -509,4 +515,213 @@ func TestObserveWaitKeepsTheSettleLimit(t *testing.T) {
 	time.AfterFunc(50*time.Millisecond, func() { base.Show("dinely") })
 	mustStatus(t, s.Observe(ctx, ObserveRequest{WaitMS: 2000}), StatusSettled)
 	sameWaits(t, "phone_observe with wait_ms", dev.waits(), 100*time.Millisecond)
+}
+
+// liveDev is a demo phone whose screen changes all the time, as a video's
+// does, with a driver that tells (driver.LiveSettler): a wait that knows
+// when the action's input began ends after after with SettleLive; others
+// run out, as movingDev's do. It notes each wait that knows.
+type liveDev struct {
+	*movingDev
+	after time.Duration
+
+	askMu sync.Mutex
+	asked []liveAsk
+}
+
+// liveAsk is a WaitSettle call: since, and when it was made.
+type liveAsk struct{ since, at time.Time }
+
+func (d *liveDev) WaitSettle(ctx context.Context, limit time.Duration, since time.Time) (driver.Settle, error) {
+	if since.IsZero() {
+		if settled, err := d.WaitSettled(ctx, limit); err != nil || !settled {
+			return driver.SettleTimeout, err
+		}
+		return driver.Settled, nil
+	}
+	d.askMu.Lock()
+	d.asked = append(d.asked, liveAsk{since, time.Now()})
+	d.askMu.Unlock()
+	d.movingDev.mu.Lock()
+	d.limits = append(d.limits, limit)
+	d.movingDev.mu.Unlock()
+	t := time.NewTimer(min(d.after, limit))
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+		return driver.SettleTimeout, ctx.Err()
+	}
+	if d.after >= limit {
+		return driver.SettleTimeout, nil
+	}
+	return driver.SettleLive, nil
+}
+
+// asks returns the WaitSettle calls since the last call.
+func (d *liveDev) asks() []liveAsk {
+	d.askMu.Lock()
+	defer d.askMu.Unlock()
+	out := d.asked
+	d.asked = nil
+	return out
+}
+
+// On a screen that changes all the time, a driver that tells ends an
+// action's wait as soon as it can tell, with settle: live: not a read made
+// early, as settle_ms makes one. The next action still waits out the rest
+// of the limit before it reads the screen (settleOwed). A swipe never asks:
+// what it sets moving changes the screen as a video does (liveFrom).
+func TestSettleLiveScreen(t *testing.T) {
+	ctx := context.Background()
+	base := demo.NewDevice("pixel", "Pixel 9", driver.Android)
+	dev := &liveDev{movingDev: &movingDev{Device: base}, after: 30 * time.Millisecond}
+	g := newDevGateway(t, base, dev, func(o *Options) { o.SettleMax = 300 * time.Millisecond })
+	s, _ := connect(t, g, "Watch a video")
+	res := s.Act(ctx, Call{}, Action{Tool: "launch", App: "Dinely"})
+	mustStatus(t, res, StatusSettled)
+	time.Sleep(300 * time.Millisecond) // nothing owed
+	dev.waits()
+	dev.asks()
+
+	before := time.Now()
+	res = s.Act(ctx, Call{}, Action{Tool: "tap", Ref: ref(t, res, "Orders")})
+	mustStatus(t, res, StatusSettled)
+	if res.Settle != "live" || res.Early || strings.Contains(res.Message, "Read before the screen settled") {
+		t.Fatalf("a tap on a live screen: %+v", res)
+	}
+	if res.Screen == nil || !strings.Contains(strings.Join(res.Diff, "\n"), "Reorder") && !res.Full {
+		t.Fatalf("the tap's result misses the orders: %q", res.Diff)
+	}
+	asks := dev.asks()
+	// Windows' clock moves in steps of up to about 16 ms, so the tap's input
+	// may begin at the very time the wait asks.
+	if len(asks) != 1 || asks[0].since.Before(before) || asks[0].since.After(asks[0].at) {
+		t.Fatalf("asked %+v, want once, with the time the tap's input began, after %v", asks, before)
+	}
+	sameWaits(t, "a tap on a live screen", dev.waits(), 300*time.Millisecond)
+
+	res = s.Act(ctx, Call{}, Action{Tool: "swipe", Direction: "up"})
+	mustStatus(t, res, StatusSettled)
+	if res.Settle != "timeout" {
+		t.Fatalf("a swipe on a live screen: %+v", res)
+	}
+	if asks := dev.asks(); len(asks) != 0 {
+		t.Fatalf("a swipe asked whether the screen is live: %+v", asks)
+	}
+	waits := dev.waits()
+	// The rest of the tap's 300ms is 270ms or less, or up to about 285ms on
+	// Windows, whose clock may count the tap's 30ms wait as one step of
+	// about 16 ms. Owing 300ms from the end of the tap's wait would leave
+	// nearly all of it.
+	if len(waits) != 2 || waits[0] <= 0 || waits[0] > 285*time.Millisecond {
+		t.Fatalf("a swipe after a tap that ended live waited %v, want the rest of the tap's 300ms and then 300ms", waits)
+	}
+	sameWaits(t, "a swipe", waits[1:], 300*time.Millisecond)
+}
+
+// liveFrom asks the driver whether the screen is live after a tap or
+// typing, but not after an action whose effect goes on as a video's change
+// does or that takes the screen through a long transition, nor after one
+// the person allowed, which waits the whole limit.
+func TestLiveFrom(t *testing.T) {
+	began := time.Now()
+	for _, c := range []struct {
+		a    Action
+		p    prep
+		live bool
+	}{
+		{Action{Tool: "tap"}, prep{}, true},
+		{Action{Tool: "type"}, prep{}, true},
+		{Action{Tool: "key", Key: "back"}, prep{}, false},
+		{Action{Tool: "key", Key: "home"}, prep{}, false},
+		{Action{Tool: "launch", App: "Dinely"}, prep{}, false},
+		{Action{Tool: "swipe"}, prep{}, false},
+		{Action{Tool: "drag"}, prep{}, false},
+		{Action{Tool: "pinch"}, prep{}, false},
+		{Action{Tool: "tap"}, prep{settleFull: true}, false},
+	} {
+		if got := liveFrom(c.a, &c.p, began); got.IsZero() == c.live {
+			t.Errorf("%s (settleFull %v): %v, want live %v", c.a.Tool, c.p.settleFull, got, c.live)
+		}
+	}
+}
+
+// An action the person allowed waits the whole limit on a screen that
+// changes all the time too: the driver is not asked whether it is live.
+func TestSettleLiveNotWhenThePersonAllows(t *testing.T) {
+	ctx := context.Background()
+	base := demo.NewDevice("pixel", "Pixel 9", driver.Android)
+	dev := &liveDev{movingDev: &movingDev{Device: base}, after: 20 * time.Millisecond}
+	g := newDevGateway(t, base, dev, func(o *Options) {
+		o.SettleMax = 100 * time.Millisecond
+		o.MaxBlock = 50 * time.Millisecond
+	})
+	s, _ := connect(t, g, "Lunch")
+	cart := toCart(t, s)
+	place := ref(t, cart, "Place order · $12.80")
+	res := s.Act(ctx, Call{}, Action{Tool: "tap", Ref: place})
+	mustStatus(t, res, StatusPending)
+	if err := g.Decide(waitNeed(t, g).ID, AllowTask, ""); err != nil {
+		t.Fatal(err)
+	}
+	dev.asks()
+	res = s.Act(ctx, Call{ApprovalID: res.ApprovalID}, Action{Tool: "tap", Ref: place})
+	mustStatus(t, res, StatusSettled)
+	if base.Current() != "done" || res.Settle != "timeout" {
+		t.Fatalf("approved payment: screen %q, %+v", base.Current(), res)
+	}
+	if asks := dev.asks(); len(asks) != 0 {
+		t.Fatalf("the approved payment asked whether the screen is live: %+v", asks)
+	}
+}
+
+// liveLaggy is laggyDev with a driver that calls the screen live as soon as
+// an action's wait begins, before what the action did shows: a wrong call,
+// which must not let the next action be judged against the screen from
+// before it.
+type liveLaggy struct{ *laggyDev }
+
+func (d liveLaggy) WaitSettle(ctx context.Context, limit time.Duration, since time.Time) (driver.Settle, error) {
+	if since.IsZero() {
+		if settled, err := d.WaitSettled(ctx, limit); err != nil || !settled {
+			return driver.SettleTimeout, err
+		}
+		return driver.Settled, nil
+	}
+	return driver.SettleLive, nil
+}
+
+// Tapping the cart and then where Place order appears asks for the payment
+// even when the driver calls the screen live before the cart shows: the
+// second tap waits out the rest of the first one's limit before it reads
+// the screen the rules judge it against.
+func TestSettleLiveStillAsksBeforePaying(t *testing.T) {
+	ctx := context.Background()
+	live := func(d *laggyDev) driver.Device { return liveLaggy{d} }
+	t.Run("batch", func(t *testing.T) {
+		g, dev, place := laggyCheckoutOn(t, live)
+		s, first := connect(t, g, "Lunch")
+		res := s.Batch(ctx, BatchRequest{Steps: []Action{
+			{Tool: "tap", Ref: ref(t, first, "Cart · 1")},
+			{Tool: "tap", Point: &place},
+		}})
+		mustStatus(t, res, StatusPending)
+		if len(res.Steps) != 2 || res.Steps[0].Settle != "live" || res.Rule != "Payments" {
+			t.Fatalf("batch: %+v", res)
+		}
+		notPlaced(t, dev)
+	})
+	t.Run("two calls", func(t *testing.T) {
+		g, dev, place := laggyCheckoutOn(t, live)
+		s, first := connect(t, g, "Lunch")
+		res := s.Act(ctx, Call{}, Action{Tool: "tap", Ref: ref(t, first, "Cart · 1")})
+		mustStatus(t, res, StatusSettled)
+		if res.Settle != "live" {
+			t.Fatalf("the cart tap: %+v", res)
+		}
+		res = s.Act(ctx, Call{}, Action{Tool: "tap", Point: &place})
+		mustStatus(t, res, StatusPending)
+		notPlaced(t, dev)
+	})
 }

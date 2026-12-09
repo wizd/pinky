@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/DIYgod/pinky/internal/driver/android/cover"
 	"github.com/DIYgod/pinky/internal/screen"
 )
 
@@ -24,6 +25,10 @@ type uiNode struct {
 
 	Checkable, Checked, Clickable, Enabled, Focusable, Focused bool
 	Scrollable, LongClickable, Password, Selected              bool
+
+	// DrawingOrder is the node's place in the order its parent draws its
+	// children, 1 for the first; 0 when the dump has no drawing-order.
+	DrawingOrder int
 
 	Bounds   screen.Rect
 	Children []*uiNode
@@ -146,6 +151,8 @@ func nodeFromAttrs(attrs []xml.Attr) *uiNode {
 			n.Selected = v == "true"
 		case "bounds":
 			n.Bounds = parseBounds(v)
+		case "drawing-order":
+			n.DrawingOrder, _ = strconv.Atoi(v)
 		}
 	}
 	return n
@@ -203,13 +210,14 @@ const (
 // convertTree turns a dump into screen elements in tree order. It keeps
 // nodes that are interactive or carry text, merges the text and check state
 // of plain children into the clickable container that owns them (the way
-// TalkBack reads a row), and clips bounds to the w x h screen.
+// TalkBack reads a row), clips bounds to the w x h screen, and cuts what the
+// app draws over its lists from the elements in them.
 func convertTree(t *uiTree, w, h int) []screen.Element {
-	c := &converter{w: w, h: h, absorbed: map[*uiNode]bool{}, merged: map[*uiNode]*merge{}}
+	c := &converter{w: w, h: h, absorbed: map[*uiNode]bool{}, merged: map[*uiNode]*merge{}, drawn: &cover.Tree{}}
 	for _, r := range t.Roots {
-		c.walk(r, nil, "")
+		c.walk(r, nil, "", -1)
 	}
-	return c.out
+	return c.cover()
 }
 
 type converter struct {
@@ -217,6 +225,8 @@ type converter struct {
 	absorbed map[*uiNode]bool
 	merged   map[*uiNode]*merge
 	out      []screen.Element
+	drawn    *cover.Tree // every node, for what the app draws over its lists
+	from     []int       // for each element of out, its node in drawn
 }
 
 // merge is what a container took over from its plain descendants.
@@ -226,13 +236,17 @@ type merge struct {
 	checked bool
 }
 
-func (c *converter) walk(n *uiNode, path []string, parentLabel string) {
+// walk converts n and its subtree. up is n's parent in c.drawn, -1 for a
+// root.
+func (c *converter) walk(n *uiNode, path []string, parentLabel string, up int) {
+	i := c.drawn.Add(up, n.DrawingOrder, n.Scrollable || isListClass(simpleClass(n.Class)), clip(n.Bounds, c.w, c.h))
 	if !c.absorbed[n] {
 		if isActionable(n) && !n.Scrollable {
 			c.mergeInto(n)
 		}
 		if e, ok := c.element(n, path, parentLabel); ok {
 			c.out = append(c.out, e)
+			c.from = append(c.from, i)
 		}
 	}
 	label := parentLabel
@@ -241,8 +255,37 @@ func (c *converter) walk(n *uiNode, path []string, parentLabel string) {
 	}
 	path = append(path, signature(n))
 	for _, ch := range n.Children {
-		c.walk(ch, path, label)
+		c.walk(ch, path, label, i)
 	}
+}
+
+// cover cuts what the app draws over its own lists from the elements in
+// them (GitHub issue #267; see package cover): its bottom bar, a floating
+// button, a snackbar. An element whose middle lies under one of them keeps
+// the largest part that none of them covers, and goes when too little of
+// it is left, as on iOS. The dump holds the views that are not important
+// for accessibility too, so a bar's own view covers what lies between its
+// buttons as well.
+func (c *converter) cover() []screen.Element {
+	if c.w <= 0 || c.h <= 0 {
+		return c.out
+	}
+	bar := c.h / 4
+	// The dump gives no density: take the screen's short side as 400 dp,
+	// about what phones have.
+	least := max(1, min(c.w, c.h)*cover.MinVisibleDP/400)
+	out := c.out[:0]
+	for k, e := range c.out {
+		if over := c.drawn.Over(c.from[k], bar); len(over) > 0 {
+			b, ok := cover.Uncover(e.Bounds, over, least)
+			if !ok {
+				continue
+			}
+			e.Bounds = b
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // mergeInto collects the labels and the check state of n's plain

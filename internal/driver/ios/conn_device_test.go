@@ -198,8 +198,8 @@ func TestDeviceStillStream(t *testing.T) {
 
 // captureFormat asks CoreDevice's screen capture service for one format.
 func (d *Device) captureFormat(ctx context.Context, format string) ([]byte, error) {
-	d.svcMu.Lock()
-	defer d.svcMu.Unlock()
+	d.shotMu.Lock()
+	defer d.shotMu.Unlock()
 	if d.shot == nil {
 		svc, err := dialCoreDevice(d.l.entry, screenCaptureService)
 		if err != nil {

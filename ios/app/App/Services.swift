@@ -118,8 +118,9 @@ struct ModelService: Decodable, Identifiable, Hashable {
 /// How a model answered a check (pilot.CheckResult).
 struct CheckResult: Decodable, Equatable {
     var ok: Bool
-    /// One of no_model, no_key, bad_key, no_credit, not_found, busy,
-    /// rejected, no_tools, tools_api, unreachable, bad_answer; empty when ok.
+    /// One of no_model, no_key, bad_key, forbidden, no_credit, not_found,
+    /// busy, rejected, no_tools, tools_api, unreachable, bad_answer; empty
+    /// when ok.
     var problem: String?
     /// The service's own words, or the network's; never the key.
     var detail: String?
@@ -136,6 +137,7 @@ struct CheckResult: Decodable, Equatable {
         case "no_model": return String(localized: "Choose a model first.")
         case "no_key": return String(localized: "Add an API key first.")
         case "bad_key": return String(localized: "The service didn't accept the API key. Check that it is a key of this service.")
+        case "forbidden": return String(localized: "The service refused the request. Check that this key may use this model, and that the service takes requests from your region and network: some services don't serve every country.", comment: "A check of the model: the service answered HTTP 403: the key may not be allowed to use the model, or the service may not take requests from the person's country, region or network")
         case "no_credit": return String(localized: "The service says the account has no credit left. Top it up on the service's site.")
         case "not_found": return String(localized: "The service doesn't know this model or address. Check the model's name and the API address.")
         case "busy": return String(localized: "The service is busy or limited the request. Try again in a moment.")

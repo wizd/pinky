@@ -33,19 +33,23 @@ func (l *link) shimConn(service string) (goios.DeviceConnectionInterface, error)
 	return goios.ConnectToShimService(l.entry, service+shimSuffix)
 }
 
-// appInfos lists every app, as installationproxy's BrowseAllApps does:
-// through usbmuxd, or through the installation proxy's shim on a Device
-// opened over its tunnel alone.
-func (l *link) appInfos() ([]installationproxy.AppInfo, error) {
-	if !l.tunnelOnly {
-		conn, err := installationproxy.New(l.base)
-		if err != nil {
-			return nil, fmt.Errorf("installation proxy: %w", err)
-		}
-		defer conn.Close()
-		return conn.BrowseAllApps()
+// serviceConn connects to a lockdown service: through usbmuxd, or through
+// its twin on the tunnel on a link without usbmuxd.
+func (l *link) serviceConn(service string) (goios.DeviceConnectionInterface, error) {
+	if l.tunnelOnly {
+		return l.shimConn(service)
 	}
-	conn, err := l.shimConn(installProxyService)
+	if l.connect != nil {
+		return l.connect(l.base, service)
+	}
+	return goios.ConnectToService(l.base, service)
+}
+
+// appInfos lists every app, with the keys the app list reads
+// (appAttributes): through usbmuxd, or through the installation proxy's
+// shim on a Device opened over its tunnel alone.
+func (l *link) appInfos() ([]installationproxy.AppInfo, error) {
+	conn, err := l.serviceConn(installProxyService)
 	if err != nil {
 		return nil, fmt.Errorf("installation proxy: %w", err)
 	}
@@ -55,9 +59,10 @@ func (l *link) appInfos() ([]installationproxy.AppInfo, error) {
 
 // appAttributes are the keys of each app the app list reads (readAppInfos,
 // visibleApp, urlSchemes). Without them the proxy sends every key of every
-// app, entitlements included: megabytes on a phone with many apps, and
-// more once decoded, which Pinky's packet-tunnel extension, held to about
-// 50 MB, cannot afford.
+// app, entitlements included: megabytes on a phone with many apps, for
+// each read of the list (over Wi-Fi too, as go-ios's BrowseAllApps asked
+// for them), and more once decoded, which Pinky's packet-tunnel extension,
+// held to about 50 MB, cannot afford.
 var appAttributes = []any{
 	"CFBundleIdentifier", "CFBundleDisplayName", "CFBundleName", "ApplicationType", "Path",
 	"CFBundleURLTypes", "SBAppTags", "LSApplicationLaunchProhibited",
@@ -98,13 +103,7 @@ func browseAppInfos(r io.Reader, w io.Writer) ([]installationproxy.AppInfo, erro
 // iconLayout reads SpringBoard's icon layout (format version 2): through
 // usbmuxd, or through springboardservices' shim.
 func (l *link) iconLayout(client func(io.Closer)) (any, error) {
-	var conn goios.DeviceConnectionInterface
-	var err error
-	if l.tunnelOnly {
-		conn, err = l.shimConn(springboardService)
-	} else {
-		conn, err = goios.ConnectToService(l.base, springboardService)
-	}
+	conn, err := l.serviceConn(springboardService)
 	if err != nil {
 		return nil, fmt.Errorf("could not connect to '%s': %w", springboardService, err)
 	}

@@ -257,6 +257,24 @@ func (r *runningGateway) Serve(ctx context.Context) error {
 	return r.srv.Serve(ctx, r.ln)
 }
 
+// NewToken replaces the agent token, as the person asks in Settings ›
+// Agents › Remote agents: the file first, so nothing changes when that
+// fails, then what the socket and the HTTP endpoint take. Remote agents'
+// sessions end; agents connected over the socket stay, and those that
+// connect again read the new token from the file.
+func (r *runningGateway) NewToken() (string, error) {
+	tok, err := api.NewToken(r.Dirs.TokenFile())
+	if err != nil {
+		return "", err
+	}
+	r.srv.SetToken(tok)
+	if r.Remote != nil {
+		r.Remote.SetToken(tok)
+	}
+	r.log.Info("made a new agent token")
+	return tok, nil
+}
+
 // Close stops the gateway and releases the socket.
 func (r *runningGateway) Close() {
 	if r.Remote != nil {

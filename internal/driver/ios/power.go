@@ -356,13 +356,13 @@ func (p devicePower) screenOn(ctx context.Context) (bool, error) { return p.d.Sc
 
 func (p devicePower) freshAX() {
 	d := p.d
-	d.svcMu.Lock()
-	defer d.svcMu.Unlock()
-	if d.rax != nil {
-		d.rax.Close()
-		d.rax = nil
+	d.axMu.Lock()
+	s := d.rax
+	d.rax, d.raxErr = nil, nil
+	d.axMu.Unlock()
+	if s != nil {
+		s.Close() // waits for the phone's goodbye, so not under axMu
 	}
-	d.raxErr = nil
 }
 func (p devicePower) locked(ctx context.Context) (bool, error) { return p.d.Locked(ctx) }
 

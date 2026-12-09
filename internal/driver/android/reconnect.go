@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/DIYgod/pinky/internal/driver"
 	"github.com/DIYgod/pinky/internal/driver/android/adb"
 )
 
@@ -80,6 +81,10 @@ type reconnector struct {
 	byAddr  map[string]string // the addresses the driver connected to, with their guids
 	noted   map[string]string // the last thing logged about a guid
 	refused map[string]refusal
+	// cutOff: the phones, by guid, whose last connection failed because the
+	// adb server cannot reach the local network while Pinky can
+	// (offnet.go), for List to say so (offNetInfos).
+	cutOff map[string]bool
 	// keptAway: the last pass left away a phone with a kept address.
 	keptAway bool
 }
@@ -103,7 +108,55 @@ type refusal struct {
 
 func newReconnector(p *Provider) *reconnector {
 	return &reconnector{p: p, now: time.Now, probe: probe, byAddr: map[string]string{}, noted: map[string]string{},
-		refused: map[string]refusal{}}
+		refused: map[string]refusal{}, cutOff: map[string]bool{}}
+}
+
+// retryNow has the next pass come at the next List, as after Pinky
+// restarted the adb server (serverBack): the phones the old server could
+// not reach are tried through the new one at once.
+func (r *reconnector) retryNow() {
+	r.mu.Lock()
+	r.wait = 0
+	r.next = time.Time{}
+	r.mu.Unlock()
+}
+
+// setCutOff records whether a paired phone's last connection failed because
+// the server cannot reach the local network.
+func (r *reconnector) setCutOff(guid string, cut bool) {
+	r.mu.Lock()
+	if cut {
+		r.cutOff[guid] = true
+	} else {
+		delete(r.cutOff, guid)
+	}
+	r.mu.Unlock()
+}
+
+// keepCutOff forgets that phones were cut off once they are connected or
+// no longer paired: only the guids in away stay.
+func (r *reconnector) keepCutOff(away []string) {
+	r.mu.Lock()
+	for g := range r.cutOff {
+		if !slices.Contains(away, g) {
+			delete(r.cutOff, g)
+		}
+	}
+	r.mu.Unlock()
+}
+
+// cutOffPhones returns the guids of the paired phones whose last
+// connection failed because the server cannot reach the local network, in
+// order.
+func (r *reconnector) cutOffPhones() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]string, 0, len(r.cutOff))
+	for g := range r.cutOff {
+		out = append(out, g)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // kick starts a pass in the background when one is due. A phone coming or
@@ -169,6 +222,7 @@ func (r *reconnector) reconnect(ctx context.Context, entries []adb.DeviceEntry) 
 		p.cfg.logf("android: forgetting the addresses of phones no longer paired: %v", err)
 	}
 	want := r.missing(guids, entries)
+	r.keepCutOff(want)
 	// Phones the person removed from Pinky stay away until they add them
 	// back (Forget), and those Pinky may not use (Limit) away for good.
 	want = slices.DeleteFunc(want, func(g string) bool { return p.forgot(guidSerial(g)) || !p.mayUseID(guidSerial(g)) })
@@ -436,25 +490,30 @@ func (r *reconnector) isPhone(ctx context.Context, guid, serial string) (same, s
 // connect has the adb server connect to the paired phone guid by target,
 // its service name or its address addr, and returns what it connected to. A
 // failure is the phone's (refuse), unless the server cannot reach the
-// local network while Pinky can: then the driver restarts a server it
-// started (offnet.go) and connects to addr through the new one
+// local network while Pinky can: then the driver restarts the server when
+// it may (offnet.go) and connects to addr through the new one
 // (afterRestart), and otherwise leaves the phone to be tried again at the
-// next pass, as it is not the phone that refused.
+// next pass, as it is not the phone that refused, and has List say why
+// (cutOffPhones).
 func (r *reconnector) connect(ctx context.Context, guid, target, addr string) (string, error) {
 	p := r.p
 	err := p.cfg.Client.Connect(ctx, target)
 	if err == nil {
 		p.server.reached()
+		r.setCutOff(guid, false)
 		return target, nil
 	}
 	if !p.serverCutOff(ctx, addr, err) {
+		r.setCutOff(guid, false)
 		r.refuse(ctx, guid, target, err)
 		return "", err
 	}
 	if !p.serverOffNetwork(ctx, addr) {
+		r.setCutOff(guid, true)
 		return "", err
 	}
 	err = p.afterRestart(ctx, addr, func() error { return p.cfg.Client.Connect(ctx, addr) }, func(error) bool { return true })
+	r.setCutOff(guid, errors.Is(err, driver.ErrPairNoNetwork))
 	if err != nil {
 		p.cfg.logf("android: connecting to %s at %s through the new adb server: %v; trying again at the next pass", guid, addr, err)
 		return "", err

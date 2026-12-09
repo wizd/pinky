@@ -154,7 +154,7 @@ func TestDeviceBlockedHidden(t *testing.T) {
 		t.Logf("screenshot: withheld (%s)", res.Message)
 	default:
 		t.Logf("screenshot: given, covered boxes said: %v", strings.Contains(res.Message, "blocked apps are covered"))
-		lines, err := readPictureHere(res.Screenshot)
+		lines, err := readPictureHere(res.Screenshot, nil)
 		switch {
 		case err != nil:
 			t.Logf("this computer cannot read the screenshot's text: %v", err)

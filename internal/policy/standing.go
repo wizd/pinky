@@ -154,6 +154,45 @@ func (e *Engine) KeepStanding(g Grant) (Exemption, error) {
 	return x, e.saveRulesLocked()
 }
 
+// ForgetAgent drops the Always allow answers kept for an agent, which the
+// person removed from Pinky, and saves the rules file. Answers that name
+// no agent stay; an agent the file does not name leaves it alone.
+func (e *Engine) ForgetAgent(agent string) error {
+	agent = strings.TrimSpace(agent)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if agent == "" || !e.answersForLocked(agent) {
+		return nil
+	}
+	if err := e.syncLocked(&e.rulesDisk); err != nil {
+		return err
+	}
+	if !e.answersForLocked(agent) {
+		return nil // a hand edit took them out meanwhile
+	}
+	xs := e.file.AlwaysAllow[:0:0]
+	for _, x := range e.file.AlwaysAllow {
+		if x.Agent != agent {
+			xs = append(xs, x)
+		}
+	}
+	if len(xs) == 0 {
+		xs = nil
+	}
+	e.file.AlwaysAllow = xs
+	return e.saveRulesLocked()
+}
+
+// answersForLocked reports whether an Always allow answer names the agent.
+func (e *Engine) answersForLocked(agent string) bool {
+	for _, x := range e.file.AlwaysAllow {
+		if x.Agent == agent {
+			return true
+		}
+	}
+	return false
+}
+
 // standingLocked is the answer KeepStanding would keep.
 func (e *Engine) standingLocked(g Grant) (Exemption, bool) {
 	agent, device := strings.TrimSpace(g.Agent), strings.TrimSpace(g.Device)

@@ -43,8 +43,9 @@ func hideSecret(a Action) Action {
 		a.Text = secretMask
 	}
 	if a.Tool == "tap" {
-		// Which key of the passcode keypad.
+		// Which key of the passcode keypad, by place or by its text.
 		a.Ref, a.Point = 0, nil
+		a.Find, a.Role = "", ""
 	}
 	return a
 }

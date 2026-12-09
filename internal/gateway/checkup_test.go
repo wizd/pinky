@@ -284,7 +284,8 @@ func TestCheckupOpenFailed(t *testing.T) {
 
 // TestOfflineSaysWhy: an agent that asks for a phone while none is online
 // hears which phones Pinky knows and what their status lines say, with what
-// to do about one not seen on Wi-Fi, and so does one that names the phone.
+// to do about one not seen on Wi-Fi or one the adb server cannot reach,
+// and so does one that names the phone.
 func TestOfflineSaysWhy(t *testing.T) {
 	const notSeen = "keeps devices apart"
 	for _, c := range []struct {
@@ -300,6 +301,10 @@ func TestOfflineSaysWhy(t *testing.T) {
 		{"a reason of its driver's", driver.Info{ID: "phone", Platform: driver.Android, Name: "Pixel 9", Connection: "wifi",
 			State: driver.StateOffline, Setup: driver.SetupNetworkAway, Detail: "Not on this network now"},
 			[]string{"Pixel 9 (Offline · Not on this network now)"}, "Pixel 9 is offline (Not on this network now).", false},
+		{"the adb server cut off", driver.Info{ID: "phone", Platform: driver.Android, Name: "Pixel 9", Connection: "wifi",
+			State: driver.StateOffline, Setup: driver.SetupServerNoNetwork, Detail: "The adb server cannot reach the phone on the network, though Pinky can: restart it from the phone's page in Pinky"},
+			[]string{"Pixel 9 (adb server can't reach the network)", "though Pinky can: restart it from the phone's page in Pinky. Ask the person"},
+			"Pixel 9 is offline (adb server can't reach the network). The adb server cannot reach the phone on the network, though Pinky can: restart it from the phone's page in Pinky.", false},
 		{"no reason", driver.Info{ID: "phone", Platform: driver.IOS, Name: "Ada's iPhone", Connection: "usb", State: driver.StateOffline},
 			[]string{"Ada's iPhone (Offline)"}, "Ada's iPhone is offline.", false},
 	} {

@@ -64,7 +64,9 @@ func (a *API) Tailnet(ctx context.Context) (driver.TailnetStatus, error) {
 }
 
 // ConnectTailnet connects the fake phone on the tailnet: at port 5555 once
-// it is set up, or at any other port (Wireless debugging's).
+// it is set up, or at any other port (Wireless debugging's). Nothing
+// connects while the adb server cannot reach the network
+// (CutOffServerNetwork).
 func (a *API) ConnectTailnet(ctx context.Context, addr string) (driver.Info, error) {
 	select {
 	case <-ctx.Done():
@@ -74,6 +76,9 @@ func (a *API) ConnectTailnet(ctx context.Context, addr string) (driver.Info, err
 	host, port, found := strings.Cut(addr, ":")
 	if !found {
 		port = "5555"
+	}
+	if err := a.serverNoNetwork(host+":"+port, false); err != nil {
+		return driver.Info{}, err
 	}
 	a.mu.Lock()
 	tn := a.tailnetLocked()

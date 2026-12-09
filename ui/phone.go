@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/DIYgod/pinky/cmd/pinky/locales"
 	"github.com/DIYgod/pinky/internal/driver"
 	"github.com/DIYgod/pinky/internal/gateway"
+	"github.com/DIYgod/pinky/internal/pngsrgb"
 )
 
 // phonesPage shows the selected phone, or all of them, with the Needs you
@@ -130,6 +130,10 @@ func (a *app) phoneCenter(c *mg.Context, d gateway.DeviceView) {
 				detail = networkOfflineText(d)
 			case detail == "" && d.Info.Virtual:
 				detail = locales.PhoneVirtualNotRunning()
+			case detail == "" && !d.LastSeen.IsZero():
+				// Also a phone not back since Pinky started
+				// (internal/gateway/seen.go).
+				detail = locales.PhoneLastConnected(d.LastSeen)
 			case detail == "":
 				detail = locales.PhoneNotConnected()
 			default:
@@ -139,9 +143,12 @@ func (a *app) phoneCenter(c *mg.Context, d gateway.DeviceView) {
 			if a.canStartVirtual(d) {
 				a.startVirtualButton(c, d)
 			}
-			// Reconnect and Checkup side by side, then Remove, quieter.
+			// Reconnect and Checkup side by side, then Remove, quieter;
+			// Restart adb server… instead of Reconnect for a phone the adb
+			// server cannot reach (adbserver.go).
 			mg.Row(c).Gap(sp2).Margin(sp1, 0, 0, 0).Children(func() {
-				if !a.canStartVirtual(d) && button(c, locales.PhoneReconnect(), btnOpt{kind: btnPrimary}).Label(locales.PhoneReconnect()).Clicked() {
+				restart := serverCutOff(d) && a.serverRestartButton(c, d, false)
+				if !restart && !a.canStartVirtual(d) && button(c, locales.PhoneReconnect(), btnOpt{kind: btnPrimary}).Label(locales.PhoneReconnect()).Clicked() {
 					a.page = pageAddPhone
 					a.add.reset(a)
 					if d.Info.Virtual && a.launcher() != nil {
@@ -152,6 +159,7 @@ func (a *app) phoneCenter(c *mg.Context, d gateway.DeviceView) {
 					a.openCheckup(d)
 				}
 			})
+			a.serverRestartDialog(c, d)
 			a.removeLink(c, d)
 		})
 		return
@@ -545,7 +553,7 @@ func (a *app) moreControls(c *mg.Context, d gateway.DeviceView, m *mirror) {
 }
 
 // saveScreenshot writes the mirror's last picture to the Desktop (or the
-// home folder) as a PNG.
+// home folder) as a PNG marked as sRGB, as the phones mark their own.
 func (a *app) saveScreenshot(m *mirror, name string) {
 	pic, turn := m.lastPicture()
 	if pic == nil {
@@ -562,7 +570,7 @@ func (a *app) saveScreenshot(m *mirror, name string) {
 		img := turnRGBA(pic.RGBA(), turn)
 		f, err := os.Create(path)
 		if err == nil {
-			err = png.Encode(f, img)
+			err = pngsrgb.Encode(f, img)
 			if cerr := f.Close(); err == nil {
 				err = cerr
 			}

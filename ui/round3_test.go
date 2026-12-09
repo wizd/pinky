@@ -15,6 +15,7 @@ import (
 
 	mg "github.com/egoist/mygo/ui"
 
+	"github.com/DIYgod/pinky/cmd/pinky/locales"
 	"github.com/DIYgod/pinky/internal/driver"
 	"github.com/DIYgod/pinky/internal/gateway"
 	"github.com/DIYgod/pinky/internal/secret"
@@ -977,5 +978,134 @@ func TestPairWithCodeConnectStep(t *testing.T) {
 	})
 	if st.connect || st.form {
 		t.Errorf("the form stayed: connect %v, form %v", st.connect, st.form)
+	}
+}
+
+// TestConnectByIPAddress connects an Android phone in Add phone › Android
+// › Connect by IP address, where nothing pairs: an Android 10 phone
+// switched to Wi-Fi on another computer, reached from a computer with no
+// cable to it (GitHub DIYgod/pinky#296).
+func TestConnectByIPAddress(t *testing.T) {
+	ta := newTestAppWith(t, fakeapi.Options{Scenario: fakeapi.OnePhone, Speed: 50, PairDelay: -1})
+	ta.sync()
+	ta.page = pageAddPhone
+	ta.add.reset(ta.app)
+	ta.add.step = "android"
+	// Tall enough for the steps of every system, so the link is in view.
+	tt := mg.NewTester(ta.view, 1280, 1700)
+	tt.Frame()
+	open := func() {
+		t.Helper()
+		if err := tt.Click("Connect by IP address"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if ta.add.step != "address" || !hasText(tt, "For a phone whose adb already listens on the network") {
+			t.Fatalf("step %q: %q", ta.add.step, tt.Texts())
+		}
+	}
+	open()
+	st := &ta.add.pair
+	try := func(addr, want string) {
+		t.Helper()
+		st.connAddr = addr
+		tt.Frame()
+		if err := tt.Click("Connect"); err != nil {
+			t.Fatal(err)
+		}
+		ta.waitFor(t, "an answer", func() bool { return !st.formBusy })
+		if st.formErr != want {
+			t.Errorf("%s: %q, want %q", addr, st.formErr, want)
+		}
+	}
+	try("the phone", "Enter the phone's IP address and port, like 192.168.1.20:5555.")
+	try("192.168.1.20:1", "Couldn't connect at that address. Check the IP address and port, and that the phone is on the same network as this computer. After a restart, the phone stops listening until it's switched to Wi-Fi again over USB.")
+	try("192.168.1.20:3", "Pinky reached the phone, but it didn't come online. If the phone asks whether to allow debugging, tap Allow, then try again.")
+	// Back leads to the Android step; the link opens the step again
+	// without the last error. A frame first lays out the error, which
+	// moves the centered card, so the click lands where Back is.
+	tt.Frame()
+	if err := tt.Click("‹ Back"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if ta.add.step != "android" {
+		t.Fatalf("Back went to %q", ta.add.step)
+	}
+	open()
+	if st.formErr != "" || hasText(tt, "didn't come online") {
+		t.Errorf("the last error stayed: %q", st.formErr)
+	}
+	// An IP address typed without a port gets adb's.
+	st.connAddr = "192.168.1.20"
+	tt.Frame()
+	if err := tt.Click("Connect"); err != nil {
+		t.Fatal(err)
+	}
+	ta.waitFor(t, "the connected phone", func() bool { return ta.page == pagePhones })
+	d := ta.device(ta.sel)
+	if d == nil || d.Info.Connection != "wifi" {
+		t.Fatalf("selected %q: %+v", ta.sel, d)
+	}
+	if want := "Connected to " + d.Info.Name + " over Wi-Fi"; !slices.Contains(ta.toasts, want) {
+		t.Errorf("toasts %q, want %q", ta.toasts, want)
+	}
+	if ta.add.step != "" || st.formErr != "" || st.formBusy {
+		t.Errorf("step %q, error %q, busy %v", ta.add.step, st.formErr, st.formBusy)
+	}
+}
+
+// TestConnectError names why connecting at an address failed, in the
+// connect step after a pairing and in Connect by IP address (direct).
+func TestConnectError(t *testing.T) {
+	refused := errors.New("adb: connect 192.168.1.20:5555: failed to connect to '192.168.1.20:5555': Connection refused")
+	offline := fmt.Errorf("android: adb connected to 192.168.1.20:5555, but the phone did not come online: %w", driver.ErrOffline)
+	noServer := fmt.Errorf("%w: adb server not running", driver.ErrOffline)
+	timeout := fmt.Errorf("adb: connect 192.168.1.20:5555: %w", context.DeadlineExceeded)
+	other := errors.New("adb: protocol fault")
+	for _, c := range []struct {
+		err    error
+		direct bool
+		want   string
+	}{
+		{refused, false, locales.PairingConnectErrUnreachable()},
+		{refused, true, locales.AddAndroidAddressErrUnreachable()},
+		{offline, false, locales.PairingConnectErrOffline()},
+		{offline, true, locales.PairingConnectErrOffline()},
+		{noServer, true, locales.PairingErrNoAdb()},
+		{gateway.ErrNoPairing, true, locales.PairingErrNoAdb()},
+		{fmt.Errorf("android: %w", driver.ErrPairNoNetwork), true, locales.PairingErrNoNetwork()},
+		{timeout, false, locales.PairingErrTimeout()},
+		{timeout, true, locales.AddAndroidAddressErrUnreachable()},
+		{other, true, locales.PairingConnectErrOther(other.Error())},
+	} {
+		if got := connectError(c.err, c.direct); got != c.want {
+			t.Errorf("%v (direct %v): %q, want %q", c.err, c.direct, got, c.want)
+		}
+	}
+	for in, want := range map[string]string{
+		"192.168.1.20":       "192.168.1.20:5555",
+		"192.168.1.20:41234": "192.168.1.20:41234",
+		"fe80::1":            "[fe80::1]:5555",
+		"pixel.local":        "pixel.local",
+		"the phone":          "the phone",
+	} {
+		if got := withADBPort(in); got != want {
+			t.Errorf("withADBPort(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, c := range []struct {
+		via  pairVia
+		name string
+		want string
+	}{
+		{viaAddress, "Pixel 9", locales.AddAndroidAddressDone("Pixel 9")},
+		{viaAddress, "", locales.AddAndroidAddressDonePhone()},
+		{viaConnect, "Pixel 9", locales.PairingPaired("Pixel 9")},
+		{viaQR, "", locales.PairingPairedPhone()},
+	} {
+		if got := pairedToast(c.via, c.name); got != c.want {
+			t.Errorf("pairedToast(%v, %q) = %q, want %q", c.via, c.name, got, c.want)
+		}
 	}
 }

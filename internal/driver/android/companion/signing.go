@@ -1,12 +1,14 @@
 package companion
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strconv"
+	"strings"
 )
 
 // Reading which key an APK is signed with, without the Android SDK: the
@@ -44,6 +46,82 @@ func APKCertificate(apk string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w", apk, err)
 	}
 	return cert, nil
+}
+
+// InstalledCertificate returns the DER certificate of the installed build's
+// first signer, as APKCertificate does for a file, from its base APK on the
+// phone (pm path): it reads the APK's size, then its end and its signing
+// block with dd, a few commands and a few dozen kilobytes rather than the
+// whole APK. ErrNotSigned when the APK has no v2 or v3 signature.
+func (c *Client) InstalledCertificate(ctx context.Context) ([]byte, error) {
+	path, err := c.installedAPK(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.run.Shell(ctx, "stat -c %s "+shellQuote(path))
+	if err != nil {
+		return nil, err
+	}
+	size, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+	if err != nil || size <= 0 {
+		return nil, fmt.Errorf("stat %s: unexpected output %q", path, out)
+	}
+	cert, err := readCertificate(&remoteFile{ctx: ctx, run: c.run, path: path, size: size}, size)
+	if err != nil {
+		return nil, fmt.Errorf("%s on the phone: %w", path, err)
+	}
+	return cert, nil
+}
+
+// How remoteFile reads: whole blocks of remoteBlock bytes, at least
+// remoteChunk of them up to the end of the read, and at most remoteMax.
+const (
+	remoteBlock = 4 << 10
+	remoteChunk = 32 << 10
+	remoteMax   = 4 << 20
+)
+
+// remoteFile is an io.ReaderAt for a file on the phone, read with dd over
+// adb shell, which passes its output on byte for byte. Each read fetches
+// whole blocks, at least remoteChunk bytes up to its end, and keeps them:
+// after the end of the APK, readCertificate reads the signing block's
+// footer and then the block itself, which lies right before the footer
+// and is usually far smaller than remoteChunk.
+type remoteFile struct {
+	ctx  context.Context
+	run  Runner
+	path string
+	size int64
+	off  int64  // where buf starts in the file
+	buf  []byte // what the last read fetched
+}
+
+func (f *remoteFile) ReadAt(p []byte, off int64) (int, error) {
+	end := off + int64(len(p))
+	if off < 0 || end > f.size {
+		return 0, fmt.Errorf("read %d bytes at %d of %s, which has %d", len(p), off, f.path, f.size)
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if off >= f.off && end <= f.off+int64(len(f.buf)) {
+		return copy(p, f.buf[off-f.off:]), nil
+	}
+	first := max(min(off, end-remoteChunk), 0) / remoteBlock
+	last := (end + remoteBlock - 1) / remoteBlock // the block after the last one read
+	if (last-first)*remoteBlock > remoteMax {
+		return 0, fmt.Errorf("read %d bytes at %d of %s: too much to read over adb", len(p), off, f.path)
+	}
+	out, err := f.run.Shell(f.ctx, fmt.Sprintf("dd if=%s bs=%d skip=%d count=%d", shellQuote(f.path), remoteBlock, first, last-first))
+	if err != nil {
+		return 0, err
+	}
+	start := first * remoteBlock
+	if want := min(last*remoteBlock, f.size) - start; int64(len(out)) != want {
+		return 0, fmt.Errorf("dd %s: %d bytes at %d, want %d", f.path, len(out), start, want)
+	}
+	f.off, f.buf = start, []byte(out)
+	return copy(p, f.buf[off-start:]), nil
 }
 
 func readCertificate(r io.ReaderAt, size int64) ([]byte, error) {

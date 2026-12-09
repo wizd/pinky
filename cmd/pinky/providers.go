@@ -120,8 +120,11 @@ func newAndroidProvider(log *slog.Logger) (driver.Provider, error) {
 		Logf: func(format string, args ...any) {
 			log.Debug(fmt.Sprintf(format, args...), "platform", "android")
 		},
-		// What the driver did to the adb server (it stopped one of
-		// Pinky's that could not reach the network) belongs in the log.
+		// What the driver did to the adb server belongs in the log (it
+		// stopped one that could not reach the network, Pinky's or one
+		// that no phone and no other program used, or left another
+		// program's running), and so does what each install, update and
+		// reinstall of Pinky on the phone did.
 		Infof: func(format string, args ...any) {
 			log.Info(fmt.Sprintf(format, args...), "platform", "android")
 		},
@@ -281,6 +284,10 @@ func (p *onlyProvider) allow(id string) {
 	p.only[id] = true
 	p.mu.Unlock()
 }
+
+// MayUse reports whether Pinky may use the phone: the gateway gives the
+// others it has records of no cards at start (gateway.limitedProvider).
+func (p *onlyProvider) MayUse(id string) bool { return p.allowed(id) }
 
 func (p *onlyProvider) List(ctx context.Context) ([]driver.Info, error) {
 	infos, err := p.Provider.List(ctx)
@@ -444,6 +451,17 @@ func (p *onlyPairer) TrustPhone(ctx context.Context, id string) error {
 		return fmt.Errorf("trusting a phone: %w", driver.ErrUnsupported)
 	}
 	return t.TrustPhone(ctx, id)
+}
+
+// RestartServer passes on the person's restart of the adb server
+// (driver.ServerRestarter), which they asked for knowing that every phone
+// on it disconnects for a moment, also those Pinky may not use.
+func (p *onlyPairer) RestartServer(ctx context.Context) error {
+	r, ok := p.pairer.(driver.ServerRestarter)
+	if !ok {
+		return fmt.Errorf("restarting the adb server: %w", driver.ErrUnsupported)
+	}
+	return r.RestartServer(ctx)
 }
 
 // wifiProvider is a provider that reaches phones over Wi-Fi by itself and

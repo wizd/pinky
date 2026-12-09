@@ -11,16 +11,16 @@ import (
 // read falls back to the inspector's walk, whose elements' process names
 // the app (observeInspector). The walk can come back empty, when the daemon
 // does not answer, or with elements of a process Pinky cannot name; and a
-// read after one that showed web content goes without the walk. Such a
-// read has only the picture's text. It used to be named from the inspector
-// session's app states, which fell back to the home screen when the
-// session had heard of no app, as it has not on iOS 27 of an app that was
-// in front since before it connected. The gateway then let the read take
-// its picture as the home screen's, of whatever was on screen, a blocked
-// app included (GitHub issue #248: the daemon stopped answering for over
-// two hours, and every read went that way). Those states cannot name the
-// app on screen anyway: iOS reports the apps it wakes in the background in
-// the foreground too.
+// read after one that showed web content may go without the walk
+// (observe.go). Such a read has only the picture's text. It used to be
+// named from the inspector session's app states, which fell back to the
+// home screen when the session had heard of no app, as it has not on
+// iOS 27 of an app that was in front since before it connected. The
+// gateway then let the read take its picture as the home screen's, of
+// whatever was on screen, a blocked app included (GitHub issue #248: the
+// daemon stopped answering for over two hours, and every read went that
+// way). Those states cannot name the app on screen anyway: iOS reports the
+// apps it wakes in the background in the foreground too.
 //
 // A walk of SpringBoard's elements is the same kind of read unless they
 // show the home screen or the phone is locked (walkApp): SpringBoard then

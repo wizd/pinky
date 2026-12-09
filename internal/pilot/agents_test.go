@@ -438,6 +438,52 @@ func TestAgentTaskSteerAndContinue(t *testing.T) {
 	}
 }
 
+// The person continues an agent's task in Pinky quoting Pinky's reply: the
+// agent's log says that they quoted it, never what, and a message that is a
+// quote alone shows no empty “”.
+func TestAgentSeesQuotedMessages(t *testing.T) {
+	h := newHarness(t, func(o *gateway.Options) { o.TrustNewAgents = true })
+	finish := func(id, summary string) func(string, *http.Request) any {
+		return func(string, *http.Request) any {
+			return message("tool_use", 100, use(id, finishName, map[string]any{"outcome": "done", "summary": summary}))
+		}
+	}
+	h.api.turns = []func(string, *http.Request) any{
+		finish("t1", "The battery is at 12%. Wi-Fi is off."),
+		finish("t2", "Low Power Mode is on."),
+		finish("t3", "Wi-Fi is on now."),
+	}
+	a := h.agent(t, "claude-code", Config{}, true)
+	text, _ := a.call(t, "phone_task_run", map[string]any{"task": "Check the battery"})
+	id := taskID(t, text)
+	a.waitEnd(t, id)
+	quotes := []string{"The battery is at 12%.", "Wi-Fi is off."}
+	if err := h.r.ContinueQuoting("pixel", "Why so low?", quotes[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if text = a.waitEnd(t, id); !strings.Contains(text, "Low Power Mode is on.") {
+		t.Fatalf("after the first Continue:\n%s", text)
+	}
+	if err := h.r.ContinueQuoting("pixel", "", quotes[1:]); err != nil {
+		t.Fatal(err)
+	}
+	if text = a.waitEnd(t, id); !strings.Contains(text, "Wi-Fi is on now.") {
+		t.Fatalf("after the second Continue:\n%s", text)
+	}
+	_, steps, _ := strings.Cut(text, "\nSteps:\n")
+	for _, want := range []string{"the person's message in Pinky, quoting Pinky's reply: “Why so low?”",
+		"the person's message in Pinky: a quote of Pinky's reply, with no words of their own"} {
+		if !strings.Contains(steps, want) {
+			t.Errorf("no %q in the steps:\n%s", want, steps)
+		}
+	}
+	for _, not := range append(quotes, "“”") {
+		if strings.Contains(steps, not) {
+			t.Errorf("%q in the steps:\n%s", not, steps)
+		}
+	}
+}
+
 func TestAgentCannotContinueAStoppedTask(t *testing.T) {
 	h := newHarness(t, func(o *gateway.Options) { o.TrustNewAgents = true })
 	asked := make(chan struct{})

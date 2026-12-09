@@ -408,6 +408,171 @@ func TestSetAway(t *testing.T) {
 	}
 }
 
+// wdSerial is the phone through Tailscale at the port Wireless debugging
+// shows (ConnectTailnet), as a computer that is never on the phone's
+// network connects it.
+const (
+	wdSerial = tailAddr + ":37000"
+	wdLine   = wdSerial + "\tdevice product:x model:Pixel_9 device:x transport_id:9"
+)
+
+// newWDFake is newNetFake with the phone connected through Tailscale at
+// Wireless debugging's port only. over returns the connections adb was
+// told to listen on the network over (tcpip:).
+func newWDFake(t *testing.T) (f *fakeADB, ph *fakePhone, p *Provider, over func() []string) {
+	f, ph, _, p = newNetFake(t)
+	var mu sync.Mutex
+	var serials []string
+	f.set(func(f *fakeADB) {
+		f.devices = []string{wdLine}
+		f.props[wdSerial] = phoneProps
+		run := f.run
+		f.run = func(serial, service string) (string, bool) {
+			if strings.HasPrefix(service, "tcpip:") {
+				mu.Lock()
+				serials = append(serials, serial)
+				mu.Unlock()
+			}
+			return run(serial, service)
+		}
+	})
+	return f, ph, p, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(serials)
+	}
+}
+
+// TestSetAwayOverTailscale: a phone connected through Tailscale only, at
+// Wireless debugging's port, is set up over that connection.
+func TestSetAwayOverTailscale(t *testing.T) {
+	f, ph, p, over := newWDFake(t)
+	ctx := context.Background()
+	// Wireless debugging's port is not where adb listens on the network.
+	a, err := p.Away(ctx, piHW)
+	if err != nil || a.On || a.Listening || a.Addr != tailAddr || a.Port != AwayPort || a.Missing != "" {
+		t.Fatalf("before: %+v, %v", a, err)
+	}
+	a, err = p.SetAway(ctx, piHW, true)
+	if err != nil || !a.On || !a.Listening || a.Addr != tailAddr || a.Port != AwayPort || a.Missing != "" {
+		t.Fatalf("on: %+v, %v", a, err)
+	}
+	if r := ph.restarted(); !slices.Equal(r, []string{"tcpip:5555"}) {
+		t.Fatalf("restarts = %q", r)
+	}
+	if o := over(); !slices.Equal(o, []string{wdSerial}) {
+		t.Fatalf("tcpip over %q, want %s", o, wdSerial)
+	}
+	if c := f.connected(); !slices.Contains(c, tailSerial) {
+		t.Fatalf("connects = %q", c)
+	}
+	if n, ok := p.net.get(piHW); !ok || n.Node != "nPixel" || n.Name != "Pixel 9" || n.Tailnet != tailAddr ||
+		n.port() != AwayPort || n.LAN != "" || n.Manual {
+		t.Fatalf("kept %+v, %v", n, ok)
+	}
+	// On again: adb listens already, nothing restarts.
+	if _, err := p.SetAway(ctx, piHW, true); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(ph.restarted()); n != 1 {
+		t.Fatalf("restarted adb again: %d", n)
+	}
+	// The phone restarted: its adb listens no more, and Wireless
+	// debugging's port is its only connection. Said so, and on again
+	// over it.
+	ph.mu.Lock()
+	ph.port = 0
+	ph.mu.Unlock()
+	f.set(func(f *fakeADB) {
+		delete(f.connectOK, tailSerial)
+		f.devices = []string{wdLine}
+	})
+	a, err = p.Away(ctx, piHW)
+	if err != nil || !a.On || a.Listening || a.Addr != tailAddr || a.Port != AwayPort || a.Missing != "" {
+		t.Fatalf("restarted: %+v, %v", a, err)
+	}
+	a, err = p.SetAway(ctx, piHW, true)
+	if err != nil || !a.On || !a.Listening || a.Port != AwayPort {
+		t.Fatalf("on again: %+v, %v", a, err)
+	}
+	if o := over(); !slices.Equal(o, []string{wdSerial, wdSerial}) {
+		t.Fatalf("tcpip over %q", o)
+	}
+}
+
+// TestSetAwayOverTailscaleUnreachable: a phone set up over Tailscale at
+// Wireless debugging's port that cannot be reached at AwayPort is left
+// with its adb not listening, over that connection, and is not kept.
+func TestSetAwayOverTailscaleUnreachable(t *testing.T) {
+	f, ph, p, _ := newWDFake(t)
+	upWait = time.Second // newNetFake puts it back
+	ctx := context.Background()
+	f.set(func(f *fakeADB) { f.unreachable = map[string]bool{tailSerial: true} })
+	if _, err := p.SetAway(ctx, piHW, true); err == nil {
+		t.Fatal("set up a phone that cannot be reached at port 5555")
+	}
+	if r := ph.restarted(); !slices.Equal(r, []string{"tcpip:5555", "usb:" + wdSerial}) {
+		t.Fatalf("restarts = %q", r)
+	}
+	if _, kept := p.net.get(piHW); kept {
+		t.Fatal("kept")
+	}
+	// Its adb listened before: left listening.
+	ph.mu.Lock()
+	ph.port = AwayPort
+	ph.mu.Unlock()
+	if _, err := p.SetAway(ctx, piHW, true); err == nil {
+		t.Fatal("set up a phone that cannot be reached at port 5555")
+	}
+	if r := ph.restarted(); len(r) != 2 {
+		t.Fatalf("restarts = %q", r)
+	}
+}
+
+// TestAwayTwoTailnetConns: a phone set up for away from home that also
+// has a connection through Tailscale at Wireless debugging's port is
+// reported at AwayPort, whatever order adb lists them in, and listed once,
+// online, also once the one at Wireless debugging's port is gone.
+func TestAwayTwoTailnetConns(t *testing.T) {
+	for _, devices := range [][]string{
+		{tailSerial + "\tdevice product:x model:Pixel_9 device:x transport_id:8", wdLine},
+		{wdLine, tailSerial + "\tdevice product:x model:Pixel_9 device:x transport_id:8"},
+	} {
+		f, ph, p, _ := newWDFake(t)
+		ctx := context.Background()
+		ph.mu.Lock()
+		ph.port = AwayPort
+		ph.mu.Unlock()
+		p.net.update(piHW, func(n *netPhone) { n.Name, n.Node, n.Tailnet = "Pixel 9", "nPixel", tailAddr })
+		f.set(func(f *fakeADB) { f.devices = slices.Clone(devices) })
+		if c := p.conns(ctx, entries(t, p), piHW); c.tail != tailSerial {
+			t.Fatalf("%q: tail = %s", devices, c.tail)
+		}
+		a, err := p.Away(ctx, piHW)
+		if err != nil || !a.On || !a.Listening || a.Addr != tailAddr || a.Port != AwayPort || a.Missing != "" {
+			t.Fatalf("%q: %+v, %v", devices, a, err)
+		}
+		infos, err := p.List(ctx)
+		if err != nil || len(infos) != 1 || infos[0].ID != piHW || infos[0].Via != driver.ViaTailscale ||
+			infos[0].State != driver.StateOnline {
+			t.Fatalf("%q: listed %+v, %v", devices, infos, err)
+		}
+		// Wireless debugging turned off (the phone left the network it was
+		// turned on for): online at AwayPort.
+		f.set(func(f *fakeADB) {
+			f.devices = slices.DeleteFunc(f.devices, func(l string) bool { return l == wdLine })
+		})
+		infos, err = p.List(ctx)
+		if err != nil || len(infos) != 1 || infos[0].ID != piHW || infos[0].Via != driver.ViaTailscale ||
+			infos[0].State != driver.StateOnline {
+			t.Fatalf("%q: without Wireless debugging: %+v, %v", devices, infos, err)
+		}
+		if a, err := p.Away(ctx, piHW); err != nil || !a.On || !a.Listening || a.Port != AwayPort {
+			t.Fatalf("%q: without Wireless debugging: %+v, %v", devices, a, err)
+		}
+	}
+}
+
 // TestSetWiFi moves a phone on a cable to Wi-Fi and back.
 func TestSetWiFi(t *testing.T) {
 	f, ph, _, p := newNetFake(t)

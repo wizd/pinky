@@ -54,6 +54,27 @@ type Action struct {
 	// Intent and ApprovalID are per step in phone_batch.
 	Intent     string
 	ApprovalID string
+	// Find, for a phone_batch step, names the element by text instead of
+	// by ref: the step finds it on the screen it starts from, matched as
+	// phone_wait_for matches text, and does nothing when no element or
+	// several match (findTarget). Role narrows the match to elements of
+	// that role. The step's approval binds the text, not the ref it found
+	// (digest).
+	Find, Role string
+	// If, for a phone_batch step, runs the step only when the screen it
+	// starts from meets the condition, and skips it otherwise (stepGate).
+	If Cond
+	// Until, for a phone_batch swipe, swipes again until the text shows on
+	// the screen, at most MaxSwipes times (defaultUntilSwipes when 0);
+	// each swipe is an action of its own (swipeUntil).
+	Until     string
+	MaxSwipes int
+	// Any, Gone, Area and TimeoutMS shape a wait_for step of phone_batch
+	// as phone_wait_for's arguments do; Text is the text it waits for.
+	Any       []string
+	Gone      bool
+	Area      *screen.Rect
+	TimeoutMS int
 	// Settle caps how long the action waits for the screen to settle
 	// before it reads it; nil waits up to SettleMax, and 0 reads it right
 	// away. Where the screen never stops moving (games, video, live maps)
@@ -103,7 +124,22 @@ func KeyNames() []string {
 // check validates the arguments before anything touches the device.
 func (a Action) check() *Result {
 	bad := func(format string, args ...any) *Result { return errResult(ErrInvalidArgument, format, args...) }
+	if res := a.checkStep(); res != nil {
+		return res
+	}
+	if a.Find != "" {
+		// Checked as a step by ref: the ref comes from the screen.
+		a.Ref = 1
+	}
 	switch a.Tool {
+	case "wait_for":
+		if a.Ref > 0 || a.Point != nil || a.Direction != "" || a.From != nil || a.To != nil || a.Key != "" || a.App != "" ||
+			a.LongPress || a.Append || a.Submit || a.DurationMS != 0 || a.Scale != 0 || a.Rotation != 0 || a.Settle != nil {
+			return bad("wait_for takes text, any, gone, area and timeout_ms, as phone_wait_for does, and a condition.")
+		}
+		if _, _, res := checkWait(a.waitRequest(Call{})); res != nil {
+			return res
+		}
 	case "tap":
 		if (a.Ref > 0) == (a.Point != nil) {
 			return bad("phone_tap takes either ref or x and y.")
@@ -184,8 +220,19 @@ func (a Action) digest() string {
 		}
 		return fmt.Sprintf("%d,%d", pt.X, pt.Y)
 	}
+	if a.Find != "" {
+		// The step repeated with its approval_id names the element by its
+		// text again, not by the ref or place it was found at.
+		a.Ref, a.Point = 0, nil
+		if a.Tool == "drag" {
+			a.From = nil
+		}
+	}
 	s := fmt.Sprintf("%s|ref=%d|at=%s|long=%v|text=%q|append=%v|submit=%v|dir=%s|from=%s|to=%s|dur=%d|key=%s|app=%s",
 		a.Tool, a.Ref, p(a.Point), a.LongPress, a.Text, a.Append, a.Submit, a.Direction, p(a.From), p(a.To), a.DurationMS, a.Key, a.App)
+	if a.Find != "" {
+		s += fmt.Sprintf("|find=%q|role=%s", a.Find, a.Role)
+	}
 	if a.Scale != 0 || a.Rotation != 0 {
 		s += fmt.Sprintf("|scale=%g|rot=%g", a.Scale, a.Rotation)
 	}
@@ -281,6 +328,12 @@ func (a Action) args(c Call) string {
 	if a.Settle != nil {
 		m["settle_ms"] = a.Settle.Milliseconds()
 	}
+	if a.Find != "" {
+		m["find"] = a.Find
+	}
+	if a.Role != "" {
+		m["role"] = a.Role
+	}
 	if c.Intent != "" {
 		m["intent"] = c.Intent
 	}
@@ -300,6 +353,10 @@ func argsJSON(m map[string]any) string {
 
 // Act runs one action through the pipeline.
 func (s *Session) Act(ctx context.Context, c Call, a Action) *Result {
+	if a.batchOnly() {
+		return errResult(ErrInvalidArgument, "find, role, conditions, until and wait_for go with phone_batch steps only. "+
+			"To repeat such a step with its approval_id, repeat the batch from that step on, with the approval_id on it.")
+	}
 	if res := a.check(); res != nil {
 		return res
 	}
@@ -337,7 +394,7 @@ func (g *Gateway) gateOnce(l *lease, approvalID string, action, fresh bool, use 
 	// (switchWait).
 	wctx, cancel := context.WithTimeout(l.ctx, max(g.opt.CallBudget-switchReserve, g.opt.CallBudget/2))
 	defer cancel()
-	g.recoverLost(wctx, l) // the device service lost it (servicerestart.go)
+	g.recoverLost(wctx, l, time.Time{}) // the device service lost it (servicerestart.go)
 	g.mu.Lock()
 	d := l.dev
 	for !l.ended && g.waitMovingLocked(wctx, d) {
@@ -411,7 +468,7 @@ func (g *Gateway) gateOnce(l *lease, approvalID string, action, fresh bool, use 
 			return g.withCurrentScreen(l, statusResult(StatusLocked, "%s", lockedNote(r, locked)))
 		}
 	}
-	l.handedBack, l.handBackNote = false, ""
+	l.answer = nil // the agent went on without it
 	g.mu.Unlock()
 	if g.scopeOf(l.session).Mode == ScopeWatchOnly {
 		return errResult(ErrScopeDenied, "This agent may only watch: the person gave it watch-only access.")
@@ -532,7 +589,8 @@ func (g *Gateway) act(ctx context.Context, l *lease, c Call, a Action) *Result {
 			return res
 		}
 	}
-	if a.Tool == "launch" {
+	if a.Tool == "launch" && a.If.count() == 0 {
+		// A launch with a condition reads the screen first, to check it.
 		if res := g.launchUnread(ctx, l, c, a); res != nil {
 			d.act.Unlock()
 			return res
@@ -574,20 +632,27 @@ func (g *Gateway) act(ctx context.Context, l *lease, c Call, a Action) *Result {
 			return g.attachScreen(l, statusResult(StatusStale, "%s", switchedStale(from, to)), cur)
 		}
 	}
-	p, res := g.prepare(ctx, l, a, cur)
+	// A phone_batch step's condition, and a swipe's text it swipes until,
+	// are checked on the screen the step starts from (batchstep.go).
+	if res := g.stepGate(l, a, cur); res != nil {
+		d.act.Unlock()
+		return res
+	}
+	ra, p, res := g.prepareStep(ctx, l, a, cur)
 	if res != nil && p.unplaced {
 		// The element is there but has no position in this read, as happens
 		// with OCR-placed elements (iOS): one more read usually places it.
 		if again, err := g.observe(ctx, d, false); err == nil && !again.Locked {
 			cur = again
-			p, res = g.prepare(ctx, l, a, cur)
+			ra, p, res = g.prepareStep(ctx, l, a, cur)
 		}
 	}
 	if res != nil {
 		d.act.Unlock()
-		g.recordRefusal(l, c, a, p, res)
+		g.recordRefusal(l, c, ra, p, res)
 		return res
 	}
+	a = ra // with the element a phone_batch step found by its text
 	g.ocrForVerdict(ctx, d, p, cur)
 	v := g.evaluate(p, cur)
 	v, _ = g.unblockAsk(l, p, v)
@@ -664,14 +729,15 @@ func (g *Gateway) launchUnread(ctx context.Context, l *lease, c Call, a Action) 
 // screen the driver cannot read (one that never stops changing, GitHub
 // issue #174, or a stalled app): Home is the way out of such a screen, the
 // rules allow it in any app, and the read after it says where the phone
-// went. Not when the phone is gone, locked or held by someone else, or the
-// call is out of time; then, and for any other action, it returns nil and
-// the read's error stands.
+// went. Not when the phone or its background display is gone, the phone is
+// locked or held by someone else, or the call is out of time; then, and
+// for any other action, it returns nil and the read's error stands.
 func (g *Gateway) homeUnread(ctx context.Context, l *lease, c Call, a Action, err error) *Result {
-	if a.Tool != "key" || a.Key != "home" || ctx.Err() != nil {
+	if a.Tool != "key" || a.Key != "home" || ctx.Err() != nil || a.If.count() > 0 {
+		// A step's condition needs the read.
 		return nil
 	}
-	for _, stop := range []error{driver.ErrOffline, driver.ErrLocked, driver.ErrStoppedOnPhone, driver.ErrBusy, errOutOfTime, context.Canceled} {
+	for _, stop := range []error{driver.ErrOffline, driver.ErrLocked, driver.ErrStoppedOnPhone, driver.ErrBusy, errOutOfTime, context.Canceled, errBackgroundClosed} {
 		if errors.Is(err, stop) {
 			return nil
 		}
@@ -884,6 +950,13 @@ func grantApp(p *prep) screen.App {
 	return p.input.App
 }
 
+// blockedAppResult refuses an action in a foreground app that a rule
+// blocks and the person has not allowed for the task.
+func blockedAppResult(rule string) *Result {
+	return &Result{Status: StatusBlocked, Rule: rule,
+		Message: fmt.Sprintf("The foreground app is blocked by the rule %q, so Pinky hides it and takes no action there. Nothing was done. Press home or launch another app.", rule)}
+}
+
 // prepare resolves refs, points and apps against the current screen and
 // builds the policy input. A non-nil result refuses the action. cur may be
 // nil for phone_launch only, which does not depend on the screen.
@@ -915,9 +988,7 @@ func (g *Gateway) prepare(ctx context.Context, l *lease, a Action, cur *screen.S
 	p.secret = a.Tool == "type" && (cur == nil || credentialOnScreen(cur))
 	if rule, blocked := g.policy.Blocked(fg); blocked && !fgAllowed && a.Tool != "launch" && !(a.Tool == "key" && a.Key == "home") {
 		p.desc = describe(a, p)
-		res := &Result{Status: StatusBlocked, Rule: rule,
-			Message: fmt.Sprintf("The foreground app is blocked by the rule %q, so Pinky hides it and takes no action there. Nothing was done. Press home or launch another app.", rule)}
-		return p, g.attachScreen(l, res, cur)
+		return p, g.attachScreen(l, blockedAppResult(rule), cur)
 	}
 
 	byRef := func(ref int) (*screen.Element, *Result) {
@@ -935,6 +1006,13 @@ func (g *Gateway) prepare(ctx context.Context, l *lease, a Action, cur *screen.S
 		}
 		if !ok {
 			return nil, g.attachScreen(l, errResult(ErrNotFound, "[%d] is not on the screen anymore. Nothing was done.", ref), cur)
+		}
+		if e.Bounds.Empty() && e.Path == assistiveTouchPath {
+			// AssistiveTouch's open menu, listed without a place so that
+			// nothing by ref goes into it (reach.go): tapping where it lies
+			// would press one of its items. Another read would not place it.
+			menu, _ := atMenuOn(cur)
+			return nil, errResult(ErrInvalidArgument, "[%d] is AssistiveTouch's menu, %s. Nothing was done. To close it, %s.", ref, atMenuItems, atMenuClose(menu))
 		}
 		if e.Bounds.Empty() {
 			p.unplaced = true
@@ -962,6 +1040,9 @@ func (g *Gateway) prepare(ctx context.Context, l *lease, a Action, cur *screen.S
 		} else {
 			if !inBounds(*a.Point) {
 				return p, errResult(ErrInvalidArgument, "%d,%d is outside the %dx%d screen.", a.Point.X, a.Point.Y, cur.Width, cur.Height)
+			}
+			if res := onATMenu(cur, *a.Point); res != nil {
+				return p, res
 			}
 			p.point = *a.Point
 			p.target = hitTest(cur, p.point)
@@ -1016,6 +1097,9 @@ func (g *Gateway) prepare(ctx context.Context, l *lease, a Action, cur *screen.S
 		if a.From != nil {
 			if !inBounds(*a.From) || !inBounds(*a.To) {
 				return p, errResult(ErrInvalidArgument, "from and to must lie inside the %dx%d screen.", cur.Width, cur.Height)
+			}
+			if res := onATMenu(cur, *a.From); res != nil {
+				return p, res
 			}
 			p.from, p.to = *a.From, *a.To
 			p.target = hitTest(cur, p.from)
@@ -1359,21 +1443,24 @@ func hitTest(s *screen.Screen, p screen.Point) *screen.Element {
 	return &cp
 }
 
-// resolveLaunch finds the app phone_launch names.
+// resolveLaunch finds the app phone_launch and phone_app name, in the list
+// the driver has at once (findAppNow): an iPhone's old list is not read
+// again first, which took seconds over Wi-Fi (GitHub issue #276). Rules
+// judge the app it finds by its id, which Launch, UninstallApp and StopApp
+// then take, so an old list names no other app than the one they act on.
 func (g *Gateway) resolveLaunch(ctx context.Context, d *device, name string) (driver.App, *Result) {
 	name = strings.TrimSpace(name)
 	dev := g.driverOf(d)
 	if dev == nil {
 		return driver.App{}, errResult(ErrDeviceOffline, "%s is offline.", d.name())
 	}
-	apps, err := dev.Apps(ctx)
+	m, err := findAppNow(ctx, dev, name)
 	if errors.Is(err, driver.ErrUnsupported) {
 		return driver.App{ID: name, Name: name}, nil
 	}
 	if err != nil {
 		return driver.App{}, errResult(ErrInternal, "Listing apps failed: %v", err)
 	}
-	m := findApp(apps, name)
 	if m.ok {
 		return m.app, nil
 	}
@@ -1712,12 +1799,15 @@ func (g *Gateway) waitApproval(ctx context.Context, l *lease, id string, info ap
 func (g *Gateway) pendingResult(l *lease, info approval.Info) *Result {
 	g.setTaskState(l, TaskWaiting)
 	left := time.Until(info.Deadline)
-	what := "approve"
+	msg := fmt.Sprintf("Still waiting for the person to approve (%s). Nothing was done yet. Repeat the same call with approval_id %q; the person has %s left.",
+		info.Title, info.ID, approval.Human(left))
 	if info.Kind == approval.KindHandoff {
-		what = "hand control back"
+		// An agent that ends its turn, as one in a chat does, comes back
+		// only when the person says so; the answer waits for it (takeAnswer).
+		msg = fmt.Sprintf("Still waiting for the person to hand control back (%s). Nothing was done yet. Repeat the same call with approval_id %q: "+
+			"it returns as soon as they do; they have %s left. If you must end your turn instead, ask them to tell you once they have handed it back in Pinky, "+
+			"then repeat the call with that approval_id.", info.Title, info.ID, approval.Human(left))
 	}
-	msg := fmt.Sprintf("Still waiting for the person to %s (%s). Nothing was done yet. Repeat the same call with approval_id %q; the person has %s left.",
-		what, info.Title, info.ID, approval.Human(left))
 	g.mu.Lock()
 	waiting := info.Kind == approval.KindHandoff && waitingLocked(l.dev)
 	lost := waiting && l.dev.info.Setup == driver.SetupDeviceService
@@ -1846,8 +1936,9 @@ func (g *Gateway) runApproved(ctx context.Context, l *lease, c Call, a Action, i
 			"The phone locked while the approval waited, so nothing was done. Call phone_handoff so the person can unlock it.")), cur)
 	}
 	snap, _ := info.Data.(*snapshot)
-	p, res := g.prepare(ctx, l, a, cur)
-	if res != nil || snap == nil || snap.changed(cur, p) {
+	ra, p, res := g.prepareStep(ctx, l, a, cur)
+	a = ra
+	if res != nil || snap == nil || snap.changed(cur, p) || !g.condHolds(l, a, cur) {
 		g.closeStep(info.ID, string(StatusStale), out.Waited)
 		return g.attachScreen(l, statusResult(StatusStale,
 			"The screen changed while the approval waited, so nothing was done. Observe and decide again."), cur)
@@ -1983,6 +2074,7 @@ func (g *Gateway) executeOn(ctx context.Context, l *lease, c Call, a Action, p *
 		// not this key's; a Type replaces the note itself.
 		n.TakeInputNote()
 	}
+	began := time.Now()
 	err := g.perform(actx, dev, a, p)
 	if err != nil && onBG && a.Tool == "launch" && errors.Is(err, driver.ErrUnsupported) {
 		// The app will not run on a background display: the task moves
@@ -2043,7 +2135,7 @@ func (g *Gateway) executeOn(ctx context.Context, l *lease, c Call, a Action, p *
 	if !p.settleFull {
 		limit = a.settleLimit(limit)
 	}
-	settled := g.settleAction(ctx, d, limit)
+	st := g.settleAction(ctx, d, limit, liveFrom(a, p, began))
 	next, err := g.observe(ctx, d, true)
 	if err != nil {
 		res := statusResult(StatusUncertain, "The action was sent, but the screen could not be read afterwards (%v). Observe before anything else; do not repeat it blindly.", err)
@@ -2054,19 +2146,22 @@ func (g *Gateway) executeOn(ctx context.Context, l *lease, c Call, a Action, p *
 		return res
 	}
 	if g.leaves(a, p, from) && stillIn(next, from.App) {
-		next, settled = g.awaitLeave(ctx, d, from.App, next, settled, limit)
+		next, st = g.awaitLeave(ctx, d, from.App, next, st, limit)
 	}
 	unread := false
 	if a.Tool == "launch" && onBG && noApp(next) {
-		next, settled = g.awaitApp(ctx, d, next, settled, limit)
+		next, st = g.awaitApp(ctx, d, next, st, limit)
 		unread = noApp(next)
 	}
 	if !unread && g.awaitsTree(d, next) {
 		next = g.awaitTree(ctx, d, next)
 	}
+	settled := st == driver.Settled
 	// early: settle_ms ended the wait while the screen was still changing,
-	// so the read may come before the action's effect shows.
-	early := !settled && limit < g.opt.SettleMax
+	// so the read may come before the action's effect shows. Not on a
+	// screen the driver found to change all the time: it ended the wait
+	// itself, once the screen had long changed as it did before.
+	early := st == driver.SettleTimeout && limit < g.opt.SettleMax
 	g.mu.Lock()
 	// An app the action opens late still counts as its doing for a while
 	// from this read (appswitch.go).
@@ -2089,8 +2184,11 @@ func (g *Gateway) executeOn(ctx context.Context, l *lease, c Call, a Action, p *
 		l.after, l.afterAt = next, time.Now()
 	}
 	g.mu.Unlock()
-	if !settled {
+	switch st {
+	case driver.SettleTimeout:
 		res.Settle = "timeout"
+	case driver.SettleLive:
+		res.Settle = "live"
 	}
 	if early {
 		res.Early = true
@@ -2163,7 +2261,7 @@ func (g *Gateway) leaves(a Action, p *prep, cur *screen.Screen) bool {
 // its next action. It keeps next when the app does not change. The wait
 // for the app is never cut short by settle_ms: the app in front decides
 // what the agent may see and do next.
-func (g *Gateway) awaitLeave(ctx context.Context, d *device, from screen.App, next *screen.Screen, settled bool, limit time.Duration) (*screen.Screen, bool) {
+func (g *Gateway) awaitLeave(ctx context.Context, d *device, from screen.App, next *screen.Screen, st driver.Settle, limit time.Duration) (*screen.Screen, driver.Settle) {
 	deadline := budgetBefore(ctx, time.Now().Add(g.opt.SettleMax), 0)
 	for time.Now().Before(deadline) {
 		if !sleepCtx(ctx, g.opt.PollInterval, nil) {
@@ -2176,13 +2274,13 @@ func (g *Gateway) awaitLeave(ctx context.Context, d *device, from screen.App, ne
 		if stillIn(s, from) {
 			continue
 		}
-		settled = g.settleAction(ctx, d, limit)
+		st = g.settleAction(ctx, d, limit, time.Time{})
 		if o, err := g.observe(ctx, d, true); err == nil {
-			return o, settled
+			return o, st
 		}
-		return s, settled
+		return s, st
 	}
-	return next, settled
+	return next, st
 }
 
 // noApp reports whether a read shows no app at all: no app in front and
@@ -2200,7 +2298,7 @@ var launchReadWait = 6 * time.Second
 // awaitApp reads the screen again, for up to launchReadWait, until it
 // shows an app, then settles as the action does (limit) and reads once
 // more. It keeps next when no app comes.
-func (g *Gateway) awaitApp(ctx context.Context, d *device, next *screen.Screen, settled bool, limit time.Duration) (*screen.Screen, bool) {
+func (g *Gateway) awaitApp(ctx context.Context, d *device, next *screen.Screen, st driver.Settle, limit time.Duration) (*screen.Screen, driver.Settle) {
 	deadline := budgetBefore(ctx, time.Now().Add(launchReadWait), 0)
 	for time.Now().Before(deadline) {
 		if !sleepCtx(ctx, max(g.opt.PollInterval, 300*time.Millisecond), nil) {
@@ -2213,13 +2311,13 @@ func (g *Gateway) awaitApp(ctx context.Context, d *device, next *screen.Screen, 
 		if noApp(s) {
 			continue
 		}
-		settled = g.settleAction(ctx, d, limit)
+		st = g.settleAction(ctx, d, limit, time.Time{})
 		if o, err := g.observe(ctx, d, true); err == nil {
-			return o, settled
+			return o, st
 		}
-		return s, settled
+		return s, st
 	}
-	return next, settled
+	return next, st
 }
 
 // launchUnreadMessage tells the agent that the app it launched on the
@@ -2376,6 +2474,9 @@ func (g *Gateway) readError(l *lease, err error) *Result {
 		return statusResult(StatusLocked, "The phone is locked. Call phone_handoff so the person can unlock it.")
 	case errors.Is(err, driver.ErrUnsupported):
 		return errResult(ErrUnsupported, "%v", err)
+	case errors.Is(err, errBackgroundClosed):
+		return statusResult(StatusStale, "Nothing was done: %v. Call it again: Pinky first opens another background display, "+
+			"or uses the phone's own screen if one closed before in this task. The apps open on the old display closed with it.", err)
 	case errors.Is(err, errOutOfTime):
 		return outOfTimeBeforeAction(g.opt.CallBudget)
 	case errors.Is(err, context.Canceled):
@@ -2461,6 +2562,13 @@ func (g *Gateway) observeOCR(ctx context.Context, d *device, mode readOCR) (*scr
 	s, err := dev.Observe(ctx, opt)
 	if err != nil && video != nil {
 		video.readFailed(readTok)
+	}
+	if e, ok := dev.(driver.Ender); ok && err != nil && onBG {
+		if why := e.Ended(); why != nil {
+			// The display closed by itself, with the phone still
+			// connected: the agent's next call gets another (readyScreen).
+			err = fmt.Errorf("%w (%v)", errBackgroundClosed, why)
+		}
 	}
 	if err != nil && onBG && errors.Is(err, driver.ErrUnsupported) {
 		// The display cannot be read (Android keeps some virtual displays
@@ -2614,6 +2722,21 @@ var errNoAppShot = errors.New("Pinky cannot tell which app is on the screen yet,
 // notifications from blocked apps.
 var errLockedShot = errors.New("the phone is locked, and its lock screen can show notifications from blocked apps")
 
+// errShotTooSlow means the phone answered too slowly for a screenshot and
+// the read that checks it to fit in the call's budget: none was taken, or
+// the one taken came too late to be checked and was dropped.
+var errShotTooSlow = errors.New("the phone answered too slowly to take a screenshot within the call's time")
+
+// A screenshot for an agent fits in the call's budget (budget.go) with the
+// read that checks it (screenshot): the driver's call ends as long before
+// the budget does as the read before it took, and at least minCheckRead
+// before. One that would have less than minShotTime is not taken.
+// Variables for tests.
+var (
+	minShotTime  = 2 * time.Second
+	minCheckRead = 3 * time.Second
+)
+
 // shotCover counts the boxes a screenshot got: over one-time codes, and
 // over blocked apps' notifications and cards (hidden.go).
 type shotCover struct{ codes, hidden int }
@@ -2623,8 +2746,11 @@ type shotCover struct{ codes, hidden int }
 // foreground app changed, is blocked or unknown, or the phone locked, so a
 // blocked app that comes to the front in between is never captured. What
 // the reads hid of blocked apps is covered (coverHidden), and so are
-// one-time codes (coverCodes).
-func (g *Gateway) screenshot(ctx context.Context, d *device, s *screen.Screen) (img image.Image, cov shotCover, err error) {
+// one-time codes (coverCodes). The screenshot and the read after it fit in
+// the call's budget, the read getting at least as long as the read of s
+// took (read); when they do not, it returns errShotTooSlow, and never a
+// picture that read did not check.
+func (g *Gateway) screenshot(ctx context.Context, d *device, s *screen.Screen, read time.Duration) (img image.Image, cov shotCover, err error) {
 	dev, bg := g.screenOf(d)
 	if dev == nil {
 		return nil, cov, driver.ErrOffline
@@ -2641,11 +2767,15 @@ func (g *Gateway) screenshot(ctx context.Context, d *device, s *screen.Screen) (
 	if _, unplaced := hiddenPlaces(1, 1, s); unplaced {
 		return nil, cov, errHiddenShot
 	}
-	img, err = g.shotOf(ctx, d, dev, bg)
+	end := budgetBefore(ctx, time.Now().Add(observeTimeout), max(read, minCheckRead))
+	img, err = g.shotBefore(ctx, d, dev, bg, end)
 	if err != nil {
 		return nil, cov, err
 	}
 	after, err := g.observe(ctx, d, false)
+	if errors.Is(err, errOutOfTime) {
+		return nil, cov, fmt.Errorf("%w: %w", errShotTooSlow, err)
+	}
 	if err != nil {
 		return nil, cov, err
 	}
@@ -2656,7 +2786,7 @@ func (g *Gateway) screenshot(ctx context.Context, d *device, s *screen.Screen) (
 	if err != nil {
 		return nil, shotCover{}, err
 	}
-	img, codes, ok := g.coverCodes(img, true, s, after)
+	img, codes, ok := g.coverCodes(img, true, screenLanguages(dev), s, after)
 	if !ok {
 		return nil, shotCover{}, errCodeShot
 	}
@@ -2748,61 +2878,153 @@ const unsettledMessage = "The screen kept changing (an animation or a live page)
 	"which may already be out of date. Tap by x and y, ask for a screenshot (phone_observe screenshot: true) to see the screen, " +
 	"or use phone_key (back, home) to leave the page; keys work as usual."
 
-// settle waits until the screen stops changing, up to limit. A limit of 0,
-// or under a millisecond, does not wait, and reports the screen as not
-// settled.
-func (g *Gateway) settle(ctx context.Context, d *device, limit time.Duration) bool {
-	if limit < time.Millisecond {
-		// Drivers count in milliseconds, and some read 0 as their default.
-		return false
-	}
-	dev, _ := g.screenOf(d)
-	if dev == nil {
-		return false
-	}
-	if s, ok := dev.(driver.Settler); ok {
-		settled, err := s.WaitSettled(ctx, limit)
-		return err == nil && settled
-	}
-	deadline := time.Now().Add(limit)
-	if !sleepCtx(ctx, g.opt.PollInterval, nil) {
-		return false
-	}
-	prev, err := g.observe(ctx, d, false)
-	if err != nil {
-		return false
-	}
-	for time.Now().Before(deadline) {
-		if !sleepCtx(ctx, g.opt.PollInterval, nil) {
-			return false
+// unplacedAppleNote goes with a screen of an iPhone or iPad (%s) that
+// lists elements without a position (no @x,y): when its remoteAXService
+// does not answer, the iOS driver reads the screen through the
+// accessibility inspector's walk, which gives no frames; an element gets
+// the place where OCR finds its label, so icons, and elements scrolled out
+// of view, have none (GitHub issue #291). unplacedNote is the same for
+// other phones.
+const (
+	unplacedAppleNote = "Elements without @x,y have no position in this read: the %s's accessibility service did not answer, " +
+		"so Pinky read the screen another way, which places an element only by its text on the screen (one scrolled out of view has none). " +
+		"To act on one, observe again, or tap by x and y from a screenshot (phone_observe screenshot: true)."
+	unplacedNote = "Elements without @x,y have no position in this read: the phone did not say where they are. " +
+		"To act on one, observe again, or tap by x and y from a screenshot (phone_observe screenshot: true)."
+)
+
+// hasUnplaced reports whether s lists an element without a position, OCR's
+// lines aside, and those listed without one whatever the read: what Pinky
+// hid of a blocked app and could not place (hidden.go: its card in recent
+// apps, its banner), whose line says what it is; an iPhone's banner whose
+// frames are another process's (screen.NotificationID); and
+// AssistiveTouch's open menu, which the iOS driver lists without one on
+// purpose (reach.go). Reading the screen again places none of them, and
+// the note's reasons are not theirs.
+func hasUnplaced(s *screen.Screen) bool {
+	for _, e := range s.Elements {
+		if e.Source == screen.SourceOCR || !e.Bounds.Empty() || e.Hidden || e.Path == assistiveTouchPath {
+			continue
 		}
-		cur, err := g.observe(ctx, d, false)
-		if err != nil {
-			return false
-		}
-		if body(cur) == body(prev) {
+		if _, banner := screen.NotificationApp(e.ID); !banner {
 			return true
 		}
-		prev = cur
 	}
 	return false
 }
 
-// settleAction is settle after an action, up to the action's limit. When
-// the screen was still changing at the end, because settle_ms set a lower
-// limit or the call was cancelled, the rest of SettleMax is owed: the next
-// action waits it out before it reads the screen (settleOwed).
-func (g *Gateway) settleAction(ctx context.Context, d *device, limit time.Duration) bool {
+// unplacedNoteLocked returns the note on elements without a position for
+// s, the screen of a result for the agent, when s lists one and the last
+// screen the agent received did not, and notes whether s does: the agent
+// hears why once, as such reads begin, not with every one of them.
+func (g *Gateway) unplacedNoteLocked(l *lease, s *screen.Screen) string {
+	told := l.unplaced
+	l.unplaced = hasUnplaced(s)
+	switch {
+	case !l.unplaced || told:
+		return ""
+	case l.dev.info.Platform == driver.IOS:
+		kind := "iPhone"
+		if strings.HasPrefix(l.dev.info.Model, "iPad") {
+			kind = "iPad"
+		}
+		return fmt.Sprintf(unplacedAppleNote, kind)
+	}
+	return unplacedNote
+}
+
+// settle waits until the screen stops changing, up to limit. A limit of 0,
+// or under a millisecond, does not wait, and reports the screen as not
+// settled.
+func (g *Gateway) settle(ctx context.Context, d *device, limit time.Duration) bool {
+	return g.settleSince(ctx, d, limit, time.Time{}) == driver.Settled
+}
+
+// settleSince is settle for an action whose input began at since. A driver
+// that tells a screen that changes all the time, as a video or a live page
+// does, from one the action still changes (driver.LiveSettler) may end the
+// wait before limit with driver.SettleLive; a zero since never does.
+func (g *Gateway) settleSince(ctx context.Context, d *device, limit time.Duration, since time.Time) driver.Settle {
+	if limit < time.Millisecond {
+		// Drivers count in milliseconds, and some read 0 as their default.
+		return driver.SettleTimeout
+	}
+	dev, _ := g.screenOf(d)
+	if dev == nil {
+		return driver.SettleTimeout
+	}
+	if s, ok := dev.(driver.LiveSettler); ok && !since.IsZero() {
+		st, err := s.WaitSettle(ctx, limit, since)
+		if err != nil {
+			return driver.SettleTimeout
+		}
+		return st
+	}
+	if s, ok := dev.(driver.Settler); ok {
+		if settled, err := s.WaitSettled(ctx, limit); err == nil && settled {
+			return driver.Settled
+		}
+		return driver.SettleTimeout
+	}
+	deadline := time.Now().Add(limit)
+	if !sleepCtx(ctx, g.opt.PollInterval, nil) {
+		return driver.SettleTimeout
+	}
+	prev, err := g.observe(ctx, d, false)
+	if err != nil {
+		return driver.SettleTimeout
+	}
+	for time.Now().Before(deadline) {
+		if !sleepCtx(ctx, g.opt.PollInterval, nil) {
+			return driver.SettleTimeout
+		}
+		cur, err := g.observe(ctx, d, false)
+		if err != nil {
+			return driver.SettleTimeout
+		}
+		if body(cur) == body(prev) {
+			return driver.Settled
+		}
+		prev = cur
+	}
+	return driver.SettleTimeout
+}
+
+// settleAction is settle after an action whose input began at since (see
+// liveFrom), up to the action's limit. Unless the screen settled, because
+// settle_ms set a lower limit, the call was cancelled or the screen changes
+// all the time, the rest of SettleMax is owed: the next action waits it out
+// before it reads the screen (settleOwed). On a screen that changes all the
+// time that is the whole rest, so a phone_batch step that taps right after
+// another still reads the screen the rules judge it against no sooner than
+// before.
+func (g *Gateway) settleAction(ctx context.Context, d *device, limit time.Duration, since time.Time) driver.Settle {
 	from := time.Now()
-	settled := g.settle(ctx, d, limit)
+	st := g.settleSince(ctx, d, limit, since)
 	g.mu.Lock()
-	if settled {
+	if st == driver.Settled {
 		d.settleDue = time.Time{}
 	} else {
 		g.oweSettleLocked(d, from)
 	}
 	g.mu.Unlock()
-	return settled
+	return st
+}
+
+// liveFrom is when the input of the action began (began), for settleAction
+// to tell a screen that changes all the time from one the action still
+// changes; or zero where the wait must not end that way. Only a tap or
+// typing may end it so, and not when the rules asked about it or the person
+// always allows it (prep.settleFull): such an action waits the whole limit.
+// A swipe, a drag or a pinch sets things moving that change the screen much
+// as a video does (a list coasting, a map gliding), and a key or a launch
+// can take the screen through a transition of nearly two seconds
+// (docs/notes/ios.md, "Live screens").
+func liveFrom(a Action, p *prep, began time.Time) time.Time {
+	if p.settleFull || a.Tool != "tap" && a.Tool != "type" {
+		return time.Time{}
+	}
+	return began
 }
 
 // oweSettleLocked makes the next action wait for the screen to settle until
@@ -3041,6 +3263,11 @@ func sayAction(a Action, p *prep, ask bool) string {
 	label := ""
 	if p != nil && p.target != nil && p.target.Label != "" {
 		label = "“" + clip(shownLabel(p.target), 60) + "”"
+	}
+	if label == "" && a.Find != "" {
+		// A phone_batch step that named its element by text, and did not
+		// find it, or found text read from the screen's picture.
+		label = "“" + clip(a.Find, 60) + "”"
 	}
 	if p != nil && p.secret {
 		a = hideSecret(a)

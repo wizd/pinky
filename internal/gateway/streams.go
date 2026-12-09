@@ -20,6 +20,11 @@ import (
 // still). Members are viewers, which are driver.Streams for the mirror,
 // and taps, which the recorder uses: a tap gets each packet with the time
 // the hub received it, which tells the recorder which read confirms it.
+// frameShot's viewers get those packets aside, as their burst, so that
+// they can tell the pictures of the past from the live ones. While someone
+// else watches the stream, its keeper (keeper.go) decodes it as it comes,
+// so that frameShot's picture needs no catching up; the keeper is a member
+// that does not keep the stream open.
 
 // Limits on what a hub and a viewer hold.
 const (
@@ -33,10 +38,10 @@ const (
 var errStreamEnded = errors.New("the phone's video stream ended")
 
 // keyFrameRequester is a driver.Stream that can ask the phone for a key
-// frame now (iOS can; scrcpy sends one every few seconds by itself). It is
-// optional: members that need a key frame (a recording after a pause, a
-// viewer that fell behind) ask through the hub, and wait for the next one
-// otherwise.
+// frame now (an iPhone's stream sends a PLI; an Android phone's restarts
+// scrcpy's encoder). It is optional: members that need a key frame (a
+// recording after a pause, a viewer that fell behind, frameShot catching
+// up) ask through the hub, and wait for the next one otherwise.
 type keyFrameRequester interface {
 	RequestKeyFrame()
 }
@@ -76,6 +81,7 @@ type hub struct {
 	gopSize int
 	err     error
 	ended   bool
+	keeper  *keeper // decodes the stream for frameShot while someone watches it, also in members
 }
 
 // hubKey names the stream of a device's main screen, or of the background
@@ -121,9 +127,9 @@ func (g *Gateway) join(ctx context.Context, key string, dev driver.Device, opt d
 	return h, mem, nil
 }
 
-// watchOpen returns a viewer of the stream under key when one is open, and
-// errNoStream when none is.
-func (g *Gateway) watchOpen(ctx context.Context, key string) (driver.Stream, error) {
+// watchShotOpen returns frameShot's viewer of the stream under key when
+// one is open, and errNoStream when none is.
+func (g *Gateway) watchShotOpen(key string) (*viewer, error) {
 	g.hubMu.Lock()
 	h := g.hubs[key]
 	if h == nil || g.hubsClosed {
@@ -140,18 +146,27 @@ func (g *Gateway) watchOpen(ctx context.Context, key string) (driver.Stream, err
 		g.hubMu.Unlock()
 		return nil, errNoStream
 	}
-	v := newViewer(h)
+	v := newShotViewer(h)
 	h.add(v)
 	g.hubMu.Unlock()
 	return v, nil
 }
 
-// errNoStream is watchOpen's error when no stream is open.
+// errNoStream is watchShotOpen's error when no stream is open.
 var errNoStream = errors.New("no video stream is open")
 
 // watch returns a viewer of dev's stream under key.
 func (g *Gateway) watch(ctx context.Context, key string, dev driver.Device, opt driver.StreamOptions) (driver.Stream, error) {
 	_, m, err := g.join(ctx, key, dev, opt, func(h *hub) member { return newViewer(h) })
+	if err != nil {
+		return nil, err
+	}
+	return m.(*viewer), nil
+}
+
+// watchShot returns frameShot's viewer of dev's stream under key.
+func (g *Gateway) watchShot(ctx context.Context, key string, dev driver.Device) (*viewer, error) {
+	_, m, err := g.join(ctx, key, dev, driver.StreamOptions{}, func(h *hub) member { return newShotViewer(h) })
 	if err != nil {
 		return nil, err
 	}
@@ -197,11 +212,15 @@ func (h *hub) add(m member) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.members[m] = struct{}{}
-	if h.config != nil {
-		m.push(*h.config)
-	}
-	for _, tp := range h.gop {
-		m.push(tp)
+	if v, ok := m.(*viewer); ok && v.shot {
+		v.setBurst(h.burstLocked())
+	} else {
+		if h.config != nil {
+			m.push(*h.config)
+		}
+		for _, tp := range h.gop {
+			m.push(tp)
+		}
 	}
 	if len(h.gop) == 0 && h.src != nil {
 		if kr, ok := h.src.(keyFrameRequester); ok {
@@ -233,6 +252,19 @@ func (h *hub) fanOut(tp timedPacket) {
 	}
 }
 
+// burstLocked returns the last configuration packet and the packets since
+// the last key frame, which a late member starts from. Callers hold h.mu.
+func (h *hub) burstLocked() []driver.Packet {
+	b := make([]driver.Packet, 0, len(h.gop)+1)
+	if h.config != nil {
+		b = append(b, h.config.p)
+	}
+	for _, tp := range h.gop {
+		b = append(b, tp.p)
+	}
+	return b
+}
+
 // configLocked returns the last configuration packet. Callers hold h.mu.
 func (h *hub) configLocked() *driver.Packet {
 	if h.config == nil {
@@ -241,7 +273,8 @@ func (h *hub) configLocked() *driver.Packet {
 	return &h.config.p
 }
 
-// leave removes a member and closes the stream after the last one.
+// leave removes a member and closes the stream after the last one. The
+// keeper doesn't count: it leaves with the last of the others.
 func (h *hub) leave(m member) {
 	g := h.g
 	g.hubMu.Lock()
@@ -252,15 +285,29 @@ func (h *hub) leave(m member) {
 		return
 	}
 	delete(h.members, m)
-	last := len(h.members) == 0 && !h.ended
+	last := !h.ended
+	for o := range h.members {
+		if _, ok := o.(*keeper); !ok {
+			last = false
+			break
+		}
+	}
+	var k *keeper
 	if last {
 		h.ended = true
 		if g.hubs[h.key] == h {
 			delete(g.hubs, h.key)
 		}
+		if k = h.keeper; k != nil {
+			delete(h.members, k)
+			h.keeper = nil
+		}
 	}
 	h.mu.Unlock()
 	g.hubMu.Unlock()
+	if k != nil {
+		k.finish()
+	}
 	if last {
 		h.closeSource()
 	}
@@ -298,6 +345,7 @@ func (h *hub) end(err error) {
 		ms = append(ms, m)
 	}
 	h.members = map[member]struct{}{}
+	h.keeper = nil
 	h.mu.Unlock()
 	g.hubMu.Unlock()
 	for _, m := range ms {
@@ -382,23 +430,54 @@ type viewer struct {
 	h    *hub
 	out  chan driver.Packet
 	stop chan struct{}
+	shot bool // frameShot's: the late joiner's packets go to burst
 
 	mu       sync.Mutex
 	cond     *sync.Cond
 	queue    []driver.Packet
 	size     int
-	skip     bool      // dropped packets: wait for a key frame
-	askedAt  time.Time // when it last asked the phone for one
-	finished bool      // no more packets will come
+	burst    []driver.Packet // a shot viewer's packets from before it joined
+	skip     bool            // dropped packets: wait for a key frame
+	askedAt  time.Time       // when it last asked the phone for one
+	finished bool            // no more packets will come
 	closed   bool
 	once     sync.Once
 }
 
 func newViewer(h *hub) *viewer {
-	v := &viewer{h: h, out: make(chan driver.Packet, 4), stop: make(chan struct{})}
+	return startViewer(&viewer{h: h})
+}
+
+// newShotViewer returns frameShot's viewer, which gets the configuration
+// and the packets since the last key frame aside, from takeBurst, and only
+// the packets that arrive after it joined from Packets.
+func newShotViewer(h *hub) *viewer {
+	return startViewer(&viewer{h: h, shot: true})
+}
+
+func startViewer(v *viewer) *viewer {
+	v.out, v.stop = make(chan driver.Packet, 4), make(chan struct{})
 	v.cond = sync.NewCond(&v.mu)
 	go v.run()
 	return v
+}
+
+// setBurst keeps a shot viewer's packets from before it joined. The hub
+// calls it with h.mu held.
+func (v *viewer) setBurst(b []driver.Packet) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.burst = b
+}
+
+// takeBurst returns the configuration and the packets since the last key
+// frame that a shot viewer joined at, once.
+func (v *viewer) takeBurst() []driver.Packet {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	b := v.burst
+	v.burst = nil
+	return b
 }
 
 // push queues a packet. The hub calls it with h.mu held.
@@ -519,7 +598,7 @@ func (v *viewer) Close() error {
 	v.once.Do(func() {
 		v.mu.Lock()
 		v.closed = true
-		v.queue, v.size = nil, 0
+		v.queue, v.size, v.burst = nil, 0, nil
 		v.cond.Signal()
 		v.mu.Unlock()
 		close(v.stop)

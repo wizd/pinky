@@ -129,11 +129,10 @@ func (s *Session) Logs(ctx context.Context, req LogsRequest) *Result {
 	if scope.Mode == ScopeWatchOnly {
 		return g.finish(l, errResult(ErrScopeDenied, "This agent may only watch the screen: the person gave it watch-only access, and logs show more than the screen."))
 	}
-	apps, err := dev.Apps(ctx)
+	m, err := findAppNow(ctx, dev, name)
 	if err != nil {
 		return g.finish(l, g.filesError(l, err))
 	}
-	m := findApp(apps, name)
 	if !m.ok {
 		if len(m.similar) > 0 {
 			return g.finish(l, errResult(ErrNotFound, "No installed app is named %q. Similar: %s. Call phone_logs again with the exact name or id of the one you mean.",

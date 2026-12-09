@@ -64,6 +64,7 @@ Why each answer is what it is:
 - The same three on the WebDriverAgent connection: installing and uninstalling go through usbmuxd as above (they need no tunnel), stopping through WebDriverAgent's `/wda/apps/terminate`, as XCTest stops an app.
 - A WebDriverAgent connection to an iOS Simulator (as in Pinky's own WDA tests) has no usbmuxd entry, so installing and uninstalling return `unsupported` there; stopping works.
 - Only development-signed builds whose profile lists the phone install; App Store and ad-hoc builds for other phones fail with the plain-words reason above. Simulator builds and iOS Simulators as phones are left to another change.
+- An install that worked writes `iphone: installed an app` to the phone's logger, which is pinky.log, on both connections: the phone in `device=`, the bundle id in `app=` and how long it took. Feedback takes both out (`<phone-1>`, `app=<redacted>`), as for every line of the log that names an app. The version stays out: the Redactor leaves `version=` in, and an app's version is its developer's words. Until 2026-12-06 the line went to `slog`'s default logger, stderr on the desktop, with the version (`TestInstalledAppLog`).
 
 ## In the app
 

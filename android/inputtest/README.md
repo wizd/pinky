@@ -13,6 +13,22 @@ A small Android app (`app.pinky.inputtest`) with text fields that take input in 
 
 The line at the bottom (`echo`) shows what each field holds and what `chat` last sent, so a test reads the result from the screen even where a field does not report its text.
 
+## Rows under the app's own bar
+
+`CoverActivity` is a list that runs on under a bottom bar (Draft, Post) and a floating Add button of its own window, as in rednote's note editor in GitHub issue #267, where a tap on a row half under the bar published the note. Android reports such a row whole and visible, so this screen shows what Pinky makes of it. The line at the top (`last`) names what the last tap reached: a row, Draft, Post, Add or the bar.
+
+```sh
+adb shell am start -W -S -n app.pinky.inputtest/.CoverActivity --ei scroll 400
+```
+
+| Extra | What it does |
+| --- | --- |
+| `scroll` (int) | Scrolls the list this many pixels once it is laid out |
+| `gap` (boolean) | Leaves the middle third of the bar empty, so that a row's middle lies under the bar between its buttons |
+| `bar_clickable` (boolean) | Makes the bar itself take touches; without it a touch between its buttons goes through to the row below |
+
+`TestScreenBarsOverLists` (`internal/driver/android/companion/screen_test.go`) holds the tree this screen gives with `scroll` 400 on a 1080x2400 emulator at 420 dpi.
+
 Build it with the companion's Gradle wrapper (it needs `ANDROID_HOME`):
 
 ```sh

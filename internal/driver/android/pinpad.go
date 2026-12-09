@@ -560,7 +560,7 @@ func (d *Device) tapPIN(ctx context.Context, pad *pinPad, pin string) error {
 				return partly(err)
 			}
 			if !locked {
-				d.markAwake()
+				d.markUnlocked()
 				d.cfg.logf("android: %s: unlocked before the last digit", d.info.ID)
 				return nil
 			}
@@ -605,7 +605,7 @@ func (d *Device) tapPIN(ctx context.Context, pad *pinPad, pin string) error {
 	default:
 		locked, err := d.Locked(ctx)
 		if err == nil && !locked {
-			d.markAwake()
+			d.markUnlocked()
 			return nil
 		}
 		c := b.pad.confirm.Center()
@@ -634,7 +634,7 @@ func (d *Device) waitUnlocked(ctx context.Context, max time.Duration) (bool, err
 		}
 		locked, err := d.Locked(ctx)
 		if err == nil && !locked {
-			d.markAwake()
+			d.markUnlocked()
 			d.cfg.logf("android: %s: unlocked", d.info.ID)
 			return true, nil
 		}

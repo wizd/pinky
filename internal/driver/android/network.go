@@ -370,7 +370,9 @@ func (p *Provider) listenPort(ctx context.Context, serial string) int {
 type netConns struct {
 	usb   string // by cable
 	local string // over Wi-Fi on the computer's network: Wireless debugging, or adb tcpip at its address
-	tail  string // through Tailscale
+	// tail is through Tailscale: at AwayPort, or at the port Wireless
+	// debugging shows (ConnectTailnet) when it has none at AwayPort.
+	tail string
 }
 
 // any returns a connection to run a command over: the cable first.
@@ -396,7 +398,12 @@ func (p *Provider) conns(ctx context.Context, entries []adb.DeviceEntry, id stri
 		}
 		switch {
 		case viaTailnet(e.Serial):
-			c.tail = e.Serial
+			// The connection at AwayPort before Wireless debugging's: a
+			// phone set up over that one has both for a while, and only
+			// the one at AwayPort stays when the phone leaves Wi-Fi.
+			if c.tail == "" || serialPort(e.Serial) == AwayPort && serialPort(c.tail) != AwayPort {
+				c.tail = e.Serial
+			}
 		case !e.Wireless():
 			c.usb = e.Serial
 		case c.local == "" || isAddr(e.Serial):
@@ -544,6 +551,17 @@ func serialHost(serial string) string {
 	return h
 }
 
+// serialPort is the port of a connection made by address, 0 for any
+// other.
+func serialPort(serial string) int {
+	_, ps, err := net.SplitHostPort(serial)
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(ps)
+	return n
+}
+
 // viaTailnet reports whether a connection goes through Tailscale: it was
 // made by address, to a Tailscale address.
 func viaTailnet(serial string) bool {
@@ -658,6 +676,9 @@ type netTry struct {
 	count   int
 	until   time.Time // no new try before then
 	refused bool      // the phone answered, but its adb does not listen
+	// noNet: the adb server could not reach the address while Pinky could
+	// (offnet.go), and Pinky did not restart it.
+	noNet bool
 }
 
 func newNetLink(p *Provider) *netLink {
@@ -882,6 +903,21 @@ func (t *netLink) forgive(serial string) {
 	t.mu.Unlock()
 }
 
+// retryNoNet has the next pass come at the next List and try again at once
+// the addresses the adb server could not reach, as after Pinky restarted
+// it (serverBack).
+func (t *netLink) retryNoNet() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for s, f := range t.tries {
+		if f.noNet {
+			f.until = time.Time{}
+			t.tries[s] = f
+		}
+	}
+	t.next = time.Time{}
+}
+
 func (t *netLink) holdBack(serial string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -907,7 +943,7 @@ func (t *netLink) fail(id, serial string, err error, how string) {
 		wait *= 2
 	}
 	wait = min(wait, netMax)
-	f.until, f.refused = t.now().Add(wait), refused
+	f.until, f.refused, f.noNet = t.now().Add(wait), refused, errors.Is(err, driver.ErrPairNoNetwork)
 	t.tries[serial] = f
 	t.mu.Unlock()
 	why := err.Error()
@@ -930,8 +966,28 @@ func (t *netLink) refused(n netPhone) bool {
 	return false
 }
 
-// why says why a kept phone has no connection, as Info.Setup and Detail.
+// noNet reports whether the last connection at one of a kept phone's
+// addresses failed because the adb server cannot reach the network.
+func (t *netLink) noNet(n netPhone) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, s := range []string{n.lanSerial(), n.tailSerial()} {
+		if f, ok := t.tries[s]; ok && f.noNet {
+			return true
+		}
+	}
+	return false
+}
+
+// why says why a kept phone has no connection, as Info.Setup and Detail:
+// first the adb server that cannot reach the network while Pinky can, as
+// long as the one that answers is that server (serverWatch.cutOffNow).
 func (t *netLink) why(n netPhone) (setup, detail string) {
+	if t.noNet(n) {
+		if cut, own := t.p.server.cutOffNow(); cut {
+			return driver.SetupServerNoNetwork, serverNoNetworkDetail(own)
+		}
+	}
 	if t.refused(n) {
 		return driver.SetupNetworkOff, "Its adb stopped listening on the network, as it does when the phone restarts: plug it in once and turn its Wi-Fi connection on again"
 	}

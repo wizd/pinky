@@ -37,14 +37,20 @@ const appListWait = time.Second
 // the frontmost process is a home screen app, or SpringBoard on the home
 // screen or the lock screen; a read that cannot tell otherwise may name it
 // for a while (knownfront.go). note records what it decided, for
-// ObserveStats.Trace. On a locked phone the lock screen is SpringBoard's,
-// and nothing is beneath it.
+// ObserveStats.Trace, naming apps as traceApp does, and what the read asked
+// the phone for so far, with how long it took (appLookups). On a locked
+// phone the lock screen is SpringBoard's, and nothing is beneath it.
 func (d *Device) screenApp(ctx context.Context, els []raxElement, locked bool, note func(string, ...any)) (app screen.App, named bool) {
+	defer func() {
+		if s := lookupsOf(ctx).String(); s != "" {
+			note("%s", s)
+		}
+	}()
 	front := els[0]
 	found, ok := d.appForPID(ctx, uint64(front.Object.PID))
 	if !ok && strings.TrimSpace(front.Label) != "" {
 		if found, ok = d.appByName(ctx, front.Label); ok {
-			note("app %q found by its name", found.ID)
+			note("the app found by its name")
 		}
 	}
 	if ok && found.ID != springBoard && d.homeScreenApp(ctx, found.ID) {
@@ -59,7 +65,7 @@ func (d *Device) screenApp(ctx context.Context, els []raxElement, locked bool, n
 	}
 	if !locked {
 		if fg, in := d.foregroundApp(ctx); in {
-			note("pid %d (%q) is in front of %s", front.Object.PID, found.ID, fg.ID)
+			note("pid %d (%s) is in front of the foreground app", front.Object.PID, traceApp(found.ID))
 			return fg, false
 		}
 	}
@@ -67,6 +73,20 @@ func (d *Device) screenApp(ctx context.Context, els []raxElement, locked bool, n
 		return screen.App{Name: found.Name, ID: found.ID}, false
 	}
 	return screen.App{Name: front.Label}, false
+}
+
+// traceApp is how a read's trace names an app. The trace goes into the log,
+// and the log into feedback, which takes the apps a person uses out of its
+// app= fields (telemetry.Redactor) but cannot find them in a trace's text: so
+// SpringBoard, the system's own, is named, and any other app is "an app".
+func traceApp(id string) string {
+	switch id {
+	case "":
+		return "unknown"
+	case springBoard:
+		return "SpringBoard"
+	}
+	return "an app"
 }
 
 // sawFront records the home screen app a read found in front, or none.
@@ -149,9 +169,10 @@ func (d *Device) homeScreenApp(ctx context.Context, id string) bool {
 	return ok
 }
 
-// listedApp returns the home screen app with bundle id id.
+// listedApp returns the home screen app with bundle id id, from the app
+// list as it is (catalogNow): reads use it.
 func (d *Device) listedApp(ctx context.Context, id string) (driver.App, bool) {
-	c, err := d.catalog(ctx)
+	c, err := d.catalogNow(ctx)
 	if err != nil {
 		return driver.App{}, false
 	}
@@ -166,9 +187,9 @@ func (d *Device) listedApp(ctx context.Context, id string) (driver.App, bool) {
 }
 
 // appByName returns the one home screen app named name, as the frontmost
-// application's element labels it.
+// application's element labels it, from the app list as it is (catalogNow).
 func (d *Device) appByName(ctx context.Context, name string) (driver.App, bool) {
-	c, err := d.catalog(ctx)
+	c, err := d.catalogNow(ctx)
 	if err != nil {
 		return driver.App{}, false
 	}

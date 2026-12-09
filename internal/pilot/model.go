@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -176,8 +178,11 @@ func marshal(v any) ([]byte, error) {
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
-// errorMessage is the message of an error's body: error.message, or the
-// start of the body.
+// errorMessage is the message of an error's body: error.message, the
+// title of a web page, or the start of the body. A firewall or a proxy in
+// front of the API answers with a web page, such as Cloudflare's "Access
+// denied" page, whose start is only markup and whose title says what
+// happened.
 func errorMessage(data []byte) string {
 	var e struct {
 		Error json.RawMessage `json:"error"`
@@ -195,8 +200,27 @@ func errorMessage(data []byte) string {
 		}
 	}
 	s := strings.TrimSpace(string(data))
+	if t := pageTitle(s); t != "" {
+		s = t
+	}
 	if r := []rune(s); len(r) > 300 {
 		s = string(r[:300]) + "…"
 	}
 	return s
+}
+
+// titleTag finds the title of a web page.
+var titleTag = regexp.MustCompile(`(?is)<title(?:\s[^>]*)?>(.*?)</title\s*>`)
+
+// pageTitle is the title of the web page s, its words on one line; empty
+// when s is no web page or its title is empty.
+func pageTitle(s string) string {
+	if !strings.HasPrefix(s, "<") {
+		return ""
+	}
+	m := titleTag.FindStringSubmatch(s)
+	if m == nil {
+		return ""
+	}
+	return strings.Join(strings.Fields(html.UnescapeString(m[1])), " ")
 }

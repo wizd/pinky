@@ -29,10 +29,10 @@ func TestParseServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []ServeWeb{
-		{URL: "http://macbook.tail1234.ts.net:8080", Proxy: "3000"},
-		{URL: "https://macbook.tail1234.ts.net", Proxy: "http://127.0.0.1:7465"},
-		{URL: "https://macbook.tail1234.ts.net:8443/files", Proxy: ""},
-		{URL: "https://macbook.tail1234.ts.net:8443/pinky", Proxy: "localhost:7466"},
+		{URL: "http://macbook.tail1234.ts.net:8080", Mount: "/", Proxy: "3000", Foreground: true},
+		{URL: "https://macbook.tail1234.ts.net", Mount: "/", Proxy: "http://127.0.0.1:7465"},
+		{URL: "https://macbook.tail1234.ts.net:8443/files", Mount: "/files/", Proxy: ""},
+		{URL: "https://macbook.tail1234.ts.net:8443/pinky", Mount: "/pinky", Proxy: "localhost:7466"},
 	}
 	if len(s.Web) != len(want) {
 		t.Fatalf("web = %+v", s.Web)
@@ -58,12 +58,110 @@ func TestParseServe(t *testing.T) {
 		}
 	}
 
-	// Nothing shared.
-	if s, err := ParseServe([]byte(`{}`)); err != nil || len(s.Web) != 0 || s.Forwarding("127.0.0.1:7465") != "" {
-		t.Fatalf("empty: %+v, %v", s, err)
+	// Nothing shared: Tailscale prints null without a config.
+	for _, empty := range []string{`{}`, `null`} {
+		if s, err := ParseServe([]byte(empty)); err != nil || len(s.Web) != 0 || s.Forwarding("127.0.0.1:7465") != "" {
+			t.Fatalf("%s: %+v, %v", empty, s, err)
+		}
 	}
 	if _, err := ParseServe([]byte(`not json`)); err == nil {
 		t.Fatal("no error for nonsense")
+	}
+}
+
+// TestParseServeFunnel reads whether Tailscale Funnel gives Pinky to the
+// internet, from the shapes of `tailscale serve status --json` after
+// `tailscale serve --bg 7465`, `tailscale funnel --bg 7465` and
+// `tailscale funnel 7465` running in a terminal.
+func TestParseServeFunnel(t *testing.T) {
+	const (
+		tcp443 = `"TCP": {"443": {"HTTPS": true}}`
+		web443 = `"Web": {"macbook.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:7465"}}}}`
+	)
+	for _, tc := range []struct {
+		name, json         string
+		funnel, foreground bool
+		off                string
+	}{
+		{name: "serve", json: `{` + tcp443 + `, ` + web443 + `}`},
+		{name: "funnel", json: `{` + tcp443 + `, ` + web443 + `, "AllowFunnel": {"macbook.tail1234.ts.net:443": true}}`,
+			funnel: true, off: "tailscale funnel --https=443 off"},
+		{name: "funnel off", json: `{` + tcp443 + `, ` + web443 + `, "AllowFunnel": {"macbook.tail1234.ts.net:443": false}}`},
+		{name: "funnel at another name", json: `{` + tcp443 + `, ` + web443 + `, "AllowFunnel": {"other.tail1234.ts.net:443": true}}`},
+		{name: "funnel at another port", json: `{` + tcp443 + `, ` + web443 + `, "AllowFunnel": {"macbook.tail1234.ts.net:8443": true}}`},
+		{name: "funnel by another spelling", json: `{` + tcp443 + `, ` + web443 + `, "AllowFunnel": {"MacBook.tail1234.ts.net.:443": true}}`,
+			funnel: true, off: "tailscale funnel --https=443 off"},
+		{name: "funnel in the foreground", json: `{"Foreground": {"a1b2": {` + tcp443 + `, ` + web443 + `, "AllowFunnel": {"macbook.tail1234.ts.net:443": true}}}}`,
+			funnel: true, foreground: true},
+		{name: "serve in the foreground", json: `{"Foreground": {"a1b2": {` + tcp443 + `, ` + web443 + `}}}`, foreground: true},
+		{name: "funnel allowed by a foreground config", json: `{` + tcp443 + `, ` + web443 + `, "Foreground": {"a1b2": {"AllowFunnel": {"macbook.tail1234.ts.net:443": true}}}}`,
+			funnel: true, off: "tailscale funnel --https=443 off"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := ParseServe([]byte(tc.json))
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, ok := s.ForwardingWeb("127.0.0.1:7465")
+			if !ok || w.URL != "https://macbook.tail1234.ts.net" || w.Funnel != tc.funnel || w.Foreground != tc.foreground {
+				t.Fatalf("forwarding = %+v, %v; want funnel %v, foreground %v", w, ok, tc.funnel, tc.foreground)
+			}
+			if got := w.FunnelOff(); got != tc.off {
+				t.Errorf("FunnelOff = %q, want %q", got, tc.off)
+			}
+		})
+	}
+
+	// Pinky on the tailnet at 443 and on the internet at 8443 under /pinky:
+	// the public URL comes first, but the web mirror's Forwarding still
+	// picks by URL.
+	s, err := ParseServe([]byte(`{
+  "TCP": {"443": {"HTTPS": true}, "8443": {"HTTPS": true}},
+  "Web": {
+    "macbook.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:7465"}}},
+    "macbook.tail1234.ts.net:8443": {"Handlers": {"/pinky": {"Proxy": "http://127.0.0.1:7465"}, "/files/": {"Path": "/Users/someone/Public"}}}
+  },
+  "AllowFunnel": {"macbook.tail1234.ts.net:8443": true}
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, ok := s.ForwardingWeb("127.0.0.1:7465")
+	if !ok || w.URL != "https://macbook.tail1234.ts.net:8443/pinky" || !w.Funnel {
+		t.Fatalf("forwarding = %+v, %v", w, ok)
+	}
+	if got, want := w.FunnelOff(), "tailscale funnel --https=8443 --set-path=/pinky off"; got != want {
+		t.Errorf("FunnelOff = %q, want %q", got, want)
+	}
+	if got := s.Forwarding("127.0.0.1:7465"); got != "https://macbook.tail1234.ts.net" {
+		t.Errorf("Forwarding = %q", got)
+	}
+	for _, w := range s.Web {
+		if w.URL == "https://macbook.tail1234.ts.net:8443/files" && !w.Funnel {
+			t.Errorf("the folder on the Funnel port is not public: %+v", w)
+		}
+	}
+	if _, ok := s.ForwardingWeb("127.0.0.1:9999"); ok {
+		t.Error("forwarding to a port nothing serves")
+	}
+}
+
+func TestFunnelOff(t *testing.T) {
+	for _, tc := range []struct {
+		w    ServeWeb
+		want string
+	}{
+		{ServeWeb{URL: "https://macbook.tail1234.ts.net", Mount: "/", Funnel: true}, "tailscale funnel --https=443 off"},
+		{ServeWeb{URL: "https://macbook.tail1234.ts.net:10000", Mount: "/", Funnel: true}, "tailscale funnel --https=10000 off"},
+		{ServeWeb{URL: "https://macbook.tail1234.ts.net/pinky", Mount: "/pinky/", Funnel: true}, "tailscale funnel --https=443 --set-path=/pinky/ off"},
+		{ServeWeb{URL: "https://macbook.tail1234.ts.net/my%20pinky", Mount: "/my pinky's", Funnel: true}, `tailscale funnel --https=443 --set-path='/my pinky'\''s' off`},
+		{ServeWeb{URL: "https://macbook.tail1234.ts.net", Mount: "/"}, ""},                                 // not public
+		{ServeWeb{URL: "https://macbook.tail1234.ts.net", Mount: "/", Funnel: true, Foreground: true}, ""}, // stops with its command
+		{ServeWeb{URL: "http://macbook.tail1234.ts.net:8080", Mount: "/", Funnel: true}, ""},               // Funnel takes only HTTPS
+	} {
+		if got := tc.w.FunnelOff(); got != tc.want {
+			t.Errorf("%+v: %q, want %q", tc.w, got, tc.want)
+		}
 	}
 }
 

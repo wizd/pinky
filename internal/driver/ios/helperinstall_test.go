@@ -94,6 +94,47 @@ func TestParsePhones(t *testing.T) {
 	}
 }
 
+// Xcode 27.3 can omit reality for physical devices on both USB and Wi-Fi.
+func TestParsePhonesWithoutReality(t *testing.T) {
+	for _, c := range []struct {
+		transport string
+		want      bool
+	}{
+		{"wired", true},
+		{"localNetwork", true},
+		{"sameMachine", false},
+		{"unknown", false},
+		{"", false},
+	} {
+		name := c.transport
+		if name == "" {
+			name = "missing transport"
+		}
+		t.Run(name, func(t *testing.T) {
+			// Keep the Simulator's explicit reality and the watch and
+			// unpaired entries to check that none becomes an iPhone.
+			list := strings.ReplaceAll(devicectlList, `,"reality":"physical"`, "")
+			if c.transport != "" {
+				list = strings.ReplaceAll(list, `"pairingState":`, fmt.Sprintf(`"transportType":%q,"pairingState":`, c.transport))
+			}
+			phones, err := parsePhones([]byte(list))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []helperPhone
+			if c.want {
+				want = []helperPhone{
+					{UDID: "00008110-0001", Name: "Ann’s iPhone", OS: "27.0.1", DeveloperMode: "enabled", Reachable: true},
+					{UDID: "00008103-0002", Name: "Ann’s iPad", OS: "26.1", DeveloperMode: "disabled"},
+				}
+			}
+			if !slices.Equal(phones, want) {
+				t.Errorf("phones:\n got %+v\nwant %+v", phones, want)
+			}
+		})
+	}
+}
+
 func TestPickPhone(t *testing.T) {
 	phones, _ := parsePhones([]byte(devicectlList))
 	for _, c := range []struct {

@@ -27,6 +27,11 @@ import (
 // a crash report (crashes/<id>.json) that goes out while usage statistics
 // are on; with none, it ended without quitting (killed, a power cut, a
 // hang the person force-quit), which only counts in usage statistics.
+//
+// The runtime has one crash output, and a later SetCrashOutput replaces
+// it: something else in the process that sets its own, as MyGo's App.Run
+// does in a packaged app, takes the crashes away from the file, and
+// Reclaim hands the file back.
 
 // CrashReport is a crash of an earlier run.
 type CrashReport struct {
@@ -73,9 +78,9 @@ type CrashOptions struct {
 type Crashes struct {
 	dir  string
 	log  *slog.Logger
+	mu   sync.Mutex // guards file and path, which Stop clears
 	file *os.File
 	path string
-	once sync.Once
 
 	found   []CrashReport // reports made from earlier runs at this start
 	unclean []string      // processes of earlier runs that ended without quitting
@@ -143,14 +148,34 @@ func (c *Crashes) Stop() {
 	if c == nil {
 		return
 	}
-	c.once.Do(func() {
-		if c.file == nil {
-			return
-		}
-		_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
-		c.file.Close()
-		os.Remove(c.path)
-	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.file == nil {
+		return
+	}
+	_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
+	c.file.Close()
+	os.Remove(c.path)
+	c.file, c.path = nil, ""
+}
+
+// Reclaim makes this run's file the runtime's crash output again, after
+// something else in the process set its own: in a packaged app, MyGo's
+// App.Run sends crashes to crash.log in its logs folder (MyGo 0.11), so
+// the app calls Reclaim once MyGo is ready. It does nothing after Stop, or
+// when crashes are not captured.
+func (c *Crashes) Reclaim() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.file == nil {
+		return
+	}
+	if err := debug.SetCrashOutput(c.file, debug.CrashOptions{}); err != nil {
+		c.log.Warn("telemetry: crash output", "err", err)
+	}
 }
 
 // Exit ends the capture as the process's function returns, deferred
@@ -291,7 +316,7 @@ func (c *Crashes) scanRun(path, id string) {
 func crashText(s string, red *Redactor) (stack, reason string) {
 	s = strings.TrimSpace(strings.ToValidUTF8(s, "?"))
 	if len(s) > maxStack {
-		s = s[:maxStack] + "\n… (cut)"
+		s = strings.ToValidUTF8(s[:maxStack], "") + "\n… (cut)"
 	}
 	s = red.String(s)
 	for _, line := range strings.Split(s, "\n") {
@@ -301,7 +326,7 @@ func crashText(s string, red *Redactor) (stack, reason string) {
 		}
 	}
 	if len(reason) > 300 {
-		reason = reason[:300] + "…"
+		reason = strings.ToValidUTF8(reason[:300], "") + "…"
 	}
 	return s, reason
 }

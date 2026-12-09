@@ -24,8 +24,10 @@ import (
 // called through its WinRT interfaces with syscall, as Pinky has no cgo
 // (the same way internal/secret reaches Windows Hello). It reads the
 // languages whose OCR packs are installed, which come with the languages
-// in Windows' settings: Pinky takes the first of Options.Languages that
-// is installed (Chinese reads English too), else the person's own.
+// in Windows' settings: Pinky takes the first of Languages that is
+// installed (Chinese reads English too), else the person's own, once, and
+// reads every phone in it whatever Options.Languages says (LanguagesFor
+// was measured with Vision alone).
 //
 // The engine reads a SoftwareBitmap made from the picture's pixels; a
 // picture larger than OcrEngine.MaxImageDimension is scaled down first.

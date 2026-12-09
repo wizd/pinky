@@ -184,12 +184,22 @@ var settingVerbs = words(
 	"turn", "clear", "restore", "factory",
 )
 
-// searchWords mark search fields, which read-only mode may still type into.
-var searchWords = []string{
-	"search", "find", "query", "lookup", "搜索", "搜尋", "查找", "搜一搜", "检索", "検索", "검색",
-	"buscar", "búsqueda", "busca", "rechercher", "recherche", "suchen", "suche", "pesquisar",
-	"pesquisa", "cerca", "cercare", "ricerca", "поиск", "найти", "искать",
-}
+// searchWords mark search fields, which read-only mode may still type into
+// and whose Enter sends nothing: as the first word of a field's name
+// ("Search messages") or as a word of its resource id ("search_src_text").
+// See namesSearch and idNamesSearch.
+var searchWords = words(
+	"search", "find", "query", "lookup", "buscar", "búsqueda", "busca", "rechercher", "recherche", "suchen",
+	"suche", "pesquisar", "pesquisa", "cerca", "cercare", "ricerca", "поиск", "найти", "искать",
+)
+
+// cjkSearchWords are searchWords in Chinese, Japanese and Korean, which a
+// name holds without word breaks.
+var cjkSearchWords = []string{"搜索", "搜尋", "查找", "搜一搜", "检索", "検索", "검색"}
+
+// cjkTypePrompts start Chinese placeholders that ask the person to type
+// something: "请输入搜索内容".
+var cjkTypePrompts = []string{"请输入", "請輸入", "输入", "輸入"}
 
 // passwordWords mark password fields.
 var passwordWords = []string{

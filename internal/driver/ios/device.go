@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/DIYgod/pinky/internal/driver"
+	"github.com/DIYgod/pinky/internal/ocr"
 	"github.com/DIYgod/pinky/internal/screen"
 	goios "github.com/danielpaulus/go-ios/ios"
+	"github.com/danielpaulus/go-ios/ios/xpc"
 )
 
 // inputSettle is how long the device needs after a stream starts before it
@@ -54,6 +56,11 @@ type Device struct {
 	scr     screenInfo // as the phone last described it (screen gives it upright)
 	scrAt   time.Time  // when scr was read
 	inputAt time.Time  // when input starts to work
+	// doubt is set while scr is believed a quarter turn off, from the app in
+	// front (turndoubt.go); readFail follows the reads of the display info
+	// that failed in a row.
+	doubt    *turnDoubt
+	readFail readFails
 
 	// A phone with several displays (a foldable) shows one at a time; see
 	// display_info.go. two says the model has two screens, whatever its
@@ -79,16 +86,19 @@ type Device struct {
 	echo        map[string]*echoCount // what input did on each display, by key (multiinput.go)
 	hidProbed   bool                  // the HID services were asked for once (probeHIDServices)
 
-	lastInput atomic.Int64 // unix nanos of the last input or launch Pinky sent
-	lastShot  atomic.Int64 // unix nanos of the last screenshot the phone gave
+	lastInput  atomic.Int64 // unix nanos of the last input or launch Pinky sent
+	lastLaunch atomic.Int64 // unix nanos of when the phone last answered a launch Pinky sent (markLaunched)
+	lastShot   atomic.Int64 // unix nanos of the last screenshot the phone gave
 
 	// stuck follows reads that find the accessibility daemon not answering
 	// (axstuck.go).
 	stuck axStuck
 
-	// Whether the last read remoteAXService answered showed web content
-	// (observe.go, noteReadWeb). Under svcMu.
-	readWeb bool
+	// Whether the last read remoteAXService answered showed web content,
+	// in which app, and whether Pinky took that app away since, for the
+	// reads it fails for (observe.go, "The inspector walk and web pages").
+	// Under svcMu.
+	readWeb webRead
 
 	lastFront   screen.App // the home screen app the last read found in front (appid.go)
 	lastFrontAt time.Time
@@ -111,6 +121,11 @@ type Device struct {
 	startFn func(ctx context.Context, l *link, id int) (*media, error)
 	// hidFn opens the HID session on a stream (tests); nil: newHIDSession.
 	hidFn func(goios.DeviceEntry) (*hidSession, error)
+	// axDial dials the inspector's session (tests); nil: dialAX.
+	axDial func(context.Context, goios.DeviceEntry) (*axSession, error)
+	// lang keeps the languages OCR reads the screen in (ocr.go); nil reads
+	// in ocr.Languages.
+	lang *ocr.Phone
 	// For tests: the inspector session (nil: axReady's), the lock state
 	// (nil: lockdown's), screenshots (nil: the phone's) and OCR (nil:
 	// recognizeText).
@@ -118,39 +133,33 @@ type Device struct {
 	lockedFn  func(context.Context) (bool, error)
 	shotFn    func(context.Context) ([]byte, error)
 	recognize func([]byte) ([]ocrLine, error)
+	// For tests: reads of the display info (nil: the phone's, readInfoNow)
+	// and of the frontmost app's frame (nil: remoteAXService's, frontFrame).
+	readInfo   func(ctx context.Context, keep string) (displayInfo, error)
+	appFrameFn func(context.Context) (raxElement, error)
 	// probeStrikes counts the streams in a row that a probe found broken
 	// young (probeYoung): the next waits longer before a probe may fail
 	// it (probeHold). Guarded by mu.
 	probeStrikes int
 
-	raxDialMu   sync.Mutex // one remoteAXService dial at a time (raxReady)
-	padReadMu   sync.Mutex // one read of a screenshot for the passcode pad at a time (padshot.go)
-	svcMu       sync.Mutex
-	info2       *cdService // deviceinfo
-	shot        *cdService // screencapture
-	inst        *instShot
-	ax          *axSession
-	rax         *raxSession
-	raxErr      error // why rax could not connect, until raxFailedAt+raxRecheckFailures
-	raxFailedAt time.Time
-	apps        *appCatalog
-	pidApps     map[uint64]driver.App
-	pidMiss     map[uint64]time.Time          // processes that are no app, and when that was found
-	web         webCache                      // which processes of a walk are WebKit's web content
-	foreground  func(context.Context) []axApp // for tests: the app states the inspector reported
-	sb          springBoardWatch
-	capture     captureMarks // what screenshots did not show (capture.go)
-	pb          *pbConn
+	// appMu guards apps, the app catalog, which guards its own list: not
+	// svcMu, which a dial holds for seconds, since the catalog serves the
+	// list it has at once (catalogNow, AppsNow).
+	appMu sync.Mutex
+	apps  *appCatalog
 
-	logs appLogs // the apps whose logs a task reads (logs.go)
-
-	typeStats   TypeStats // guarded by mu
-	inputNote   string    // for the agent, about the last Type (TakeInputNote); guarded by mu
-	keysOnly    bool      // Type skips the pasteboard (TypeByKeys); guarded by mu
-	framesAfter    time.Time   // no frames of the video for pictures until then (capture.go); guarded by mu
-	lastTap        tapRecord   // most recent non-long-press Tap, for refocusing after ensureKeyboard; guarded by mu
-	safariNoTunnel atomic.Bool // set when Safari could not reach host IPv6 inside CoreDevice tunnel
-
+	// shotMu guards the screenshot services and what screenshotPNG learned
+	// about them. A screenshot holds it until the picture arrives, up to
+	// 30 s a service over Wi-Fi (shotTimeouts), so nothing else takes it:
+	// the steps that need none of these services go on meanwhile.
+	//
+	// shotMu is never held with svcMu or axMu, except by restIfIdle, which
+	// takes svcMu, shotMu and axMu in turn with TryLock and so waits for
+	// none of them. Under shotMu or svcMu, link may wake the phone: wakeUp
+	// takes none of these locks.
+	shotMu sync.Mutex
+	shot   *cdService // screencapture
+	inst   *instShot
 	// preferCapture is set when the screen capture service answered and the
 	// instruments one did not.
 	preferCapture bool
@@ -158,8 +167,65 @@ type Device struct {
 	// one display by its uniqueId: later ones take the main display.
 	shotUIDOff bool
 
+	// axMu guards the accessibility sessions, the inspector's and
+	// remoteAXService's, and what raxReady keeps of a failed dial. Settling
+	// after each action and typing look at them (settleView, pictureMoved,
+	// raxNow), so they are not under svcMu, which the inspector's dial holds
+	// for seconds. Nothing waits for the phone under axMu: a dial publishes
+	// its session under it once it ends (axReady's under svcMu, raxReady's
+	// under raxDialMu), and a session is closed after it.
+	//
+	// Lock order: svcMu or raxDialMu, then axMu, then mu.
+	axMu        sync.Mutex
+	ax          *axSession
+	rax         *raxSession
+	raxErr      error // why rax could not connect, until raxFailedAt+raxRecheckFailures
+	raxFailedAt time.Time
+
+	raxDialMu sync.Mutex // one remoteAXService dial at a time (raxReady)
+	padReadMu sync.Mutex // one read of a screenshot for the passcode pad at a time (padshot.go)
+	// svcMu guards the services below and what reads keep between them.
+	// Its long holders are the dials made under it: the inspector's
+	// (axReady) and the display info service's (infoService).
+	svcMu      sync.Mutex
+	info2      *cdService // deviceinfo
+	pidApps    map[uint64]driver.App
+	pidMiss    map[uint64]time.Time          // processes that are no app, and when that was found
+	web        webCache                      // which processes of a walk are WebKit's web content
+	foreground func(context.Context) []axApp // for tests: the app states the inspector reported
+	sb         springBoardWatch
+	at         assistiveTouchWatch // AssistiveTouch's button and menu (assistivetouch.go)
+	capture    captureMarks        // what screenshots did not show (capture.go)
+	pb         *pbConn
+
+	procs procConn // the connection the process list is read on (apps.go)
+	// For tests: the app list (nil: the phone's) and the process list (nil:
+	// the phone's, through procs).
+	browseFn func() (appList, error)
+	procsFn  func(context.Context) (map[uint64]string, error)
+	// For tests: how launches (startApp, launchLocale) connect to the app
+	// service (nil: over the tunnel, dialXPCConn).
+	appDial func(goios.DeviceEntry, string) (*xpc.Connection, error)
+
+	logs appLogs // the apps whose logs a task reads (logs.go)
+
+	typeStats      TypeStats   // guarded by mu
+	inputNote      string      // for the agent, about the last Type (TakeInputNote); guarded by mu
+	keysOnly       bool        // Type skips the pasteboard (TypeByKeys); guarded by mu
+	framesAfter    time.Time   // no frames of the video for pictures until then (capture.go); guarded by mu
+	lastTap        tapRecord   // most recent non-long-press Tap, for refocusing after ensureKeyboard; guarded by mu
+	safariNoTunnel atomic.Bool // set when Safari could not reach host IPv6 inside CoreDevice tunnel
+	sampledAt      time.Time   // when noteRead last logged a quicker read (sampleNow); guarded by mu
+
 	imageDir string // Pinky's folder for developer disk images (checkup.go)
+
+	// closes counts Close under way for the provider, which waits for it
+	// as Pinky quits (Provider.Close); nil when the device is not its.
+	closes *inFlight
 }
+
+// countCloses has Close count itself in c while it runs.
+func (d *Device) countCloses(c *inFlight) { d.closes = c }
 
 // Open connects to a device: its tunnel and the services on it. It goes
 // over USB when it can, and over Wi-Fi when info.Connection is "wifi". It
@@ -192,7 +258,9 @@ func dialDevice(ctx context.Context, info driver.Info, log *slog.Logger) (*Devic
 	if err != nil {
 		return nil, err
 	}
-	return &Device{info: info, l: l, log: logTo(log), done: make(chan struct{}), two: twoScreens(info.Model)}, nil
+	d := &Device{info: info, l: l, log: logTo(log), done: make(chan struct{}), two: twoScreens(info.Model)}
+	d.lang = d.newLanguages()
+	return d, nil
 }
 
 // run starts what an open device runs beside its stream.
@@ -205,9 +273,10 @@ func (d *Device) run() {
 	go d.orientLoop()
 	// An agent's reads come with OCR, and a program's first recognition
 	// waits while macOS compiles the recognizer's models: 28 s of a first
-	// phone_connect's 29 on a Mac mini (2026-11-15). Load them now, in the
-	// background, so that the agent's first read finds them ready.
-	ocrWarm()
+	// phone_connect's 29 on a Mac mini (2026-11-15). Read the phone's
+	// language now and load the models for it, in the background, so that
+	// the agent's first read finds them ready.
+	d.lang.Refresh()
 	// Connect the accessibility service now (the phone answers its first
 	// requests slowly while it builds the first tree it pushes), and the
 	// pasteboard service, whose handshake would otherwise slow the first
@@ -370,6 +439,9 @@ func (d *Device) startStream(ctx context.Context) error {
 		return fmt.Errorf("device closed: %w", driver.ErrOffline)
 	}
 	d.m, d.hid = m, h
+	if d.working.Load() {
+		m.gradePictures(true)
+	}
 	d.inputAt = m.started.Add(inputSettle)
 	d.streamedLocked(want, m.display, pw, ph)
 	m.setTurn(d.scr.turn())
@@ -493,7 +565,8 @@ func (s streamDisplay) try(ctx context.Context, ids []int, ds []displayEntry) (*
 		}
 		for _, t := range e.tries {
 			s.log.Warn("iphone: no video from the phone", "device", s.device, "display", t.Display,
-				"displays", describeDisplays(ds), "answer", t.Answer, "config", t.Config, "wire", t.Wire, "err", e.cause)
+				"displays", describeDisplays(ds), "answer", t.Answer, "config", t.Config, "wire", t.Wire,
+				"tunnel", t.Tunnel, "err", e.cause)
 			nv = nv.with(t, e.cause, ds)
 		}
 		if last || s.gone() {
@@ -700,9 +773,12 @@ type MediaStats struct {
 }
 
 // screen returns the screen the right way up, as the phone last described
-// it: Pinky's coordinates (see screenInfo).
+// it: Pinky's coordinates (see screenInfo). While that description is in
+// doubt, it is the screen the app in front fills (turndoubt.go).
 func (d *Device) screen() screenInfo {
-	return d.display().upright()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return uprightIn(d.scr, d.doubt)
 }
 
 // display returns the main display as the phone last described it, in the
@@ -723,23 +799,35 @@ func (d *Device) hasDisplayInfo() bool {
 }
 
 // infoSvc returns the display info service, connecting it again after the
-// phone rested; nil below iOS 27, where there is none.
+// phone rested; nil below iOS 27, where there is none, and when it does not
+// connect.
 func (d *Device) infoSvc() *cdService {
+	svc, _ := d.infoService()
+	return svc
+}
+
+// infoService is infoSvc with the reason when there is no service.
+func (d *Device) infoService() (*cdService, error) {
 	d.svcMu.Lock()
 	svc, has := d.info2, d.hasInfo
 	d.svcMu.Unlock()
-	if svc != nil || !has {
-		return svc
+	if svc != nil {
+		return svc, nil
+	}
+	if !has {
+		return nil, fmt.Errorf("display info: %w", driver.ErrOffline)
 	}
 	l := d.link()
 	d.svcMu.Lock()
 	defer d.svcMu.Unlock()
 	if d.info2 == nil {
-		if s, err := dialCoreDevice(l.entry, deviceInfoService); err == nil {
-			d.info2 = s
+		s, err := dialCoreDevice(l.entry, deviceInfoService)
+		if err != nil {
+			return nil, fmt.Errorf("display info: %w", err)
 		}
+		d.info2 = s
 	}
-	return d.info2
+	return d.info2, nil
 }
 
 // orientFresh is how long a read of the display's orientation is trusted:
@@ -749,25 +837,41 @@ const orientFresh = time.Second
 
 // readDisplayNow reads the main display again and keeps what it says: its
 // orientation above all, which the video's packets carry from then on, and
-// on a foldable which display is in use.
+// on a foldable which display is in use. A read that fails returns the
+// last one, and goes to the log (noteReadFailed): its callers go on with
+// that one.
 func (d *Device) readDisplayNow(ctx context.Context) (screenInfo, error) {
-	svc := d.infoSvc()
-	if svc == nil {
-		return d.display(), fmt.Errorf("display info: %w", driver.ErrOffline)
-	}
 	d.mu.Lock()
 	keep := d.want
 	d.mu.Unlock()
+	read := d.readInfo
+	if read == nil {
+		read = d.readInfoNow
+	}
+	di, err := read(ctx, keep)
+	if err != nil {
+		d.noteReadFailed(err, di.out)
+		return d.display(), err
+	}
+	d.noteReadWorked()
+	return d.noteDisplays(di), nil
+}
+
+// readInfoNow reads the phone's displays from its display info service;
+// keep is as parseDisplayInfo takes it. A reply it cannot read comes back
+// with the error, in displayInfo.out.
+func (d *Device) readInfoNow(ctx context.Context, keep string) (displayInfo, error) {
+	svc, err := d.infoService()
+	if err != nil {
+		return displayInfo{}, err
+	}
 	di, err := readDisplayInfo(ctx, svc, keep)
 	if err != nil && isClosedErr(err) && ctx.Err() == nil {
 		// The phone closed the connection (it locked, or a long session
 		// went quiet); the failed request dropped it, so this dials again.
 		di, err = readDisplayInfo(ctx, svc, keep)
 	}
-	if err != nil {
-		return d.display(), err
-	}
-	return d.noteDisplays(di), nil
+	return di, err
 }
 
 // noteDisplays keeps a fresh description of the phone's displays and
@@ -794,8 +898,17 @@ func (d *Device) noteDisplays(di displayInfo) screenInfo {
 	}
 	d.dinfo = di
 	d.scr, d.scrAt = si, time.Now()
+	// A doubt is about one reading of the display info (turndoubt.go): the
+	// phone saying another orientation, or of another display, ends it.
+	var ended *turnDoubt
+	if d.doubt != nil && !d.doubt.holds(si) {
+		ended, d.doubt = d.doubt, nil
+	}
 	m := d.m
 	d.mu.Unlock()
+	if ended != nil {
+		d.loggedDoubtEnd(ended, fmt.Sprintf("the phone now says %s of display [%s]", orNone(si.Orientation), si.Key))
+	}
 	if m != nil {
 		m.setTurn(si.turn())
 	}
@@ -884,6 +997,11 @@ func (d *Device) waitInput(ctx context.Context) (*hidSession, error) {
 
 // markInput records that Pinky is about to change the screen.
 func (d *Device) markInput() { d.lastInput.Store(time.Now().UnixNano()) }
+
+// markLaunched records that the phone answered a launch of an app, or
+// failed to: until the app is up, the screen shows how the app last looked,
+// which its picture cannot tell from the app at rest (pictureLaunch).
+func (d *Device) markLaunched() { d.lastLaunch.Store(time.Now().UnixNano()) }
 
 // lastInputAt is when Pinky last sent input or launched an app.
 func (d *Device) lastInputAt() time.Time {
@@ -1060,6 +1178,10 @@ func (d *Device) gestureStepsLocked(ctx context.Context, steps []driver.DragStep
 	// fresh: the person may have turned the device since the last one, or
 	// folded it, which waitInput then follows to the display in use.
 	d.freshDisplay(ctx)
+	// Nothing goes out while that description is in doubt (turndoubt.go).
+	if err := d.turnKnown(ctx); err != nil {
+		return err
+	}
 	h, err := d.waitInput(ctx)
 	if err != nil {
 		return err
@@ -1073,6 +1195,9 @@ func (d *Device) gestureStepsLocked(ctx context.Context, steps []driver.DragStep
 	// one showed on the display in use (multiinput.go).
 	unseen := d.inputUnseen()
 	si := d.freshDisplay(ctx)
+	if d.turnInDoubt() {
+		return turnUnknownError{} // a read began to doubt it meanwhile
+	}
 	// Read again: a fold since waitInput moves the gesture to the other screen.
 	h.useSurface(touchSurface(si))
 	x, y := panelPoint(steps[0].P, si)
@@ -1181,8 +1306,14 @@ func (d *Device) Touch(ctx context.Context, a driver.TouchAction, p screen.Point
 }
 
 // Close implements driver.Device. It lifts any held finger, stops the
-// stream on the device and closes the tunnel.
+// stream on the device, says goodbye to remoteAXService (raxSession.Close)
+// and closes the tunnel.
 func (d *Device) Close() error {
+	if d.closes != nil {
+		if end, ok := d.closes.add(); ok {
+			defer end()
+		}
+	}
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
@@ -1209,25 +1340,37 @@ func (d *Device) Close() error {
 		errs = append(errs, m.stop(c))
 		cancel()
 	}
-	d.svcMu.Lock()
-	for _, s := range []*cdService{d.info2, d.shot} {
-		if s != nil {
-			s.Close()
-		}
+	d.shotMu.Lock() // after a screenshot under way
+	if d.shot != nil {
+		d.shot.Close()
 	}
 	if d.inst != nil {
 		d.inst.Close()
 	}
-	if d.ax != nil {
-		d.ax.Close()
-	}
-	if d.rax != nil {
-		d.rax.Close()
+	d.shotMu.Unlock()
+	d.svcMu.Lock()
+	if d.info2 != nil {
+		d.info2.Close()
 	}
 	if d.pb != nil {
 		d.pb.Close()
 	}
 	d.svcMu.Unlock()
+	// After svcMu, so an inspector's dial under way has published its
+	// session; a remoteAXService dial that ends later finds closed set.
+	d.axMu.Lock()
+	ax, rax := d.ax, d.rax
+	d.ax, d.rax = nil, nil
+	d.axMu.Unlock()
+	if ax != nil {
+		ax.Close()
+	}
+	if rax != nil {
+		rax.Close() // waits for the phone's goodbye, so not under axMu
+	}
+	if s := d.procs.take(true); s != nil {
+		s.Close()
+	}
 	d.logs.stopAll()
 	errs = append(errs, d.cur().Close())
 	return errors.Join(errs...)

@@ -103,11 +103,21 @@ func (d *Device) checkCompanion(ctx context.Context) driver.Check {
 		c.Detail += ": " + companion.IgnoredDetail
 	case driver.CompanionMissing:
 		c.Status, c.Fix = driver.CheckFail, driver.FixInstallCompanion
-	case driver.CompanionOutdated, driver.CompanionPublicKey:
+	case driver.CompanionOutdated:
 		c.Status, c.Fix = driver.CheckWarn, driver.FixUpdateCompanion
 	case driver.CompanionOldAndroid:
 		c.Status, c.Fix = driver.CheckSkip, driver.FixNewerAndroid
 		c.Detail = "the companion app needs Android 10 or later; this phone runs Android " + d.info.OSVersion
+	case driver.CompanionPublicKey, driver.CompanionSignedElsewhere:
+		// The same fix, which the client offers as a reinstall once the
+		// person confirms: an Update alone refuses (ErrNeedsReplace).
+		c.Status, c.Fix = driver.CheckWarn, driver.FixUpdateCompanion
+		c.Detail += ": signed with another key, so only a reinstall, which deletes the app's data, replaces it"
+	case driver.CompanionNewerElsewhere:
+		// No fix Pinky can make: the person uninstalls it on the phone.
+		c.Status, c.Fix = driver.CheckWarn, driver.FixReinstallCompanionByHand
+		c.Detail += ": a newer build signed with another key, which Android does not replace with an older one, so Pinky removes nothing; " +
+			"uninstalling it on the phone, which deletes the app's data, lets Pinky install its own"
 	default: // this build of Pinky carries no companion app
 		c.Status, c.Detail = driver.CheckSkip, "this build of Pinky has no companion app to install"
 	}

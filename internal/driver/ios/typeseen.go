@@ -48,9 +48,10 @@ func (d *Device) readShown(ctx context.Context) (shownText, bool) {
 }
 
 // shownFrom turns a walk into shownText: the elements of the app's own
-// process, outside a keyboard. The keyboard's process, and with it the
-// suggestion bar that offers to paste, is left out, as it changes when the
-// pasteboard does.
+// process, outside a keyboard (a Keyboard element, or keys of iOS's own
+// keyboard without one: systemKeys). The keyboard's process, and with it
+// the suggestion bar that offers to paste, is left out, as it changes when
+// the pasteboard does.
 func shownFrom(els []raxElement, complete bool) shownText {
 	s := shownText{items: map[string]int{}, complete: complete}
 	if len(els) == 0 || els[0].Object == nil {
@@ -58,19 +59,16 @@ func shownFrom(els []raxElement, complete bool) shownText {
 	}
 	appPID := els[0].Object.PID
 	inKeyboard := make([]bool, len(els))
-	kbShown, kbPts := softwareKeyboardPointsRect(els)
+	sysKeys := systemKeys(els)
 	for i, e := range els {
 		if p := e.Parent; p > 0 && p < i {
 			inKeyboard[i] = inKeyboard[p]
 		}
-		if e.Type == xcKeyboard {
+		if e.Type == xcKeyboard || sysKeys[i] {
 			inKeyboard[i] = true
 		}
 		if i == 0 || inKeyboard[i] || e.Type == xcKey || e.Traits&traitKeyboardKey != 0 ||
 			e.Object.PID != appPID || !e.IsElement || !e.Visible {
-			continue
-		}
-		if kbShown && e.HasFrame && rectInPointsRect(e.Frame, kbPts) {
 			continue
 		}
 		if e.Label == "" && e.Value == "" && e.Placeholder == "" {

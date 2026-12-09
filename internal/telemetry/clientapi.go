@@ -13,10 +13,11 @@ import (
 
 // Gateway is the gateway as the desktop client uses it, counting what the
 // person does there: how they answer approvals, unlocking from the
-// computer, taking over, pairing, installing the companion app, background
-// displays, agent scopes and exports. It embeds the gateway, so the client
-// finds each of the gateway's methods as before, with the same signature
-// (TestGatewayKeepsMethods).
+// computer, taking over, pairing, installing and reinstalling the companion
+// app, and the client's own updates of it, background displays, agent
+// scopes and exports. It embeds the
+// gateway, so the client finds each of the gateway's methods as before,
+// with the same signature (TestGatewayKeepsMethods).
 type Gateway struct {
 	*gateway.Gateway
 	c *Client
@@ -131,6 +132,67 @@ func (g *Gateway) InstallCompanion(ctx context.Context, deviceID string) error {
 	return err
 }
 
+// ReplaceCompanion counts reinstalling the Android companion app, once the
+// person confirmed it, by what it did (replaceResult).
+func (g *Gateway) ReplaceCompanion(ctx context.Context, deviceID string) (driver.CompanionReplace, error) {
+	res, err := g.Gateway.ReplaceCompanion(ctx, deviceID)
+	g.c.Count(replaceResult(res, err))
+	return res, err
+}
+
+// replaceResult names what a reinstall of the companion app did, for
+// counting. A reinstall that deleted the app's data counts by that first,
+// whatever its error says: it removed the app, and the new one did not
+// install; or it replaced the app, also where the new one's service then
+// did not come on (a driver.CompanionStartError, say). One that removed
+// nothing failed, by the error's kind, also where only the service did not
+// come on; installed the app where none was; or updated it in place after
+// all, or found it up to date, keeping its data. Neither the versions nor
+// the error's message are kept.
+func replaceResult(res driver.CompanionReplace, err error) string {
+	switch {
+	case res.Removed:
+		return "companion.replace.removed"
+	case res.Replaced:
+		return "companion.replaced"
+	case err != nil:
+		return Key("companion", "replace", errorName(err))
+	case res.From == "":
+		return "companion.replace.installed"
+	}
+	return "companion.replace.in_place"
+}
+
+// UpdateCompanion counts the client's automatic updates of the Android
+// companion app (Settings › Advanced › Update automatically) by what they
+// did (updateResult).
+func (g *Gateway) UpdateCompanion(ctx context.Context, deviceID string) (driver.CompanionUpdate, error) {
+	res, err := g.Gateway.UpdateCompanion(ctx, deviceID)
+	if k := updateResult(res, err); k != "" {
+		g.c.Count(k)
+	}
+	return res, err
+}
+
+// updateResult names what an automatic update of the companion app did, for
+// counting: it updated the app in place, or it did not, by the error's
+// kind, such as needs_person where the phone would ask its owner, so the
+// update waits for their Update, or needs_replace and newer_elsewhere for a
+// build signed with another key. One that found the app up to date did
+// nothing and names nothing: the client may try again at once after such
+// an update, as it waits hours only after a failure, so counting it could
+// count checks rather than updates. Neither the versions nor the error's
+// message are kept.
+func updateResult(res driver.CompanionUpdate, err error) string {
+	switch {
+	case res.Updated:
+		return "companion.updated"
+	case err != nil:
+		return Key("companion", "update", errorName(err))
+	}
+	return ""
+}
+
 // SetBackground counts turning background displays on and off.
 func (g *Gateway) SetBackground(deviceID string, on bool) error {
 	err := g.Gateway.SetBackground(deviceID, on)
@@ -217,6 +279,29 @@ func errorName(err error) string {
 		return "not_found"
 	case errors.Is(err, gateway.ErrNoPairing):
 		return "unavailable"
+	// A companion app signed with another key counts apart from other
+	// failures of an install, the newer one first: nothing replaces it, so
+	// it never counts as one that only a reinstall replaces.
+	case errors.Is(err, driver.ErrNewerElsewhere):
+		return "newer_elsewhere"
+	case errors.Is(err, driver.ErrNeedsReplace):
+		return "needs_replace"
+	// An automatic update of the companion app that did not run, as the
+	// phone would ask its owner (Google Play Protect checks adb installs on
+	// most phones with Google Play) or an agent held the phone, counts apart
+	// from one that failed.
+	case errors.Is(err, driver.ErrNeedsPerson):
+		return "needs_person"
+	case errors.Is(err, gateway.ErrPhoneInUse):
+		return "in_use"
+	}
+	// An install the phone refused over USB, as a Xiaomi phone does with
+	// Install via USB off and another phone where nobody allowed it on its
+	// screen, counts apart from other failures by Android's code for it, as
+	// the client tells it apart (ui.refusedOverUSB) to leave that build to
+	// the person.
+	if strings.Contains(err.Error(), "INSTALL_FAILED_USER_RESTRICTED") {
+		return "refused"
 	}
 	if strings.Contains(strings.ToLower(err.Error()), "timeout") {
 		return "timeout"

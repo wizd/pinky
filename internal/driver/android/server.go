@@ -46,8 +46,8 @@ const (
 	hostADBRestarts = "adb_restarts"
 	// hostADBNoNetwork: the server cannot reach phones on the local
 	// network while Pinky can, and Pinky could not restart it: another
-	// program started it, or one Pinky started again cannot either
-	// (offnet.go).
+	// program started it, and phones or programs use it (or Pinky cannot
+	// tell), or one Pinky started again cannot either (offnet.go).
 	hostADBNoNetwork = "adb_no_network"
 	// hostADBOtherServer: another program's adb server, on another port,
 	// holds a phone on a cable that the server Pinky uses cannot reach
@@ -168,10 +168,10 @@ func (w *serverWatch) check(now time.Time) driver.HostCheck {
 			Detail: fmt.Sprintf("The adb server that runs is an old one (protocol %d, from Android platform tools older than 29), which cannot pair phones over Wi-Fi. Quit the program that started it, or stop it with `adb kill-server`: Pinky then starts its own.", w.version)}
 	case w.downSince.IsZero() && w.offNet != "" && w.offNetOwn:
 		return driver.HostCheck{Missing: hostADBNoNetwork,
-			Detail: "Android's adb server cannot reach phones on the local network (it got no route to " + w.offNet + ", which Pinky reaches), also after Pinky restarted it. On a Mac, check that Pinky is on in System Settings › Privacy & Security › Local Network."}
+			Detail: "Android's adb server cannot reach phones on the local network (it got no route to " + w.offNet + ", which Pinky reaches), also after Pinky restarted it. On a Mac, check that Pinky is on in System Settings › Privacy & Security › Local Network, then restart the adb server from the phone's page in Pinky."}
 	case w.downSince.IsZero() && w.offNet != "":
 		return driver.HostCheck{Missing: hostADBNoNetwork,
-			Detail: "Android's adb server cannot reach phones on the local network: it got no route to " + w.offNet + ", which Pinky reaches. On a Mac, a server loses Local Network access when the app that started it quits or is updated. Pinky did not start this one, so it leaves it running: quit the program that started it, or stop it with `adb kill-server`, and Pinky starts its own."}
+			Detail: "Android's adb server cannot reach phones on the local network: it got no route to " + w.offNet + ", which Pinky reaches. On a Mac, a server loses Local Network access when the app that started it quits or is updated. Pinky did not start this one, and restarts another program's server by itself only while no phone and no other program uses it: restart it from the phone's page in Pinky, quit the program that started it, or stop it with `adb kill-server`, and Pinky starts its own."}
 	}
 	w.aways = recent(w.aways, now)
 	if n := len(w.aways); n >= restartsMin {
@@ -189,13 +189,15 @@ const (
 )
 
 // tryRestart decides what to do about a server cut off from the network
-// (offnet.go). Pinky restarts a server once per run: one it started again
-// that cannot reach the network either will not after another restart,
-// and every restart drops every connection on the server, so CheckHost
-// reports it instead. A server Pinky could not restart (another
-// program's) is looked at again after offNetRetry. On restartNow it holds
-// off List's starts until restarted, and the server's going away does not
-// count as a restart by another program.
+// (offnet.go). Pinky restarts a server by itself once per run: one it
+// started again that cannot reach the network either will not after
+// another restart, every restart drops every connection on the server,
+// and a program that starts its own server again each time would take
+// turns with Pinky; so CheckHost reports it instead, and the person may
+// restart it (RestartServer). A server Pinky could not restart (another
+// program's, in use) is looked at again after offNetRetry. On restartNow
+// it holds off List's starts until restarted, and the server's going away
+// does not count as a restart by another program.
 func (w *serverWatch) tryRestart(now time.Time) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -236,8 +238,10 @@ func (w *serverWatch) justRestarted(now time.Time) bool {
 	return w.stopping || (!w.restartedAt.IsZero() && now.Sub(w.restartedAt) < restartGrace)
 }
 
-// restarted records how a restart that tryRestart allowed went: own
-// reports whether the server was Pinky's, stopped whether it went, err how
+// restarted records how a restart that tryRestart or beginRestart allowed
+// went: own reports whether it counts as Pinky's (Pinky stopped, or failed
+// to stop, a server it started, or stopped another program's, and the one
+// that runs next is its own), stopped whether the server went, err how
 // starting another one did.
 func (w *serverWatch) restarted(now time.Time, own, stopped bool, err error) {
 	w.mu.Lock()
@@ -277,5 +281,41 @@ func (w *serverWatch) cutOff(addr string) {
 func (w *serverWatch) reached() {
 	w.mu.Lock()
 	w.offNet, w.offNetOwn = "", false
+	w.mu.Unlock()
+}
+
+// cutOffNow reports whether the server that answers is one that could not
+// reach the local network while Pinky could (cutOff), and whether Pinky
+// started it.
+func (w *serverWatch) cutOffNow() (cut, own bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.downSince.IsZero() && w.offNet != "", w.offNetOwn
+}
+
+// beginRestart waits for a start or restart under way to end, then holds
+// off List's starts while the restart the person asked for runs
+// (RestartServer), which ends with restarted or abortRestart. It reports
+// false when ctx ends first.
+func (w *serverWatch) beginRestart(ctx context.Context) bool {
+	for {
+		w.mu.Lock()
+		if !w.starting {
+			w.starting, w.stopping = true, true
+			w.mu.Unlock()
+			return true
+		}
+		w.mu.Unlock()
+		if sleepCtx(ctx, 100*time.Millisecond) != nil {
+			return false
+		}
+	}
+}
+
+// abortRestart ends a restart that beginRestart allowed, which did not
+// stop the server.
+func (w *serverWatch) abortRestart() {
+	w.mu.Lock()
+	w.starting, w.stopping = false, false
 	w.mu.Unlock()
 }

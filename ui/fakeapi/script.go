@@ -575,7 +575,7 @@ func (a *API) newAgent(gen int, d *device) func() {
 		view: gateway.NeedView{
 			ID: fmt.Sprintf("agent-%d", a.nextID), Kind: gateway.NeedApproval, Agent: name, Rule: "New agent",
 			Title:   "Let " + name + " use your phones?",
-			Detail:  name + " wants to connect for “Check tomorrow's weather”. Allowing gives it everything access.",
+			Detail:  name + " wants to connect for “Check tomorrow's weather”. If allowed, it " + gateway.ScopeWords(gateway.ScopeEverything) + ".",
 			Created: now, Deadline: now.Add(a.opt.ApprovalTimeout),
 		},
 		decision: make(chan decision, 1),

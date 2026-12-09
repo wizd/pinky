@@ -8,6 +8,29 @@ import (
 	goios "github.com/danielpaulus/go-ios/ios"
 )
 
+// installProxy plays the installation proxy on phone: it answers a Browse
+// that asks for the keys the app list reads (appAttributes) with chunks,
+// and closes the connection on any other request.
+func installProxy(phone net.Conn, chunks []map[string]any) {
+	defer phone.Close()
+	codec := goios.NewPlistCodecReadWriter(phone, phone)
+	var req map[string]any
+	if err := codec.Read(&req); err != nil || req["Command"] != "Browse" {
+		return
+	}
+	// Only the keys the app list reads: every key is megabytes.
+	opts, _ := req["ClientOptions"].(map[string]any)
+	attrs, _ := opts["ReturnAttributes"].([]any)
+	if len(attrs) != len(appAttributes) || attrs[0] != "CFBundleIdentifier" {
+		return
+	}
+	for _, c := range chunks {
+		if codec.Write(c) != nil {
+			return
+		}
+	}
+}
+
 // The installation proxy answers a Browse in chunks until one says
 // Complete; an error in a chunk ends the read.
 func TestBrowseAppInfos(t *testing.T) {
@@ -27,25 +50,7 @@ func TestBrowseAppInfos(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			phone, us := net.Pipe()
 			defer us.Close()
-			go func() {
-				defer phone.Close()
-				codec := goios.NewPlistCodecReadWriter(phone, phone)
-				var req map[string]any
-				if err := codec.Read(&req); err != nil || req["Command"] != "Browse" {
-					return
-				}
-				// Only the keys the app list reads: every key is megabytes.
-				opts, _ := req["ClientOptions"].(map[string]any)
-				attrs, _ := opts["ReturnAttributes"].([]any)
-				if len(attrs) == 0 || attrs[0] != "CFBundleIdentifier" {
-					return
-				}
-				for _, c := range tc.chunks {
-					if codec.Write(c) != nil {
-						return
-					}
-				}
-			}()
+			go installProxy(phone, tc.chunks)
 			infos, err := browseAppInfos(us, us)
 			if tc.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.err) {
@@ -64,5 +69,32 @@ func TestBrowseAppInfos(t *testing.T) {
 				t.Fatalf("apps = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestAppInfosThroughUSBMuxd: through usbmuxd (the computer's path, by
+// cable or over Wi-Fi) the app list asks the installation proxy for the
+// keys it reads alone, as through the tunnel; it asked for every key of
+// every app, megabytes for each read of the list.
+func TestAppInfosThroughUSBMuxd(t *testing.T) {
+	phone, us := net.Pipe()
+	go installProxy(phone, []map[string]any{
+		{"Status": "BrowsingApplications", "CurrentList": []any{map[string]any{"CFBundleIdentifier": "com.apple.calculator"}}},
+		{"Status": "Complete"},
+	})
+	var services []string
+	l := &link{connect: func(_ goios.DeviceEntry, service string) (goios.DeviceConnectionInterface, error) {
+		services = append(services, service)
+		return goios.NewDeviceConnectionWithConn(us), nil
+	}}
+	infos, err := l.appInfos()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infos) != 1 || infos[0].CFBundleIdentifier() != "com.apple.calculator" {
+		t.Errorf("apps = %v", infos)
+	}
+	if len(services) != 1 || services[0] != installProxyService {
+		t.Errorf("connected to %v; want the installation proxy, once", services)
 	}
 }

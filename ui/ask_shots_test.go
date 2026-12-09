@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -13,9 +14,9 @@ import (
 )
 
 // TestAskScreenshots writes Ask Pinky's box (before a key is saved, ready,
-// working and ended) and its part of Settings › Agents, in each language
-// and theme, to the folder PINKY_SCREENSHOTS names. The model is the fake
-// one of ask_test.go.
+// working, ended, and ended with passages of the reply quoted) and its part
+// of Settings › Agents, in each language and theme, to the folder
+// PINKY_SCREENSHOTS names. The model is the fake one of ask_test.go.
 func TestAskScreenshots(t *testing.T) {
 	dir := os.Getenv("PINKY_SCREENSHOTS")
 	if dir == "" {
@@ -31,11 +32,15 @@ func TestAskScreenshots(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// What the model would say, in the language it was asked in.
-	tasks := map[string][2]string{
-		"en": {"Check the battery level", "The battery is at 82% and charging."},
-		"zh": {"看看电量还剩多少", "电量还剩 82%，正在充电。"},
-		"ja": {"バッテリー残量を確認して", "バッテリー残量は 82% で、充電中です。"},
+	// What the model would say, in the language it was asked in, and a
+	// longer reply, for quotes.
+	tasks := map[string][3]string{
+		"en": {"Check the battery level", "The battery is at 82% and charging.",
+			"At this rate it is full in about 40 minutes. Low Power Mode is off, and Optimized Battery Charging holds the battery at 80% overnight, so it may stop there before morning."},
+		"zh": {"看看电量还剩多少", "电量还剩 82%，正在充电。",
+			"照这个速度，大约 40 分钟能充满。低电量模式已关闭，优化电池充电会在夜里把电量停在 80%，所以早上之前可能会停在那里。"},
+		"ja": {"バッテリー残量を確認して", "バッテリー残量は 82% で、充電中です。",
+			"このペースだと約 40 分で満充電になります。低電力モードはオフで、バッテリー充電の最適化により夜間は 80% で止まるため、朝までそこで止まることがあります。"},
 	}
 	for _, lang := range testLanguages() {
 		for _, dark := range []bool{false, true} {
@@ -78,6 +83,22 @@ func TestAskScreenshots(t *testing.T) {
 			fp.mu.Unlock()
 			tt.Frame()
 			shot(tt, name("ended"))
+
+			// Ended, with two passages of a longer reply quoted for
+			// Continue, in the default window and the narrowest.
+			fp.mu.Lock()
+			s.Summary, s.Continuable = words[1]+" "+words[2], true
+			fp.status[id] = s
+			fp.mu.Unlock()
+			ta.addQuote(s, words[1])
+			ta.addQuote(s, words[2])
+			for _, w := range []int{1280, 960} {
+				tt.SetSize(w, 820)
+				tt.Frame()
+				tt.Frame()
+				shot(tt, name(fmt.Sprintf("quoted-%d", w)))
+			}
+			tt.SetSize(1280, 820)
 
 			// Its part of Settings › Agents, in a window tall enough to show
 			// all of it.

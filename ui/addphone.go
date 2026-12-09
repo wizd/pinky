@@ -15,7 +15,7 @@ import (
 // watching Devices for one it did not know when the step began; over
 // Wi-Fi the gateway's pairing says which phone paired.
 type addState struct {
-	step     string // "choose", "android", "qr", "tailnet", "iphone", "virtual"
+	step     string // "choose", "android", "qr", "address", "tailnet", "iphone", "virtual"
 	known    map[string]bool
 	old      bool   // the older-iPhone path
 	oldPick  string // "helper" or "mirror"
@@ -81,7 +81,7 @@ func (a *app) addPhonePage(c *mg.Context) {
 				mg.Row(c).MinHeight(22).AlignItems(mg.Center).Margin(0, 0, -6, 0).Children(func() {
 					if s.step != "choose" && linkButton(c, locales.AddPhoneBack()).Clicked() {
 						switch s.step {
-						case "qr", "tailnet":
+						case "qr", "address", "tailnet":
 							s.step = "android"
 						default:
 							s.step, s.old, s.oldPick, s.since = "choose", false, "", time.Time{}
@@ -101,6 +101,8 @@ func (a *app) addPhonePage(c *mg.Context) {
 					a.addAndroid(c)
 				case "qr":
 					a.addQR(c)
+				case "address":
+					a.addAddress(c)
 				case "tailnet":
 					a.addTailnet(c)
 				case "iphone":
@@ -200,7 +202,7 @@ func (a *app) addQR(c *mg.Context) {
 		heading(c, locales.PairingTitle(), locales.PairingUnsupported())
 	case st.form && st.connect:
 		heading(c, locales.PairingConnectTitle(), locales.PairingConnectDetail())
-		a.pairConnectForm(c)
+		a.pairConnectForm(c, "192.168.1.20:41234")
 	case st.form:
 		heading(c, locales.PairingCodeTitle(), locales.PairingCodeDetail())
 		a.wirelessPath(c)
@@ -228,13 +230,17 @@ func (a *app) addQR(c *mg.Context) {
 	}
 	if canPair && !st.form && st.state == "failed" {
 		// Why it failed, with what to do next under it: the code where it
-		// may help, and a new QR code.
+		// may help, Restart adb server… where the server could not reach
+		// the network (adbserver.go), and a new QR code.
 		mg.Column(c).Gap(10).Padding(sp3, 14).Radius(rControl).Background(p.bg2).Role(mg.RoleStatus).Children(func() {
 			mg.Row(c).Gap(10).AlignItems(mg.Start).Children(func() {
 				mg.Icon(c, icAlert).FontSize(iconBody).TextColor(p.amberDot).Shrink(0)
 				mg.Text(c, st.err).Grow(1).MinWidth(0)
 			})
 			mg.Row(c).Gap(10).Justify(mg.End).Wrap().Children(func() {
+				if st.noNet {
+					a.serverRestartAt(c, "pair")
+				}
 				if st.errCode && button(c, locales.PairingUseCode(), btnOpt{small: true}).Clicked() {
 					a.stopPairing()
 					st.form, st.formErr = true, ""
@@ -334,21 +340,25 @@ func (a *app) pairCodeForm(c *mg.Context) {
 		})
 		if st.formErr != "" {
 			mg.Text(c, st.formErr).FontSize(fsBody).TextColor(p.red).Role(mg.RoleStatus)
+			if st.formNoNet {
+				a.serverRestartAt(c, "pair-code")
+			}
 		}
 	})
 }
 
-// pairConnectForm is the connect step: the address and port at the top of
-// Wireless debugging, for a phone that paired but that Pinky could not find
-// on the network.
-func (a *app) pairConnectForm(c *mg.Context) {
+// pairConnectForm is the form of the connect step, the address and port at
+// the top of Wireless debugging for a phone that paired but that Pinky
+// could not find on the network, and of Connect by IP address.
+// placeholder is an address of the kind to type.
+func (a *app) pairConnectForm(c *mg.Context, placeholder string) {
 	p := pal(c)
 	st := &a.add.pair
 	mg.Column(c).Gap(12).Children(func() {
 		var addr mg.Element
 		mg.Column(c).Gap(6).Children(func() {
 			mg.Text(c, locales.PairingAddrField()).FontSize(fsSmall).FontWeight(fwSemibold)
-			addr = mg.TextInput(c.Key("connect-addr"), &st.connAddr).Placeholder("192.168.1.20:41234").Label(locales.PairingAddrField()).AutoFocus()
+			addr = mg.TextInput(c.Key("connect-addr"), &st.connAddr).Placeholder(placeholder).Label(locales.PairingAddrField()).AutoFocus()
 		})
 		mg.Row(c).Gap(10).AlignItems(mg.Center).Children(func() {
 			connect := button(c, locales.PairingConnect(), btnOpt{kind: btnPrimary}).Disabled(st.formBusy || strings.TrimSpace(st.connAddr) == "")
@@ -362,8 +372,25 @@ func (a *app) pairConnectForm(c *mg.Context) {
 		})
 		if st.formErr != "" {
 			mg.Text(c, st.formErr).FontSize(fsBody).TextColor(p.red).Role(mg.RoleStatus)
+			if st.formNoNet {
+				a.serverRestartAt(c, "pair-connect")
+			}
 		}
 	})
+}
+
+// addAddress is Connect by IP address: the connect step's form without a
+// pairing, for a phone whose adb already listens on the network. An
+// Android 10 phone has no Wireless debugging to pair with: after adb tcpip,
+// or Use Wi-Fi instead… in Pinky on another computer, it listens at port
+// 5555, and a computer with no cable to it, such as a virtual machine,
+// reaches it only by its address. It also adds back a phone the person
+// removed, which adb connect in a terminal does not: that connects the adb
+// server, and Pinky keeps a removed phone off its list whatever other
+// tools do with it (GitHub DIYgod/pinky#296).
+func (a *app) addAddress(c *mg.Context) {
+	heading(c, locales.AddAndroidAddressTitle(), locales.AddAndroidAddressDetail())
+	a.pairConnectForm(c, "192.168.1.20:5555")
 }
 
 func (a *app) addIPhone(c *mg.Context) {

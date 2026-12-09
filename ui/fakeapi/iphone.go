@@ -106,13 +106,18 @@ func setStep(info *driver.Info, step driver.Info) {
 }
 
 // HostChecks implements the client's host check (gateway.HostChecks):
-// what SetHostCheck set for iPhones, nothing by default.
+// what SetHostCheck set for iPhones, and for Android phones an adb server
+// that cannot reach the network while a phone is listed so (CutOffServer,
+// adbserver.go); nothing by default.
 func (a *API) HostChecks() map[driver.Platform]driver.HostCheck {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	out := map[driver.Platform]driver.HostCheck{}
 	if a.iosHost.Missing != "" {
 		out[driver.IOS] = a.iosHost
+	}
+	if h := a.serverHostLocked(); h.Missing != "" {
+		out[driver.Android] = h
 	}
 	return out
 }

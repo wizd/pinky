@@ -3,6 +3,7 @@ package ios
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -69,12 +70,58 @@ type Tunnel struct {
 
 	inPackets  atomic.Uint64
 	inBytes    atomic.Uint64
+	inUDP      atomic.Uint64 // packets that carry UDP (carriesUDP)
 	outPackets atomic.Uint64
+
+	// writing is set while outbound writes a packet it took from the link.
+	writing atomic.Bool
+	// holds are goodbyes under way that Close waits for (hold).
+	holds inFlight
+	// holdWait and flushWait bound Close's waits (tests); zero:
+	// tunnelHoldWait and tunnelFlushWait.
+	holdWait, flushWait time.Duration
+	// fwds are the forwarder's connections under way (forward).
+	fwdMu sync.Mutex
+	fwds  map[*fwd]struct{}
+	// ending is closed once Close begins to end connections (flush), after
+	// the goodbyes it waited for.
+	ending chan struct{}
 
 	closeOnce sync.Once
 	done      chan struct{}
-	errMu     sync.Mutex
-	err       error
+	// broken is closed when the tunnel failed (fail): Close then waits for
+	// nothing. nil in tests' tunnels.
+	broken chan struct{}
+	errMu  sync.Mutex
+	err    error
+}
+
+// fwd is one connection the forwarder carries for go-ios. up is closed
+// once what go-ios sent on it went into the stack, its FIN included.
+type fwd struct {
+	local net.Conn
+	up    chan struct{}
+}
+
+// tunnels are the open tunnels by their forwarder's port, so a service
+// connection made through one (Entry) finds it again (tunnelOf).
+var tunnels = struct {
+	sync.Mutex
+	m map[int]*Tunnel
+}{m: map[int]*Tunnel{}}
+
+// tunnelOf returns the open tunnel whose forwarder e dials, or nil.
+func tunnelOf(e goios.DeviceEntry) *Tunnel {
+	if !e.UserspaceTUN {
+		return nil
+	}
+	tunnels.Lock()
+	t := tunnels.m[e.UserspaceTUNPort]
+	tunnels.Unlock()
+	if t == nil || t.device.String() != e.Address {
+		return nil
+	}
+	return t
 }
 
 // tunnelParams is the CDTunnel handshake answer.
@@ -167,7 +214,34 @@ func newTunnel(udid string, conn io.ReadWriteCloser, p tunnelParams) (*Tunnel, e
 	if mtu <= 0 {
 		mtu = 1280
 	}
+	s, link, nic, err := newStack(host, mtu)
+	if err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		s.Close()
+		return nil, fmt.Errorf("listen for go-ios: %w", err)
+	}
+	t := &Tunnel{
+		udid: udid, stack: s, link: link, nic: nic, host: host, device: dev,
+		rsdPort: int(p.ServerRSDPort), mtu: mtu, conn: conn, listener: ln,
+		fwds: map[*fwd]struct{}{}, ending: make(chan struct{}),
+		done: make(chan struct{}), broken: make(chan struct{}),
+	}
+	tunnels.Lock()
+	tunnels.m[ln.Addr().(*net.TCPAddr).Port] = t
+	tunnels.Unlock()
+	go t.inbound()
+	go t.outbound()
+	go t.serve()
+	return t, nil
+}
 
+// newStack builds a tunnel's network stack: IPv6 only, with TCP and UDP,
+// and one NIC on a channel link of mtu that holds host's address in its /64
+// and routes everything else to the device. Tests build theirs with it too.
+func newStack(host netip.Addr, mtu int) (*stack.Stack, *channel.Endpoint, tcpip.NICID, error) {
 	s := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
@@ -186,31 +260,19 @@ func newTunnel(udid string, conn io.ReadWriteCloser, p tunnelParams) (*Tunnel, e
 	link := channel.New(1024, uint32(mtu), "")
 	nic := tcpip.NICID(1)
 	if err := s.CreateNIC(nic, link); err != nil {
-		return nil, fmt.Errorf("create NIC: %s", err)
+		s.Close()
+		return nil, nil, 0, fmt.Errorf("create NIC: %s", err)
 	}
 	addr := tcpip.ProtocolAddress{
 		Protocol:          ipv6.ProtocolNumber,
 		AddressWithPrefix: tcpip.AddressWithPrefix{Address: tcpip.AddrFrom16(host.As16()), PrefixLen: 64},
 	}
 	if err := s.AddProtocolAddress(nic, addr, stack.AddressProperties{}); err != nil {
-		return nil, fmt.Errorf("add address: %s", err)
+		s.Close()
+		return nil, nil, 0, fmt.Errorf("add address: %s", err)
 	}
 	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv6EmptySubnet, NIC: nic}})
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		s.Close()
-		return nil, fmt.Errorf("listen for go-ios: %w", err)
-	}
-	t := &Tunnel{
-		udid: udid, stack: s, link: link, nic: nic, host: host, device: dev,
-		rsdPort: int(p.ServerRSDPort), mtu: mtu, conn: conn, listener: ln,
-		done: make(chan struct{}),
-	}
-	go t.inbound()
-	go t.outbound()
-	go t.serve()
-	return t, nil
+	return s, link, nic, nil
 }
 
 // inbound moves packets from the device into the stack. The lockdown stream
@@ -234,15 +296,57 @@ func (t *Tunnel) inbound() {
 			t.fail(fmt.Errorf("tunnel read: %w", err))
 			return
 		}
-		t.inPackets.Add(1)
-		t.inBytes.Add(uint64(len(pkt)))
-		pb := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(pkt)})
-		t.link.InjectInbound(ipv6.ProtocolNumber, pb)
-		pb.DecRef()
+		t.deliver(pkt)
 	}
 }
 
-// outbound moves packets from the stack to the device, one Write each.
+// deliver counts one packet from the device and hands it to the stack,
+// which has dealt with it when deliver returns.
+func (t *Tunnel) deliver(pkt []byte) {
+	t.inPackets.Add(1)
+	t.inBytes.Add(uint64(len(pkt)))
+	if carriesUDP(pkt) {
+		t.inUDP.Add(1)
+	}
+	pb := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(pkt)})
+	t.link.InjectInbound(ipv6.ProtocolNumber, pb)
+	pb.DecRef()
+}
+
+// carriesUDP reports whether an IPv6 packet carries UDP: its next headers
+// lead to UDP, directly or after hop-by-hop, routing, destination options or
+// fragment headers, with bytes left for it. Every fragment of a datagram
+// carries UDP, not only the first.
+func carriesUDP(pkt []byte) bool {
+	if len(pkt) < header.IPv6MinimumSize {
+		return false
+	}
+	next, off := pkt[6], header.IPv6MinimumSize
+	for off < len(pkt) {
+		switch next {
+		case uint8(header.UDPProtocolNumber):
+			return true
+		case uint8(header.IPv6HopByHopOptionsExtHdrIdentifier), uint8(header.IPv6RoutingExtHdrIdentifier),
+			uint8(header.IPv6DestinationOptionsExtHdrIdentifier):
+			if off+2 > len(pkt) {
+				return false
+			}
+			next, off = pkt[off], off+(int(pkt[off+1])+1)*8
+		case uint8(header.IPv6FragmentExtHdrIdentifier):
+			if off+8 > len(pkt) {
+				return false
+			}
+			next, off = pkt[off], off+8
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// outbound moves packets from the stack to the device, one Write each. It
+// runs until done is closed, so Close's flush has it write what the stack
+// queued last.
 func (t *Tunnel) outbound() {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -254,11 +358,14 @@ func (t *Tunnel) outbound() {
 		if pkt == nil {
 			return
 		}
+		t.writing.Store(true)
 		buf := pkt.ToBuffer()
 		data := buf.Flatten()
 		buf.Release()
 		pkt.DecRef()
-		if _, err := t.conn.Write(data); err != nil {
+		_, err := t.conn.Write(data)
+		t.writing.Store(false)
+		if err != nil {
 			t.fail(fmt.Errorf("tunnel write: %w", err))
 			return
 		}
@@ -296,8 +403,22 @@ func (t *Tunnel) forward(c net.Conn) {
 		return
 	}
 	defer remote.Close()
+	f := &fwd{local: c, up: make(chan struct{})}
+	t.fwdMu.Lock()
+	t.fwds[f] = struct{}{}
+	t.fwdMu.Unlock()
+	defer func() {
+		t.fwdMu.Lock()
+		delete(t.fwds, f)
+		t.fwdMu.Unlock()
+	}()
 	errc := make(chan error, 2)
-	go func() { _, err := io.Copy(remote, c); remote.CloseWrite(); errc <- err }()
+	go func() {
+		_, err := io.Copy(remote, c)
+		remote.CloseWrite()
+		close(f.up)
+		errc <- err
+	}()
 	go func() { _, err := io.Copy(c, remote); errc <- err }()
 	select {
 	case <-errc:
@@ -307,10 +428,14 @@ func (t *Tunnel) forward(c net.Conn) {
 
 func (t *Tunnel) fail(err error) {
 	t.errMu.Lock()
-	if t.err == nil {
+	first := t.err == nil
+	if first {
 		t.err = err
 	}
 	t.errMu.Unlock()
+	if first && t.broken != nil {
+		close(t.broken)
+	}
 	t.Close()
 }
 
@@ -388,11 +513,49 @@ func (t *Tunnel) Entry(base goios.DeviceEntry, rsd goios.RsdPortProvider) goios.
 	return e
 }
 
-// TunnelStats are the tunnel's counters.
+// TunnelStats are the tunnel's counters since it opened.
+//
+// What the stack counts, as gVisor (the version in go.mod) counts it: a
+// packet from the device is first checked as IPv6 (IPMalformed) and for its
+// destination (IPWrongAddress); UDP in it then goes to the socket bound to
+// its port (else UDPNoSocket), which checks its length and checksum
+// (UDPMalformed, UDPBadChecksum) before it counts it (UDPReceived) and
+// queues it (else UDPBufferDrops). The counters are the stack's, for all
+// sockets; while a display stream starts, its socket is the only UDP one.
 type TunnelStats struct {
-	InPackets, InBytes, OutPackets uint64
-	UDPReceived, UDPBufferDrops    uint64
-	TCPRetransmits                 uint64
+	InPackets  uint64 // packets read from the device
+	InBytes    uint64 // their bytes, IPv6 headers included
+	InUDP      uint64 // of them, packets that carry UDP (carriesUDP): each fragment counts
+	OutPackets uint64 // packets written to the device
+
+	// UDPReceived counts datagrams that reached a bound socket with a good
+	// length and checksum, whether its buffer then took them or not.
+	UDPReceived uint64
+	// UDPBufferDrops counts datagrams of UDPReceived that the socket dropped:
+	// its receive buffer was full, or it was closing.
+	UDPBufferDrops uint64
+	// UDPNoSocket counts datagrams to a port no socket is bound to; the
+	// stack answers the well-formed ones with an ICMP port unreachable. They
+	// count before any check, so a bad one counts in UDPMalformed or
+	// UDPBadChecksum too.
+	UDPNoSocket uint64
+	// UDPBadChecksum counts datagrams whose checksum is wrong, one left at
+	// zero included: IPv6 makes it mandatory, and the stack checks them all.
+	UDPBadChecksum uint64
+	// UDPMalformed counts datagrams whose length field is below 8 or beyond
+	// what the packet holds. A packet too short for a UDP header counts in
+	// no UDP counter.
+	UDPMalformed uint64
+	// IPWrongAddress counts packets to an address other than the host's in
+	// the tunnel: another unicast address, a multicast group not joined, a
+	// loopback or IPv4-mapped address.
+	IPWrongAddress uint64
+	// IPMalformed counts packets whose IPv6 header or extension headers do
+	// not parse. inbound cuts packets by their length field and refuses all
+	// but IPv6 before the stack sees them, so here it is extension headers.
+	IPMalformed uint64
+
+	TCPRetransmits uint64 // TCP segments sent again
 }
 
 // Stats returns the tunnel's counters.
@@ -401,26 +564,205 @@ func (t *Tunnel) Stats() TunnelStats {
 	return TunnelStats{
 		InPackets:      t.inPackets.Load(),
 		InBytes:        t.inBytes.Load(),
+		InUDP:          t.inUDP.Load(),
 		OutPackets:     t.outPackets.Load(),
 		UDPReceived:    st.UDP.PacketsReceived.Value(),
 		UDPBufferDrops: st.UDP.ReceiveBufferErrors.Value(),
+		UDPNoSocket:    st.UDP.UnknownPortErrors.Value(),
+		UDPBadChecksum: st.UDP.ChecksumErrors.Value(),
+		UDPMalformed:   st.UDP.MalformedPacketsReceived.Value(),
+		IPWrongAddress: st.IP.InvalidDestinationAddressesReceived.Value(),
+		IPMalformed:    st.IP.MalformedPacketsReceived.Value(),
 		TCPRetransmits: st.TCP.Retransmits.Value(),
 	}
 }
 
-// Close tears the tunnel down. It is safe to call more than once.
+// since returns what the counters grew by from then to s.
+func (s TunnelStats) since(then TunnelStats) TunnelStats {
+	return TunnelStats{
+		InPackets:      s.InPackets - then.InPackets,
+		InBytes:        s.InBytes - then.InBytes,
+		InUDP:          s.InUDP - then.InUDP,
+		OutPackets:     s.OutPackets - then.OutPackets,
+		UDPReceived:    s.UDPReceived - then.UDPReceived,
+		UDPBufferDrops: s.UDPBufferDrops - then.UDPBufferDrops,
+		UDPNoSocket:    s.UDPNoSocket - then.UDPNoSocket,
+		UDPBadChecksum: s.UDPBadChecksum - then.UDPBadChecksum,
+		UDPMalformed:   s.UDPMalformed - then.UDPMalformed,
+		IPWrongAddress: s.IPWrongAddress - then.IPWrongAddress,
+		IPMalformed:    s.IPMalformed - then.IPMalformed,
+		TCPRetransmits: s.TCPRetransmits - then.TCPRetransmits,
+	}
+}
+
+const (
+	// tunnelHoldWait bounds how long Close waits for goodbyes under way
+	// (hold): each ends within raxByeWait of its start.
+	tunnelHoldWait = raxByeWait + 250*time.Millisecond
+	// tunnelFlushWait bounds how long Close lets the last packets out: what
+	// go-ios wrote by then, the FINs, and the stack's queue. Over USB a
+	// packet goes out in well under a millisecond.
+	tunnelFlushWait = 200 * time.Millisecond
+	// forwardDrain is how long a connection still open at Close has to pass
+	// on what go-ios already wrote to it before its FIN.
+	forwardDrain = 20 * time.Millisecond
+	// flushPoll and flushQuiet: the stack's queue counts as written once
+	// outbound found it empty, and wrote nothing, flushQuiet polls in a row.
+	flushPoll  = 2 * time.Millisecond
+	flushQuiet = 5
+)
+
+// hold keeps Close from tearing the tunnel down until release is called,
+// or tunnelHoldWait passed: a goodbye under way holds it, so its last words
+// reach the device. It refuses (ok false) once Close began.
+func (t *Tunnel) hold() (release func(), ok bool) { return t.holds.add() }
+
+// ended reports whether the tunnel ended, or began to end its connections:
+// a connection that closed then did not close by the device's choice.
+func (t *Tunnel) ended() bool {
+	if t.Err() != nil {
+		return true
+	}
+	select {
+	case <-t.ending:
+		return true
+	case <-t.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// Close tears the tunnel down. It is safe to call more than once. A tunnel
+// that still works first waits for goodbyes under way (hold), ends the
+// forwarder's connections after what go-ios wrote to them, and lets the
+// stack's queue out, so last words and FINs reach the device; a broken
+// one closes at once.
 func (t *Tunnel) Close() error {
 	t.closeOnce.Do(func() {
-		close(t.done)
 		if t.listener == nil { // a test's tunnel, with nothing behind it
+			close(t.done)
 			return
 		}
-		t.listener.Close()
+		tunnels.Lock()
+		if p := t.listener.Addr().(*net.TCPAddr).Port; tunnels.m[p] == t {
+			delete(tunnels.m, p)
+		}
+		tunnels.Unlock()
+		t.listener.Close() // no new connections
+		if t.Err() == nil {
+			t.holds.wait(cmp.Or(t.holdWait, tunnelHoldWait), t.broken)
+			close(t.ending)
+			t.flush(cmp.Or(t.flushWait, tunnelFlushWait))
+		}
+		close(t.done)
 		t.conn.Close()
 		t.link.Close()
 		t.stack.Close()
 	})
 	return nil
+}
+
+// flush ends the forwarder's connections after what go-ios wrote to them,
+// and lets outbound write what the stack queued, for up to d or until the
+// tunnel breaks.
+func (t *Tunnel) flush(d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	t.fwdMu.Lock()
+	fs := make([]*fwd, 0, len(t.fwds))
+	for f := range t.fwds {
+		fs = append(fs, f)
+	}
+	t.fwdMu.Unlock()
+	for _, f := range fs {
+		f.local.SetReadDeadline(time.Now().Add(forwardDrain))
+	}
+	for _, f := range fs {
+		select {
+		case <-f.up:
+		case <-timer.C:
+			return
+		case <-t.broken:
+			return
+		}
+	}
+	tick := time.NewTicker(flushPoll)
+	defer tick.Stop()
+	for quiet, sent := 0, t.outPackets.Load(); quiet < flushQuiet; {
+		select {
+		case <-tick.C:
+		case <-timer.C:
+			return
+		case <-t.broken:
+			return
+		}
+		now := t.outPackets.Load()
+		if t.link.NumQueued() == 0 && !t.writing.Load() && now == sent {
+			quiet++
+		} else {
+			quiet = 0
+		}
+		sent = now
+	}
+}
+
+// inFlight counts calls under way that something waits for before it goes
+// on: goodbyes before their tunnel closes (Tunnel.hold), a phone's Close
+// before Pinky quits (Provider.Close).
+type inFlight struct {
+	mu     sync.Mutex
+	n      int
+	idle   chan struct{} // closed when n drops to 0 while wait waits
+	closed bool          // wait began: no new calls
+}
+
+// add counts one call until done; done may be called more than once. Once
+// wait began it refuses: ok is false, and done does nothing.
+func (f *inFlight) add() (done func(), ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		return func() {}, false
+	}
+	f.n++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.n--
+			if f.n == 0 && f.idle != nil {
+				close(f.idle)
+				f.idle = nil
+			}
+		})
+	}, true
+}
+
+// wait refuses new calls and waits for those under way, for up to d or
+// until stop is closed. It reports whether they all ended.
+func (f *inFlight) wait(d time.Duration, stop <-chan struct{}) bool {
+	f.mu.Lock()
+	f.closed = true
+	if f.n == 0 {
+		f.mu.Unlock()
+		return true
+	}
+	if f.idle == nil {
+		f.idle = make(chan struct{})
+	}
+	idle := f.idle
+	f.mu.Unlock()
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-idle:
+		return true
+	case <-t.C:
+	case <-stop:
+	}
+	return false
 }
 
 func errTunnelClosed(cause error) error {

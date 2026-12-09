@@ -98,6 +98,18 @@ type Config struct {
 	// driver stops and starts again (StartServer) a server of its own that
 	// cannot reach the local network (offnet.go).
 	StopServer func(ctx context.Context) error
+	// StopIdleServer stops the adb server that runs, whoever started it,
+	// when nothing uses it: no phone on it connected and ready, and no
+	// other program connected to it; else it leaves it running and says why
+	// (adb.ErrServerHasPhones, adb.ErrServerInUse, adb.ErrCannotTell). Nil
+	// means Client.StopIdleServer. The driver stops another program's
+	// server that cannot reach the local network this way, and starts its
+	// own (offnet.go).
+	StopIdleServer func(ctx context.Context) error
+	// KillServer stops the adb server that runs, whoever started it and
+	// whoever uses it, as `adb kill-server` does; nil means
+	// Client.KillServer. Only when the person asks (RestartServer).
+	KillServer func(ctx context.Context) error
 	// OtherServers, when set, lists the ports of the other adb servers on
 	// this computer (cmd/pinky passes adb.Client.OtherServers), which List
 	// asks every otherScanEvery for the phones on a cable they hold, which
@@ -122,6 +134,12 @@ func (c *Config) defaults() {
 	}
 	if c.StopServer == nil {
 		c.StopServer = c.Client.StopOwnServer
+	}
+	if c.StopIdleServer == nil {
+		c.StopIdleServer = c.Client.StopIdleServer
+	}
+	if c.KillServer == nil {
+		c.KillServer = c.Client.KillServer
 	}
 	if c.KnownHosts == nil {
 		c.KnownHosts = readKnownHosts
@@ -176,6 +194,9 @@ type Provider struct {
 	// ids checks the phones reached over the network (identity.go); nil
 	// without Config.VerifyWiFi.
 	ids *identity
+	// unreadSaid is the connections over the network whose phone did not
+	// say which it is that List logged at Info (unreadlog.go).
+	unreadSaid unreadLog
 
 	server serverWatch
 	// others keeps the phones other adb servers hold (otherserver.go).
@@ -267,6 +288,7 @@ func (p *Provider) List(ctx context.Context) ([]driver.Info, error) {
 	p.link.kick(entries)
 	infos := make([]driver.Info, len(entries))
 	props := make([]*deviceProps, len(entries))
+	errs := make([]error, len(entries)) // why a phone did not answer
 	var wg sync.WaitGroup
 	for i, e := range entries {
 		infos[i] = infoFromEntry(e)
@@ -289,6 +311,7 @@ func (p *Provider) List(ctx context.Context) ([]driver.Info, error) {
 				infos[i].State = driver.StateOffline
 				infos[i].Detail = "The phone is still starting."
 			} else {
+				errs[i] = err
 				p.cfg.logf("android: read properties of %s: %v", e.Serial, err)
 			}
 		}()
@@ -307,7 +330,8 @@ func (p *Provider) List(ctx context.Context) ([]driver.Info, error) {
 	if p.ids != nil {
 		p.ids.apply(ctx, entries, infos, props)
 	}
-	infos = mergeTransports(p.unread(entries, p.netInfos(infos), props))
+	infos = p.offNetInfos(mergeTransports(p.unread(entries, p.netInfos(infos), props)))
+	p.sayUnread(entries, errs)
 	p.kickOthers(entries, infos)
 	return append(infos, p.driverlessPhones(infos)...), nil
 }
@@ -727,6 +751,7 @@ func (p *Provider) OpenDevice(ctx context.Context, id string) (*Device, error) {
 	d := newDevice(cfg, info, bestProps)
 	d.phoneID = id
 	d.useManuals(p.manual)
+	d.lang = d.newLanguages()
 	return d, nil
 }
 

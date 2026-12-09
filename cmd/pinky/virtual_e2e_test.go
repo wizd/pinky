@@ -255,7 +255,7 @@ func virtualInTheApp(t *testing.T, vc virtualCase) {
 	// The window comes to the front first: MyGo draws no frames for a
 	// covered window.
 	app.call(t, "menu", map[string]any{"window": win, "path": []string{"Debug", "Show Main Window"}}, nil)
-	app.pressNode(t, win, "Approve")
+	app.pressNode(t, win, "Allow")
 	// phone_connect takes no approval_id: the same call finds the
 	// person's answer.
 	if text, isErr = agent.call(t, "phone_connect", connect); isErr || strings.HasPrefix(text, "approval_") {

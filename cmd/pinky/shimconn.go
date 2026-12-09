@@ -313,12 +313,6 @@ func (s *shimSession) awaitReopen() (net.Conn, *bufio.Reader, error) {
 		if gone {
 			return nil, nil, errAgentGone
 		}
-		// The person may have made a new agent token meanwhile.
-		if tok, err := api.EnsureToken(s.dirs.TokenFile()); err == nil {
-			s.mu.Lock()
-			s.token = tok
-			s.mu.Unlock()
-		}
 		if conn, br, ok := s.connectOnce(); ok {
 			return conn, br, nil
 		}
@@ -332,6 +326,13 @@ func (s *shimSession) connectOnce() (net.Conn, *bufio.Reader, bool) {
 	conn, err := api.Dial(s.dirs)
 	if err != nil {
 		return nil, nil, false
+	}
+	// The person may have made a new agent token meanwhile, in Settings or
+	// by deleting the file while Pinky was closed.
+	if t, err := api.EnsureToken(s.dirs.TokenFile()); err == nil {
+		s.mu.Lock()
+		s.token = t
+		s.mu.Unlock()
 	}
 	s.mu.Lock()
 	tok := s.token

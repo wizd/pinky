@@ -542,8 +542,9 @@ func parsePhones(b []byte) ([]helperPhone, error) {
 					DeveloperMode string `json:"developerModeStatus"`
 				} `json:"deviceProperties"`
 				Connection struct {
-					Pairing string `json:"pairingState"`
-					Tunnel  string `json:"tunnelState"`
+					Pairing   string `json:"pairingState"`
+					Tunnel    string `json:"tunnelState"`
+					Transport string `json:"transportType"`
 				} `json:"connectionProperties"`
 			} `json:"devices"`
 		} `json:"result"`
@@ -553,7 +554,12 @@ func parsePhones(b []byte) ([]helperPhone, error) {
 	}
 	var out []helperPhone
 	for _, d := range doc.Result.Devices {
-		if d.Hardware.Platform != "iOS" || d.Hardware.Reality != "physical" || d.Hardware.UDID == "" {
+		// Some Xcode versions omit reality for physical devices. Their
+		// transport still distinguishes a cable or network phone from a
+		// Simulator on the same machine.
+		physical := d.Hardware.Reality == "physical" || d.Hardware.Reality == "" &&
+			(d.Connection.Transport == "wired" || d.Connection.Transport == "localNetwork")
+		if d.Hardware.Platform != "iOS" || !physical || d.Hardware.UDID == "" {
 			continue
 		}
 		if d.Connection.Pairing != "" && d.Connection.Pairing != "paired" {

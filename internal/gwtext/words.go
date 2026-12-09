@@ -96,6 +96,19 @@ func scopeLine(s gateway.Scope) string {
 	return locales.ScopeLineEverything()
 }
 
+// agentGives finds the scope a new agent's card offers: from the gateway's
+// words ("can only watch"), or from the mode itself ("watch_only") on cards
+// written before the words. A scope of chosen apps reports none, since the
+// card does not name the apps.
+func agentGives(words, mode string) (gateway.ScopeMode, bool) {
+	for _, m := range []gateway.ScopeMode{gateway.ScopeEverything, gateway.ScopeReadOnly, gateway.ScopeWatchOnly} {
+		if words == gateway.ScopeWords(m) || mode == string(m) {
+			return m, true
+		}
+	}
+	return "", false
+}
+
 // newAgentNeed reports an agent's first-connection approval.
 func newAgentNeed(n gateway.NeedView) bool {
 	return n.Kind == gateway.NeedApproval && n.Rule == "New agent"

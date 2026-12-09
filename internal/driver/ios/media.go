@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,6 +52,12 @@ type media struct {
 	udp *gonet.UDPConn
 	ans streamAnswer
 	dst *net.UDPAddr // where RTCP goes
+
+	// The tunnel's counters as the stream was asked for, and the address
+	// the phone was told to send to: for telling where the video went when
+	// none came (noVideoTry). Tests' streams have neither.
+	tunnelAt *TunnelStats
+	local    *net.UDPAddr
 
 	log      atomic.Pointer[slog.Logger] // what the stream noticed (setLog); none before
 	started  time.Time
@@ -102,6 +109,8 @@ type media struct {
 	ready    chan struct{}
 	isReady  bool
 	frameLog []frameMark // recent frames, for settle detection and stats
+	frameSeq uint64      // the number of the last frame marked (markLocked)
+	grader   *grader     // grades the frames' pictures while an agent works (gradePictures), or nil
 	exts     [][]byte    // RTP header extensions seen (noteExt)
 
 	turn    atomic.Int32 // the interface's turn from the display's frame, for packets (setTurn)
@@ -134,10 +143,17 @@ type frameCounts struct {
 	units   int // access units
 }
 
+// frameMark is a frame as settling sees it: when it came, how big it was,
+// and what its picture showed, once graded (picture.go). A lost one is a
+// frame the stream dropped, because it lost packets or came while the
+// stream waited for a key frame: what it showed is unknown.
 type frameMark struct {
 	at   time.Time
 	size int
 	key  bool
+	lost bool
+	seq  uint64     // its number in the stream, from 1 (markLocked)
+	pic  picVerdict // what its picture showed
 }
 
 // mediaStats are counters since the stream started.
@@ -190,12 +206,14 @@ func startMedia(ctx context.Context, l *link, displayID int) (*media, error) {
 		l: l, svc: svc, udp: udp, done: make(chan struct{}), ready: make(chan struct{}),
 		subs: map[*subscriber]struct{}{}, needKey: true, rxNeedKey: true, display: displayID,
 	}
-	port := udp.LocalAddr().(*net.UDPAddr).Port
+	m.local = udp.LocalAddr().(*net.UDPAddr)
 	opts := defaultOfferOptions()
 	opts.AllowRTCPFB = true // lets keyframe requests through
 	sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	at := l.tunnel.Stats()
+	m.tunnelAt = &at
 	m.started = time.Now()
-	ans, err := startVideoStream(sctx, svc, l.tunnel.HostAddr().String(), port, l.tunnel.DeviceAddr().String(), displayID, opts)
+	ans, err := startVideoStream(sctx, svc, l.tunnel.HostAddr().String(), m.local.Port, l.tunnel.DeviceAddr().String(), displayID, opts)
 	cancel()
 	if err != nil {
 		udp.Close()
@@ -280,6 +298,10 @@ func (m *media) close() {
 		}
 	}
 	m.subs = map[*subscriber]struct{}{}
+	if g := m.grader; g != nil {
+		m.grader = nil
+		close(g.ch)
+	}
 	m.mu.Unlock()
 }
 
@@ -330,7 +352,9 @@ func (m *media) receive() {
 }
 
 func (m *media) onRTCP(b []byte) {
-	m.lastRTCP.Store(time.Now().UnixNano())
+	now := time.Now()
+	m.lastRTCP.Store(now.UnixNano())
+	traceSettle("rtcp", now, func() string { return fmt.Sprint(len(b)) })
 	m.rtcpIn.Add(1)
 	// Walk the compound packet for a sender report.
 	for len(b) >= 4 {
@@ -456,6 +480,7 @@ func (m *media) track(p rtpPacket, now time.Time) (ok, gap bool) {
 			m.mu.Lock()
 			m.stats.Lost += int(d)
 			m.mu.Unlock()
+			traceSettle("loss", now, func() string { return fmt.Sprint(d) })
 			if p.Seq < m.lastSeq {
 				m.cycles += 1 << 16
 			}
@@ -517,9 +542,12 @@ func (m *media) finishAU() {
 		}
 	}
 	if bad {
+		now := time.Now()
 		m.mu.Lock()
 		m.stats.Dropped++
+		m.markLocked(frameMark{at: now, size: auSize(frame), lost: true})
 		m.mu.Unlock()
+		traceSettle("drop", now, func() string { return fmt.Sprintf("lost %d", auSize(frame)) })
 		m.setNeedKey(true)
 		m.requestKeyFrame()
 		return
@@ -528,9 +556,12 @@ func (m *media) finishAU() {
 		m.setConfig(codec, cfg)
 	}
 	if m.needKey && !key {
+		now := time.Now()
 		m.mu.Lock()
 		m.wire.WaitedKey++
+		m.markLocked(frameMark{at: now, size: auSize(frame), lost: true})
 		m.mu.Unlock()
+		traceSettle("drop", now, func() string { return fmt.Sprintf("nokey %d", auSize(frame)) })
 		m.requestKeyFrame()
 		return
 	}
@@ -557,10 +588,7 @@ func (m *media) finishAU() {
 	now := time.Now()
 	m.lastFrame.Store(now.UnixNano())
 	m.atFrame = frameCounts{packets: m.stats.Packets, units: m.wire.Units}
-	m.frameLog = append(m.frameLog, frameMark{at: now, size: len(data), key: key})
-	if len(m.frameLog) > 600 {
-		m.frameLog = append(m.frameLog[:0], m.frameLog[len(m.frameLog)-300:]...)
-	}
+	m.markLocked(frameMark{at: now, size: len(data), key: key})
 	if key && !m.isReady && m.config == nil {
 		m.wire.KeyNoConfig++
 	}
@@ -588,7 +616,23 @@ func (m *media) finishAU() {
 			s.needKey = true
 		}
 	}
+	if g := m.grader; g != nil {
+		m.feedLocked(g, gradeUnit{seq: m.frameSeq, at: now, pts: pts, data: data, cfg: cfgData, key: key})
+	}
 	m.mu.Unlock()
+}
+
+// markLocked notes a frame in frameLog, which keeps the last 600 to 1200,
+// at 60 frames a second at least 10 s: settling looks back from the end of
+// an action's wait to liveBefore before its input. It numbers the frames in
+// a row, so that the grader finds a frame's mark by its number (m.mu held).
+func (m *media) markLocked(f frameMark) {
+	m.frameSeq++
+	f.seq = m.frameSeq
+	m.frameLog = append(m.frameLog, f)
+	if len(m.frameLog) > 1200 {
+		m.frameLog = append(m.frameLog[:0], m.frameLog[len(m.frameLog)-600:]...)
+	}
 }
 
 func (m *media) setNeedKey(v bool) {
@@ -904,18 +948,44 @@ func (m *media) snapshot() mediaStats {
 	return m.stats
 }
 
-// frames returns the frames that arrived since t.
+// framesSince returns the frames that arrived since t and were passed on,
+// oldest first; not those the stream dropped.
 func (m *media) framesSince(t time.Time) []frameMark {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []frameMark
 	for i := len(m.frameLog) - 1; i >= 0 && m.frameLog[i].at.After(t); i-- {
-		out = append(out, m.frameLog[i])
+		if !m.frameLog[i].lost {
+			out = append(out, m.frameLog[i])
+		}
 	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
+	slices.Reverse(out)
 	return out
+}
+
+// settleView reads what settling looks at (see settleView.still), at now:
+// the frames that came since from, those the stream dropped too.
+func (m *media) settleView(now, from time.Time) settleView {
+	v := settleView{
+		now:      now,
+		lastRTP:  unixTime(m.lastRTP.Load()),
+		lastRTCP: unixTime(m.lastRTCP.Load()),
+		alive:    m.alive(),
+	}
+	m.rxMu.Lock()
+	v.needKey = m.rxNeedKey
+	m.rxMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i := len(m.frameLog)
+	if i > 0 {
+		v.lastMark = m.frameLog[i-1].at
+	}
+	for i > 0 && m.frameLog[i-1].at.After(from) {
+		i--
+	}
+	v.marks = slices.Clone(m.frameLog[i:])
+	return v
 }
 
 // mediaStream is the driver.Stream a subscriber sees.

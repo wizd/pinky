@@ -179,7 +179,7 @@ Agents see one MCP server, `pinky`, with 21 tools. Every action waits for the sc
 | `phone_key` | `key`: back, home, recents, enter, tab, delete, escape, dpad keys, page\_up, page\_down | Result and new screen |
 | `phone_launch` | `app`: name, bundle id or package; `language?`, `region?` | Result and new screen |
 | `phone_apps` | `query?` | Installed apps inside the agent's scope |
-| `phone_batch` | `steps[]` | One result per step; stops at the first step that is not `settled`, or whose tap left a switch as it was |
+| `phone_batch` | `steps[]` (up to 50): the action tools' steps and `wait_for`; a step may name its element by text (`find`, `role?`), run only if a text shows or not or a switch is on or off (`if_shown`, `if_not_shown`, `if_on`, `if_off`), or swipe `until` a text shows (`max_swipes?`, up to 30) | One result per step; stops at the first step that is not `settled`, whose tap left a switch as it was, or whose text was not there (`find`, `until`, `wait_for`); a step whose condition the screen does not meet is skipped ([mcp.md](mcp.md#steps-that-decide-by-the-screen)) |
 | `phone_read_list` | `ref?`, `scroll_area?`, `direction?`, `max_screens?` (up to 30), `max_ms?`, `ocr?`, `scroll_percent?`, `continuation?` | One compact, ordered transcript from a vertical list, with overlap removed; a partial result says why it stopped and carries a continuation |
 | `phone_wait_for` | `text` or `any[]` (up to 10 texts), `gone?`, `area?`, `timeout_ms?` (up to 45000) | The screen once one of the texts appears, or once all have disappeared; `area` counts only the text in one part of the screen |
 | `phone_files` | none | A local folder synced with the phone's `Pinky/` folder (Android only); agents elsewhere upload files into it |
@@ -194,7 +194,7 @@ Every action tool also takes `device?` (required when the session holds more tha
 
 ### Sessions and leases
 
-- A lease belongs to one MCP session, which may hold several devices. It ends on `phone_release`, when the session closes, after 10 idle minutes (configurable), or on Stop. Over HTTP, a newer session of the same agent continues the leases its older sessions are not using, and a closed session's leases wait 2 minutes for it: some clients open a session for every call ([mcp.md](mcp.md#what-http-clients-may-do)).
+- A lease belongs to one MCP session, which may hold several devices. It ends on `phone_release`, when the session closes, after 10 idle minutes (configurable; not while a `phone_handoff` waits for the person), or on Stop. Over HTTP, a newer session of the same agent continues the leases its older sessions are not using, and a closed session's leases wait 2 minutes for it, or as long as a handoff waits for the person: some clients open a session for every call ([mcp.md](mcp.md#what-http-clients-may-do)).
 - Another session asking for a held device gets `lease_held` with the holder's task name. The person can revoke a lease from the device card.
 - A device that drops mid-action returns `uncertain`, then `device_offline`; if it reconnects within 60 s, the lease survives.
 - An MCP cancellation, or a session that closes, withdraws any open approval panel without acting.
@@ -205,13 +205,13 @@ Every action tool also takes `device?` (required when the session holds more tha
 screen 1080x2400 · app: Dinely (com.dinely.app) · portrait · keyboard hidden · focus [14]
 toast: "Added to cart"
 [3]  button "Back" @40,88
-[12] list "Cart" scrollable
+[12] list "Cart" @540,1200 scrollable
 [14] input "Note for the restaurant" @180,640 focused
 [15] button "Place order · $12.80" @360,800
 ocr "Delivery in 25–35 min" @200,300
 ```
 
-- One element per line: `[ref] role "label" @x,y state`. Coordinates are pixels of the screenshot the agent would receive, whose size opens every full screen.
+- One element per line: `[ref] role "label" @x,y state`. Coordinates are pixels of the screenshot the agent would receive, whose size opens every full screen. An element the read could not place has no `@x,y` (an iPhone or iPad read without its accessibility service places elements by their text only), and the first result that lists one says why.
 - A ref is a hash of role, label, ancestry and position among identical siblings; it stays the same while all four do.
 - After an action the result is a diff: lines start with `+` (added), `-` (removed) or `~` (changed). A new app, or a diff longer than the screen, sends the full screen.
 - Areas the accessibility tree cannot read (canvas, games, mini-programs, Flutter apps without semantics labels) are filled with `ocr` lines from local OCR. A screenshot is sent only on request or when OCR is not enough.
@@ -222,7 +222,7 @@ ocr "Delivery in 25–35 min" @200,300
 
 | Status | Meaning | What the agent should do |
 | --- | --- | --- |
-| `settled` | The action ran and the screen stopped changing, or settling hit its limit, 3 s or the action's `settle_ms` (`settle: timeout`) | Continue |
+| `settled` | The action ran and the screen stopped changing; or settling hit its limit, 3 s or the action's `settle_ms` (`settle: timeout`); or, after a tap or typing on an iPhone over CoreDevice, the screen changes all the time, as a video does (`settle: live`) | Continue |
 | `uncertain` | The action may have happened, for example a timeout after Send | Observe before anything else; never repeat it blindly |
 | `blocked_by_policy` | A rule denied the action; the result names the rule | Choose another way or ask the person |
 | `approval_denied` | The person said no; `note` may say why | Follow the note |
@@ -266,7 +266,7 @@ Approvals are decided in the client and enforced in the gateway; the agent only 
 
 ### Policy terms
 
-- **Read-only:** the agent may observe, launch apps, tap, scroll and type into search fields (including an app's own search box that reads only as its placeholder at the top of the screen, with the keyboard up and no other field; and a field that names nothing but is the only one on the screen, one line high in its top quarter, with a "Search" button on its row or a search page's heading such as "历史搜索", as Pinduoduo's); anything that would be Ask becomes Deny. Read-only comes from the agent's access (chosen on its first-connection card, changed in Settings › Agents), from the agent asking for a read-only task, or from Read-only mode in Settings › Safety; refusals and the task card say which, and approving a `phone_request_approval` lifts none.
+- **Read-only:** the agent may observe, launch apps, tap, scroll and type into search fields. A search field is one whose label or placeholder says that search is what it is for: it starts with a search word ("Search messages", "Find in conversation", "搜索本地或网络结果"), ends with one in Japanese and Korean ("YouTube を検索", "채팅방 검색"), or, in Chinese, starts with 在 and ends with one ("在微信中搜索") or starts with a prompt to type and has one after it ("请输入搜索内容"); or one whose resource id names search (`search_src_text`). A search word elsewhere makes none: in the text typed into a field (a chat's compose field that holds "Did you find it?"), in the channel or person a compose field names (Slack's "Message #find-a-job", "Message Findlay Smith"), or in a field that does more than search ("Ask Meta AI or Search"). An app's own search box that reads only as its placeholder at the top of the screen, with the keyboard up and no other field, is one too, and so is a field that names nothing but is the only one on the screen, one line high in its top quarter, with a "Search" button or a button that says only that it closes search ("Close search", Proton Mail's) on its row, a text that is all of a search page's heading such as "历史搜索" (Pinduoduo's) or "Recent mail searches" (Proton Mail's), or a placeholder that names search that way drawn in it as a text of its own (WeChat's on iPhone); a bare "Close" or "Cancel" beside it, or a message that mentions recent searches, makes none. Enter in a box known only so still counts as `send_message`. Anything that would be Ask becomes Deny. Read-only comes from the agent's access (chosen on its first-connection card, changed in Settings › Agents), from the agent asking for a read-only task, or from Read-only mode in Settings › Safety; refusals and the task card say which, and approving a `phone_request_approval` lifts none.
 - **Watch-only:** observe only.
 - **Kind:** the rule an approval matched, such as "Payments"; "Always allow payments in Dinely" keeps an exemption for that kind in that app (see [Always allow](#always-allow)).
 - An app outside the agent's scope or the task's allow-list returns `scope_denied`; a blocked app or a Deny rule returns `blocked_by_policy`.
@@ -290,7 +290,7 @@ Policy actions are tool calls in context:
 | --- | --- |
 | `commit` | A tap whose label matches the commit words (Send, Pay, Order, Place order, Checkout, Buy, Sell, Swap, Trade, Repay, Borrow, Stake, Book, Reserve, Confirm, Submit, Delete, Remove, Bin, Transfer, Post), in every supported UI language; text that only OCR reads (a web view) by the whole line and by its pieces; never a tab, which only moves between pages; for a button with no words of its own (an icon), what the app calls it: the resource id on Android, the accessibility identifier or SF Symbol name on iOS (`btn_send`, `sendButton`, `paperplane.fill`, `trash`), minus ids that name a state or a place (`send_status`, `payment_methods`) |
 | `payment` | A commit that moves money by itself (Pay, Buy, Sell, Swap, Trade, Repay, Borrow, Stake, Withdraw, Transfer, Deposit, 还款, 分期, 买入, 卖出, 赎回, 申购, 闪兑 and the like), or any commit on a screen that shows an amount, coins included (`0.5 ETH`, `1,200 USDC`). Convert, Exchange, Redeem and Claim count only next to an amount. A chat's send button (a label of only Send, 发送, 送信 and the like) on the row of the screen's one text field stays a commit when the amount is only in static text, as prices in the chat's history; an amount in its label or in any text field, a finance or store app, or no such composer keeps it a payment |
-| `send_message` | Enter, or `submit: true`, in an input of a messaging app |
+| `send_message` | Enter, or `submit: true`, in an input of a messaging app other than a search field, whose label or placeholder says that search is what it is for or whose resource id names search (see [Read-only](#policy-terms)): a search word elsewhere does not make a field one, neither in the message ("Did you find it?") nor in the channel or person the field names (Slack's "Message #find-a-job", "Message Findlay Smith"). Nor does where a field sits or a placeholder drawn over it (WeChat's search on iPhone): read-only may type into such a box, but Enter there counts as sending, so that a compose field with a text that names search lying over it never sends without asking |
 | `install_app` | Install, Get or Uninstall in an app store or the system's package dialog |
 | `open_url` | A tap on a link element that leaves the current app |
 | `call` | A tap on a call button, or a dialer showing a number |
@@ -323,7 +323,7 @@ Edits of `rules.yaml` and `apps.yaml` made by hand while Pinky runs take effect 
 
 - A floating panel that never takes focus shows the screenshot with the target highlighted, the agent's `intent`, the matched rule, the task and the agent. A system notification appears too; clicking it opens the panel.
 - Choices: Allow (once) and Deny, and under More options: Allow for this task, Always allow *payments* in *Dinely*, Take over, Deny with a note.
-- The timeout runs from when the panel opens: 60 s by default, then Deny. A tool call blocks for at most 45 s and then returns `approval_pending`; a decision made while no call is open is kept for the next call with that id until the timeout.
+- The timeout runs from when the panel opens: 60 s by default, then Deny. A tool call blocks for at most 45 s and then returns `approval_pending`; a decision made while no call is open is kept for the next call with that id until the timeout. An agent's first connection waits 5 minutes, and a handoff 15. The person's Allow of a first connection and their hand-back count without a call: an agent that ended its turn, as one in a chat does, gets them whenever it comes back ([mcp.md](mcp.md#approvals)).
 - While an approval is open, the device accepts no other action; `phone_observe` and `phone_wait_for` still work.
 - An `approval_id` is single-use and bound to the device, lease, tool and arguments; a call with other arguments is refused.
 - On approval the gateway re-checks the target's label and position and the screen text shown in the panel (status bar excluded). Any change returns `stale`, and nothing is done.
@@ -400,7 +400,7 @@ A lock in the data folder keeps a second gateway from starting. Nothing under `i
 2. **Policy.** Rules and the commit detector decide Allow, Ask or Deny.
 3. **Approval.** For Ask, the approval center holds the call until the person decides or the timeout denies.
 4. **Execute.** The driver performs the action on the long-lived device session.
-5. **Settle.** The gateway waits up to 3 s for the screen to stop changing: encoded frames shrink to idle size and accessibility events go quiet. An action's `settle_ms` lowers the limit, for screens that never stop moving (not for an action the person approved, allowed for the task or always allows). The rest of a wait that ended early (`settle_ms`, a cancelled call, an input that failed after it went out) is owed: the next action waits it out, or until the screen settles, before it reads the screen for step 2, so the policy never judges an action against a screen from before the previous one took effect.
+5. **Settle.** The gateway waits up to 3 s for the screen to stop changing: encoded frames keep one size, or a few sizes that come back in turn, or stop coming, and accessibility events go quiet. An action's `settle_ms` lowers the limit, for screens that never stop moving (not for an action the person approved, allowed for the task or always allows). After a tap or typing other than such an action, an iPhone over CoreDevice also ends the wait from 1.5 s on when the screen changes all the time, as a video does, and did so before the action (`settle: live`). The rest of a wait that ended early (`settle_ms`, `settle: live`, a cancelled call, an input that failed after it went out) is owed: the next action waits it out, or until the screen settles, before it reads the screen for step 2, so the policy never judges an action against a screen from before the previous one took effect.
 6. **Verify and observe.** A fresh screen is read and diffed against the last one.
 7. **Record.** The step, its before and after screenshots and any approval go to the history store.
 
@@ -454,18 +454,18 @@ Three backends sit behind the same interface; the gateway picks the best one the
 
 ### Locked phones
 
-A phone that locks mid-task stops the agent, so Pinky avoids the lock where it can and lets the person unlock from the computer where it cannot. Nothing here bypasses the lock screen: after a reboot, the first unlock always happens on the phone.
+A phone that locks mid-task stops the agent, so Pinky avoids the lock where it can and lets the person unlock from the computer where it cannot. Nothing here bypasses the lock screen, and the first unlock after a reboot is always the person's: on the phone, or on Android from the computer after they confirm it, never by an unlock window.
 
 | Approach | Platform | Phone stays untouched | Notes |
 | --- | --- | --- | --- |
 | Work on a virtual display | Android 13+ | Yes | scrcpy creates its displays with the always-unlocked flag ([source](https://github.com/Genymobile/scrcpy/blob/master/server/src/main/java/com/genymobile/scrcpy/video/NewDisplayCapture.java)), so apps there should keep running while the phone itself stays locked. Step 0 verifies it; if it holds, background mode moves to M1 |
 | Stay awake while plugged in, screen off | Android | Yes | scrcpy's stay-awake and screen-off options ([docs](https://github.com/Genymobile/scrcpy/blob/master/doc/device.md)); the phone never reaches the lock screen while connected and charging |
 | iPhone Mirroring backend | iOS 18+ with macOS 15+ | Yes | Apple keeps the iPhone locked during mirroring, and the person authenticates on the Mac ([Apple](https://support.apple.com/120421)) |
-| Unlock from the computer | Android; iOS if step 0 shows touches reach the passcode screen | Yes | The PIN is saved in the OS keychain and entered by the gateway after Touch ID or Windows Hello. Agents never see it, and only the person can allow an unlock: they confirm each unlock, or confirm once to open an unlock window for one phone of up to 24 hours (Unlock without asking), during which the gateway enters the PIN whenever an agent's step finds the phone locked. Every unlock is logged |
+| Unlock from the computer | Android; iOS if step 0 shows touches reach the passcode screen | Yes | The PIN is saved in the OS keychain and entered by the gateway after Touch ID or Windows Hello. Agents never see it, and only the person can allow an unlock: they confirm each unlock, or confirm once to open an unlock window for one phone of up to 24 hours (Unlock without asking), during which the gateway enters the PIN whenever an agent's step finds the phone locked, except for the phone's first unlock after it restarts, which the window leaves to the person. Every unlock is logged |
 | Extend Unlock with the computer as a trusted Bluetooth device | Android | After one unlock | Keeps the phone unlocked for up to 4 hours at a time ([Google](https://support.google.com/android/answer/9075927)) |
 | No lock screen | Any | Yes | Only for a spare phone used just for automation |
 
-When the phone is locked anyway, actions return `device_locked`; the agent calls `phone_handoff`, and the client shows the locked-phone screen. During an unlock window the gateway unlocks the phone and goes on with the action instead, and answers a `phone_handoff` that asks only for the unlock at once; the agent gets `device_locked` only when that unlock failed, which ends the window, or where the window does not apply, such as while an approval waits on the phone, for a watch-only agent or for a scheduled run.
+When the phone is locked anyway, actions return `device_locked`; the agent calls `phone_handoff`, and the client shows the locked-phone screen. During an unlock window the gateway unlocks the phone and goes on with the action instead, and answers a `phone_handoff` that asks only for the unlock at once; the agent gets `device_locked` only when that unlock failed, which ends the window, or where the window does not apply, such as while an approval waits on the phone, for a watch-only agent, for a scheduled run, or for the first unlock after the phone restarted.
 
 ### Screen model and OCR
 

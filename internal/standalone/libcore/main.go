@@ -84,7 +84,10 @@ func start(dataDir, pkg, companionSocket, coreSocket, version string, logw io.Wr
 		Claims:          local.NewClaims(app),
 		Shell:           sh,
 		BackgroundTouch: provider.BackgroundTouch,
-		Log:             log,
+		// Agents on the phone itself, such as Claude Code in Termux, once
+		// the person turns them on in Settings.
+		Agents: true,
+		Log:    log,
 	})
 	if err != nil {
 		sh.Close()

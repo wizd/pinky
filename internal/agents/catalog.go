@@ -55,6 +55,14 @@ func xdgConfig(e *Env) string {
 	return filepath.Join(e.Home, ".config")
 }
 
+// xdgData is ~/.local/share, or XDG_DATA_HOME.
+func xdgData(e *Env) string {
+	if x := e.getenv("XDG_DATA_HOME"); x != "" && filepath.IsAbs(x) {
+		return x
+	}
+	return filepath.Join(e.Home, ".local", "share")
+}
+
 func appData(e *Env) string {
 	if a := e.getenv("APPDATA"); a != "" {
 		return a

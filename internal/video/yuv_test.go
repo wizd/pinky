@@ -193,8 +193,8 @@ func TestConvertYUV(t *testing.T) {
 		{"bt709", driver.H264, 1, false, BT709},
 		{"bt709-software", driver.H264, 1, true, BT709},
 		{"bt2020-software", driver.H264, 9, true, BT2020},
-		{"ycgco", driver.H264, 8, false, BT709},
-		{"ycgco-software", driver.H264, 8, true, BT709},
+		{"ycgco", driver.H264, 8, false, BT601},
+		{"ycgco-software", driver.H264, 8, true, BT601},
 		{"hevc", driver.HEVC, 0, false, BT601},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -227,11 +227,100 @@ func TestConvertYUV(t *testing.T) {
 				other.Matrix = m
 				wrong := medianDiff(other.RGBA(), rgba)
 				t.Logf("decoder %q: %d levels from Convert's RGBA; %d in matrix %d", dec.Hardware(), got, wrong, m)
-				if got > 4 || wrong < got+5 {
+				if got > 2 || wrong < got+5 {
 					t.Errorf("the planes show %d levels from Convert's RGBA, and %d in matrix %d", got, wrong, m)
 				}
 			}
 		})
+	}
+}
+
+// Convert shows full color bars in their own colors, as the phone shows
+// them: a screenshot from the video must not be darker than the phone's
+// own, as fast-bilinear's shortcuts made it, and a stream tagged YCgCo, as
+// the Mi 10 Pro's encoder tags its BT.601 pictures, must not shift its
+// saturated colors, as reading it as BT.709 did (#261).
+func TestConvertColors(t *testing.T) {
+	needFFmpeg(t)
+	bars := [...][3]int{{255, 255, 255}, {255, 255, 0}, {0, 255, 255}, {0, 255, 0}, {255, 0, 255}, {255, 0, 0}, {0, 0, 255}, {0, 0, 0}}
+	for _, c := range []struct {
+		name     string
+		matrix   int // the stream's tag (H.273); 0 names none
+		software bool
+	}{
+		{"untagged", 0, false},
+		{"untagged-software", 0, true},
+		{"ycgco", 8, false},
+		{"ycgco-software", 8, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			s, err := StartTestStream(ctx, TestStreamOptions{Codec: driver.H264, Width: 360, Height: 800, FPS: 30, Source: "pal100bars", Matrix: c.matrix})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			dec := decodeOne(t, s, c.software, 5)
+			img := image.NewRGBA(image.Rect(0, 0, 360, 800))
+			if err := dec.Convert(img); err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range bars {
+				o := img.PixOffset(45*i+22, 400) // the middle of a bar 45 pixels wide
+				got := img.Pix[o : o+3]
+				for k := range 3 {
+					if d := int(got[k]) - want[k]; d < -2 || d > 2 {
+						t.Errorf("decoder %q: bar %d is %v, want %v", dec.Hardware(), i, got, want)
+						break
+					}
+				}
+			}
+		})
+	}
+}
+
+// ScaleNV12 keeps a picture's colors as it makes it smaller for a
+// recording: a stream tagged YCgCo, as the Mi 10 Pro's encoder tags its
+// BT.601 pictures, scales to the same samples as one that names no
+// matrix, not to samples converted from BT.709's (#261).
+func TestScaleNV12Colors(t *testing.T) {
+	needFFmpeg(t)
+	bars := [...][3]int{{255, 255, 255}, {255, 255, 0}, {0, 255, 255}, {0, 255, 0}, {255, 0, 255}, {255, 0, 0}, {0, 0, 255}, {0, 0, 0}}
+	for _, software := range []bool{false, true} {
+		var pics [2]*image.RGBA
+		for i, matrix := range []int{0, 8} {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			s, err := StartTestStream(ctx, TestStreamOptions{Codec: driver.H264, Width: 360, Height: 800, FPS: 30, Source: "pal100bars", Matrix: matrix})
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			dec := decodeOne(t, s, software, 5)
+			var y YUV
+			err = dec.ScaleNV12(&y, 180, 400)
+			s.Close()
+			cancel()
+			if err != nil {
+				t.Fatalf("software=%v, matrix %d: %v", software, matrix, err)
+			}
+			pics[i] = y.RGBA()
+			// Fast-bilinear scaling leaves the bars a few levels off; samples
+			// converted from BT.709's would leave red and green 20 or more.
+			for b, want := range bars {
+				o := pics[i].PixOffset(45*b/2+11, 200) // the middle of a bar 22.5 pixels wide
+				got := pics[i].Pix[o : o+3]
+				for k := range 3 {
+					if d := int(got[k]) - want[k]; d < -8 || d > 8 {
+						t.Errorf("software=%v, matrix %d: bar %d is %v, want %v", software, matrix, b, got, want)
+						break
+					}
+				}
+			}
+		}
+		if d := medianDiff(pics[0], pics[1]); d > 1 {
+			t.Errorf("software=%v: the YCgCo stream scales to %d levels from the untagged one", software, d)
+		}
 	}
 }
 

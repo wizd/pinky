@@ -267,8 +267,8 @@ func (a *app) handoffControls(c *mg.Context, n gateway.NeedView) {
 }
 
 // agentRequestControls answer an agent's first connection: what it may do,
-// then Deny or Approve. An agent that asked to only browse and read is
-// offered that first.
+// then Deny or Allow, the word the agent and the remote agents' setup use
+// too. An agent that asked to only browse and read is offered that first.
 func (a *app) agentRequestControls(c *mg.Context, n gateway.NeedView) {
 	p := pal(c)
 	scope := gateway.Scope{Mode: gateway.ScopeEverything}
@@ -292,7 +292,7 @@ func (a *app) agentRequestControls(c *mg.Context, n gateway.NeedView) {
 		if button(c, locales.NeedsDeny(), btnOpt{}).Clicked() {
 			a.decide(n, gateway.Deny, "")
 		}
-		ok := button(c, locales.NeedsApprove(), btnOpt{kind: btnPrimary}).Disabled(noApps)
+		ok := button(c, locales.NeedsAllow(), btnOpt{kind: btnPrimary}).Disabled(noApps)
 		if noApps {
 			ok.Tooltip(locales.NeedsApproveNoApps())
 		}
@@ -563,6 +563,11 @@ func (a *app) stepList(c *mg.Context, t gateway.TaskView, last int) {
 						}
 					})
 					mg.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+						// The passages of Pinky's reply the person's message
+						// quoted, above it.
+						for _, q := range s.Quotes {
+							quoteText(c, q, fsCaption, 3).Margin(0, 0, 2, 0)
+						}
 						tx := mg.Text(c, text).FontSize(fsSmall).LineHeight(1.45)
 						switch kind {
 						case stepWait:

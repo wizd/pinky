@@ -15,8 +15,10 @@ import (
 // action and its reads in a field test (2026-11-10).
 //
 // The budget is a value on the call's context, not a deadline: it bounds
-// what the gateway waits for (reads, settling, approvals, phone_batch
-// steps), never an input the phone is already performing.
+// what the gateway waits for (reads, screenshots, settling, approvals,
+// phone_batch steps), never an input the phone is already performing. A
+// screenshot is a read: it gets a deadline that leaves time for the read
+// that checks it, and none is taken without that time (shotBefore).
 
 type budgetKey struct{}
 
@@ -88,6 +90,18 @@ func outOfTimeAfterAction(budget time.Duration) *Result {
 func outOfTimeBeforeAction(budget time.Duration) *Result {
 	return &Result{Error: ErrInternal, outOfTime: true, Message: fmt.Sprintf(
 		"The phone answered too slowly: the screen could not be read within the call's %s. Nothing was done. Try again; if this keeps happening, observe first or use fewer steps per phone_batch.", human(budget))}
+}
+
+// noShotTimeMessage tells an agent that phone_observe has no screenshot for
+// it, as the phone answered too slowly for one and the read that checks it
+// within the call's budget (errShotTooSlow); waited says the call waited
+// for the screen to change first (wait_ms), which left less time for it.
+func noShotTimeMessage(budget time.Duration, waited bool) string {
+	msg := fmt.Sprintf("No screenshot: the phone answered too slowly to take one within the call's %s.", human(budget))
+	if waited {
+		return msg + " Observe again without wait_ms to get one."
+	}
+	return msg + " Observe again to get one."
 }
 
 // busyOutOfTime is the result of a call whose budget ran out while another

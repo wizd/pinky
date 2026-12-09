@@ -81,7 +81,8 @@ func (w *wdaIdle) watch(done <-chan struct{}) {
 
 // AgentWorking implements driver.WorkWatcher. The gateway calls it once the
 // device is open, which is when idle checks start: by then the provider
-// has said whose runner it is (leftover).
+// has said whose runner it is (leftover). An agent that starts working
+// has the phone's language read again (ocr.Phone).
 func (d *WDADevice) AgentWorking(on bool) {
 	w := &d.idle
 	w.working.Store(on)
@@ -89,6 +90,7 @@ func (d *WDADevice) AgentWorking(on bool) {
 		w.mu.Lock()
 		w.usedAt = time.Now()
 		w.mu.Unlock()
+		d.lang.Refresh()
 	}
 	if w.done != nil {
 		w.loop.Do(func() { go d.restLoop() })

@@ -26,7 +26,8 @@ type fakePilot struct {
 	stopped []string
 	status  map[string]pilot.Status
 	seq     int
-	cont    []string // the texts Continue was given
+	cont    []string   // the texts Continue was given
+	quotes  [][]string // the quotes it was given with each of them
 	mem     *pilot.Memories
 }
 
@@ -163,6 +164,10 @@ func (f *fakePilot) Edit(device, id, text string) error {
 func (f *fakePilot) Withdraw(device, id string) error { return f.Edit(device, id, "") }
 
 func (f *fakePilot) Continue(device, text string) error {
+	return f.ContinueQuoting(device, text, nil)
+}
+
+func (f *fakePilot) ContinueQuoting(device, text string, quotes []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s, ok := f.status[device]
@@ -170,10 +175,27 @@ func (f *fakePilot) Continue(device, text string) error {
 		return pilot.ErrCannotContinue
 	}
 	f.cont = append(f.cont, text)
+	f.quotes = append(f.quotes, slices.Clone(quotes))
 	s.Ended, s.End, s.Continuable, s.Pending = time.Time{}, "", false, nil
 	s.Continues++
 	f.status[device] = s
 	return nil
+}
+
+// end ends the phone's task as the model does, with summary as its reply.
+func (f *fakePilot) end(device string, end pilot.End, summary string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.status[device]
+	s.Ended, s.End, s.Continuable, s.Summary = time.Now(), end, true, summary
+	f.status[device] = s
+}
+
+// continued are the texts Continue was given and the quotes with each.
+func (f *fakePilot) continued() ([]string, [][]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.cont), slices.Clone(f.quotes)
 }
 
 func (f *fakePilot) stops() []string {
@@ -425,6 +447,14 @@ func TestCheckText(t *testing.T) {
 		{pilot.CheckResult{Problem: pilot.CheckToolsAPI, Status: 400, Detail: said},
 			"The service lets this model use tools only through OpenAI's Responses API, or with its reasoning turned off, and this address has no Responses API. Choose another model, or an address that offers the Responses API.",
 			"HTTP 400 · " + said},
+		// A refused request is not a refused key: the same key may work
+		// from another region, or for another model.
+		{pilot.CheckResult{Problem: pilot.CheckForbidden, Status: 403, Detail: "Access denied | api.example.com used Cloudflare to restrict access"},
+			"The service refused the request. Check that this key may use this model, and that the service takes requests from your region and network: some services don't serve every country.",
+			"HTTP 403 · Access denied | api.example.com used Cloudflare to restrict access"},
+		{pilot.CheckResult{Problem: pilot.CheckBadKey, Status: 401, Detail: "Invalid API key"},
+			"The service didn't accept the API key. Check that it is a key of this service.",
+			"HTTP 401 · Invalid API key"},
 	} {
 		if got := checkText(c.r); got != c.text {
 			t.Errorf("%+v: %q", c.r, got)
@@ -540,6 +570,269 @@ func TestAskPinkySteerAndContinue(t *testing.T) {
 	if len(fp.cont) != 1 || fp.cont[0] != "Now the green one" {
 		t.Fatalf("continued with %q", fp.cont)
 	}
+}
+
+// TestAskPinkyQuote: on a task that ended, the menu of Pinky's reply has
+// Quote, which needs a selection, before Copy and Select All. The passages
+// it quotes wait above Continue's field, each with a button that takes it
+// out, and go with Continue, even without words; Continue, Dismiss and
+// another task drop them. Pinky's own words about a limit or an error offer
+// no Quote, and neither does a runner that takes no quotes.
+func TestAskPinkyQuote(t *testing.T) {
+	ta, fp, tt := newAskApp(t, true, true)
+	id := ta.devices[0].Info.ID
+	frameUntil(t, ta, tt, "Start")
+	const reply = "Battery at 82%, charging. Low Power Mode is off."
+	ended := func(end pilot.End, shown string) {
+		t.Helper()
+		if err := fp.Start(ta.settings.PilotConfig(), id, "Check the battery level"); err != nil {
+			t.Fatal(err)
+		}
+		fp.end(id, end, reply)
+		frameUntil(t, ta, tt, shown)
+	}
+	menuOn := func(s string) []string {
+		t.Helper()
+		if err := tt.RightClick(s); err != nil {
+			t.Fatal(err)
+		}
+		return tt.Menu()
+	}
+	quote := func() {
+		t.Helper()
+		if m := menuOn(reply); len(m) == 0 || m[0] != "Quote" {
+			t.Fatalf("menu %q", m)
+		}
+		if err := tt.ChooseMenuItem("Quote"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	selectAll := func() {
+		t.Helper()
+		if m := menuOn(reply); len(m) == 0 {
+			t.Fatal("no menu on the reply")
+		}
+		if err := tt.ChooseMenuItem("Select All"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	quoted := func() []string {
+		var out []string
+		for _, s := range tt.Texts() {
+			if q, ok := strings.CutPrefix(s, "Quoted from Pinky's reply: "); ok {
+				out = append(out, q)
+			}
+		}
+		return out
+	}
+	ended(pilot.Done, reply)
+
+	// Without a selection, Quote is there but cannot be chosen.
+	if m := menuOn(reply); !slices.Equal(m, []string{"Quote", "-", "Copy", "-", "Select All"}) {
+		t.Fatalf("menu %q", m)
+	}
+	if err := tt.ChooseMenuItem("Quote"); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("Quote without a selection: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Select All"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	// Quote takes what is selected above the field, which takes the focus
+	// for the words that go with it.
+	quote()
+	if q := quoted(); !slices.Equal(q, []string{reply}) {
+		t.Fatalf("quoted %q", q)
+	}
+	if !tt.Focused("Next message for Pinky") {
+		t.Error("Continue's field is not focused after Quote")
+	}
+	if _, ok := tt.Access("Remove quote “" + reply + "”"); !ok {
+		t.Errorf("no Remove quote button for %q", reply)
+	}
+
+	// A passage dragged over is another quote; the same passage again is not.
+	r, ok := tt.Find(reply)
+	if !ok {
+		t.Fatalf("no reply in %q", tt.Texts())
+	}
+	y := r.Y + 6
+	tt.Press(r.X+1, y)
+	tt.Move(r.X+r.W/3, y)
+	tt.Release(r.X+r.W/3, y)
+	tt.Frame()
+	tt.RightClickAt(r.X+4, y) // in the selection, which stays
+	if err := tt.ChooseMenuItem("Quote"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	q := quoted()
+	if len(q) != 2 || q[0] != reply || q[1] == "" || q[1] == reply || !strings.HasPrefix(reply, q[1]) {
+		t.Fatalf("quoted %q after a drag", q)
+	}
+	part := q[1]
+	selectAll()
+	quote()
+	if q := quoted(); !slices.Equal(q, []string{reply, part}) {
+		t.Fatalf("quoted %q after the reply again", q)
+	}
+
+	// Its button takes a passage out.
+	if err := tt.Click("Remove quote “" + part + "”"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if q := quoted(); !slices.Equal(q, []string{reply}) {
+		t.Fatalf("quoted %q after Remove", q)
+	}
+
+	// Continue goes on with the quotes alone, and drops them.
+	if b, ok := tt.Access("Continue"); !ok || b.Disabled {
+		t.Fatalf("Continue with a quote and no words: %+v, %v", b, ok)
+	}
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatal(err)
+	}
+	frameUntil(t, ta, tt, "Pinky is working on it")
+	if texts, quotes := fp.continued(); !slices.Equal(texts, []string{""}) || len(quotes) != 1 || !slices.Equal(quotes[0], []string{reply}) {
+		t.Fatalf("continued with %q and %q", texts, quotes)
+	}
+	if len(ta.ask.quoted.quotes) != 0 {
+		t.Fatalf("quotes after Continue: %q", ta.ask.quoted.quotes)
+	}
+
+	// With words, Continue takes both.
+	fp.end(id, pilot.Done, reply)
+	frameUntil(t, ta, tt, reply)
+	if len(quoted()) != 0 {
+		t.Fatalf("a new reply shows the last one's quotes: %q", quoted())
+	}
+	selectAll()
+	quote()
+	tt.Type("Is that enough for today?")
+	tt.Frame()
+	if err := tt.Click("Continue"); err != nil {
+		t.Fatal(err)
+	}
+	frameUntil(t, ta, tt, "Pinky is working on it")
+	if texts, quotes := fp.continued(); len(texts) != 2 || texts[1] != "Is that enough for today?" || !slices.Equal(quotes[1], []string{reply}) {
+		t.Fatalf("continued with %q and %q", texts, quotes)
+	}
+
+	// Dismiss drops them, and so does another task, from wherever it starts.
+	selectAndQuote := func() {
+		t.Helper()
+		selectAll()
+		quote()
+		if len(quoted()) != 1 {
+			t.Fatalf("quoted %q", quoted())
+		}
+	}
+	fp.end(id, pilot.Done, reply)
+	frameUntil(t, ta, tt, reply)
+	selectAndQuote()
+	if err := tt.Click("Dismiss"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(ta.ask.quoted.quotes) != 0 {
+		t.Fatalf("quotes after Dismiss: %q", ta.ask.quoted.quotes)
+	}
+	ended(pilot.Failed, reply)
+	selectAndQuote()
+	if err := fp.Start(ta.settings.PilotConfig(), id, "Check the storage"); err != nil {
+		t.Fatal(err)
+	}
+	fp.end(id, pilot.Done, reply)
+	frameUntil(t, ta, tt, reply)
+	if len(quoted()) != 0 || len(ta.ask.quoted.quotes) != 0 {
+		t.Fatalf("another task shows the last one's quotes: %q", quoted())
+	}
+	selectAndQuote()
+	if err := tt.Click("Task for Pinky"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("Check the storage")
+	tt.Frame()
+	if err := tt.Click("Start"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(ta.ask.quoted.quotes) != 0 {
+		t.Fatalf("quotes after Start: %q", ta.ask.quoted.quotes)
+	}
+
+	// Pinky's own words about a limit or an error are no reply to quote.
+	for _, c := range []struct {
+		end   pilot.End
+		shown string
+	}{
+		{pilot.StepLimit, locales.AskLimitSteps(ta.settings.PilotConfig().MaxSteps)},
+		{pilot.Error, reply},
+	} {
+		ended(c.end, c.shown)
+		if m := menuOn(c.shown); slices.Contains(m, "Quote") {
+			t.Errorf("%s: menu %q", c.end, m)
+		}
+		tt.CloseMenu()
+	}
+
+	// Nor is a reply when the runner takes no quotes.
+	ta.app.opt.Pilot = struct{ Pilot }{fp}
+	ended(pilot.Done, reply)
+	if m := menuOn(reply); slices.Contains(m, "Quote") {
+		t.Errorf("menu %q without PilotQuoting", m)
+	}
+	tt.CloseMenu()
+}
+
+// TestQuotedStep: the step of a message that quoted Pinky's reply shows the
+// passages above the message, on the task card, in Activity and in Watch
+// replay; a message of quotes alone says the person quoted the reply.
+func TestQuotedStep(t *testing.T) {
+	ta := newTestApp(t, fakeapi.OnePhone)
+	const q1, q2 = "Battery at 82%, charging.", "Low Power Mode is off."
+	tv := gateway.TaskView{ID: "t1", Title: "Check the battery level", State: gateway.TaskDone, Agent: "Pinky",
+		Started: time.Now().Add(-time.Minute), Steps: []gateway.StepView{
+			{Index: 1, Tool: "phone_observe", Text: "Looked at the screen", Status: "settled"},
+			{Index: 2, Tool: gateway.PersonStep, Text: "You said: “Is that enough?”", Status: "settled", Quotes: []string{q1}},
+			{Index: 3, Tool: gateway.PersonStep, Text: "You quoted Pinky's reply", Status: "settled", Quotes: []string{q1, q2}},
+		}}
+	above := func(t *testing.T, tt *mg.Tester, quote, text string) {
+		t.Helper()
+		qr, ok := tt.Find("Quoted from Pinky's reply: " + quote)
+		tr, ok2 := tt.Find(text)
+		if !ok || !ok2 {
+			t.Fatalf("no %q or %q in %q", quote, text, tt.Texts())
+		}
+		if qr.Y+qr.H > tr.Y+1 {
+			t.Errorf("the quote %q (%v) is not above %q (%v)", quote, qr, text, tr)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		view func(c *mg.Context)
+	}{
+		{"the task card", func(c *mg.Context) { ta.stepList(c, tv, 10) }},
+		{"Activity", func(c *mg.Context) { ta.activityDetail(c, tv) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tt := mg.NewTester(c.view, 900, 900)
+			tt.Frame()
+			above(t, tt, q1, "You said: “Is that enough?”")
+			above(t, tt, q2, "You quoted Pinky's reply")
+			if n := strings.Count(strings.Join(tt.Texts(), "\n"), "Quoted from Pinky's reply: "+q1); n != 2 {
+				t.Errorf("%q quoted %d times, want 2: %q", q1, n, tt.Texts())
+			}
+		})
+	}
+	ta.act.at = 1
+	tt := mg.NewTester(func(c *mg.Context) { ta.replayView(c, tv) }, 900, 900)
+	tt.Frame()
+	above(t, tt, q1, "You said: “Is that enough?”")
 }
 
 // checkingPilot is fakePilot that checks models and counts usage, as

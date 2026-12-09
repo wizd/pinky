@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const testSkill = "---\nname: pinky\ndescription: Use the phone.\n---\n\n# Pinky\n"
@@ -758,5 +759,18 @@ func TestRefreshedSkillIsConnected(t *testing.T) {
 	}
 	if st := ts.status(t, "cursor"); st.State != Connected {
 		t.Errorf("after the refresh: %+v", st)
+	}
+}
+
+// What a failed command printed goes into its error cut on a character.
+func TestAFailedCommandsOutputKeepsWholeCharacters(t *testing.T) {
+	for _, pad := range []string{"", "a", "ab"} {
+		e := &Env{Run: func(context.Context, string, ...string) ([]byte, error) {
+			return []byte(pad + strings.Repeat("中", 200)), errors.New("exit status 1")
+		}}
+		err := (&cli{name: "claude"}).run(context.Background(), e, "claude", []string{"mcp", "add"})
+		if err == nil || !utf8.ValidString(err.Error()) {
+			t.Errorf("the error ends in half a character: %v", err)
+		}
 	}
 }

@@ -231,6 +231,72 @@ func TestConvertMergeLimits(t *testing.T) {
 	}
 }
 
+// coverFixture is like a dump of CoverActivity in Pinky's input test app
+// (android/inputtest) on Android 17, its list scrolled down 400 pixels: rows
+// 11 and 12 lie under the floating Add button, and row 15 under the bottom
+// bar with Draft and Post (GitHub issue #267). Unlike the companion's tree,
+// the dump holds the views that are not important for accessibility, such
+// as the bar's own, and from Android 16 on each node's drawing-order.
+const coverFixture = `<hierarchy rotation="0">
+<node class="android.widget.FrameLayout" package="app.pinky.inputtest" bounds="[0,0][1080,2400]" drawing-order="0">
+ <node class="android.widget.FrameLayout" package="app.pinky.inputtest" bounds="[0,128][1080,2337]" drawing-order="1">
+  <node text="Add" resource-id="app.pinky.inputtest:id/fab" class="android.widget.Button" package="app.pinky.inputtest" clickable="true" focusable="true" bounds="[414,1560][666,1812]" drawing-order="4" />
+  <node resource-id="app.pinky.inputtest:id/list" class="android.widget.ScrollView" package="app.pinky.inputtest" focusable="true" scrollable="true" bounds="[0,254][1080,2337]" drawing-order="1">
+   <node resource-id="app.pinky.inputtest:id/rows" class="android.widget.LinearLayout" package="app.pinky.inputtest" bounds="[0,254][1080,2337]" drawing-order="1">
+    <node text="Row 10" class="android.widget.TextView" package="app.pinky.inputtest" clickable="true" bounds="[0,1366][1080,1534]" drawing-order="10" />
+    <node text="Row 11" class="android.widget.TextView" package="app.pinky.inputtest" clickable="true" bounds="[0,1534][1080,1702]" drawing-order="11" />
+    <node text="Row 12" class="android.widget.TextView" package="app.pinky.inputtest" clickable="true" bounds="[0,1702][1080,1870]" drawing-order="12" />
+    <node text="Row 13" class="android.widget.TextView" package="app.pinky.inputtest" clickable="true" bounds="[0,1870][1080,2038]" drawing-order="13" />
+    <node text="Row 14" class="android.widget.TextView" package="app.pinky.inputtest" clickable="true" bounds="[0,2038][1080,2206]" drawing-order="14" />
+    <node text="Row 15" class="android.widget.TextView" package="app.pinky.inputtest" clickable="true" bounds="[0,2206][1080,2337]" drawing-order="15" />
+   </node>
+  </node>
+  <node text="last: none" resource-id="app.pinky.inputtest:id/last" class="android.widget.TextView" package="app.pinky.inputtest" bounds="[0,128][1080,254]" drawing-order="2" />
+  <node resource-id="app.pinky.inputtest:id/bar" class="android.widget.LinearLayout" package="app.pinky.inputtest" bounds="[0,2148][1080,2337]" drawing-order="3">
+   <node text="Draft" resource-id="app.pinky.inputtest:id/draft" class="android.widget.Button" package="app.pinky.inputtest" clickable="true" focusable="true" bounds="[21,2169][367,2316]" drawing-order="1" />
+   <node text="Post" resource-id="app.pinky.inputtest:id/post" class="android.widget.Button" package="app.pinky.inputtest" clickable="true" focusable="true" bounds="[367,2169][1059,2316]" drawing-order="3" />
+  </node>
+ </node>
+</node>
+</hierarchy>`
+
+func TestConvertBarsOverLists(t *testing.T) {
+	tree, err := parseUIDump([]byte(coverFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fab := tree.Roots[0].Children[0].Children[0]; fab.DrawingOrder != 4 {
+		t.Fatalf("drawing order %d, want 4", fab.DrawingOrder)
+	}
+	got := strings.Join(lines(convertTree(tree, 1080, 2400)), "\n")
+	want := strings.Join([]string{
+		`[0] button "Add" @540,1686`,
+		`[0] list "list" @540,1295 scrollable`,
+		`[0] button "Row 10" @540,1450`,
+		`[0] button "Row 11" @207,1618`, // left of Add
+		`[0] button "Row 12" @207,1786`,
+		`[0] button "Row 13" @540,1954`,
+		`[0] button "Row 14" @540,2122`, // its middle lies above the bar
+		// Row 15 lies under the bar.
+		`[0] text "last: none" @540,191`,
+		`[0] button "Draft" @194,2242`,
+		`[0] button "Post" @713,2242`,
+	}, "\n")
+	if got != want {
+		t.Errorf("elements:\n%s\nwant:\n%s", got, want)
+	}
+
+	// A dump without drawing-order, as before Android 16, says nothing of
+	// what lies on top: every row keeps its whole bounds.
+	tree, _ = parseUIDump([]byte(strings.NewReplacer(` drawing-order="`, ` index="`).Replace(coverFixture)))
+	got = strings.Join(lines(convertTree(tree, 1080, 2400)), "\n")
+	for _, w := range []string{`"Row 11" @540,1618`, `"Row 12" @540,1786`, `"Row 15" @540,2271`} {
+		if !strings.Contains(got, w) {
+			t.Errorf("no %s in\n%s", w, got)
+		}
+	}
+}
+
 func TestRefsStayStable(t *testing.T) {
 	// The same screen observed twice gets the same refs, since paths carry
 	// no sibling indices.

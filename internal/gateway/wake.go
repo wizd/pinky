@@ -234,13 +234,14 @@ func asksNothing(c string) bool {
 func (g *Gateway) answerUnlockHandoffs(d *device) {
 	g.mu.Lock()
 	var ids []string
-	if !d.locked && d.lease != nil {
-		ids = d.lease.unlockHandoffs
-		d.lease.unlockHandoffs = nil
+	l := d.lease
+	if !d.locked && l != nil {
+		ids = l.unlockHandoffs
+		l.unlockHandoffs = nil
 	}
 	g.mu.Unlock()
 	for _, id := range ids {
-		_ = g.approvals.Decide(id, approval.AllowOnce, "The phone was unlocked.")
+		_ = g.answerHandoff(l, id, approval.AllowOnce, "The phone was unlocked.")
 	}
 }
 
@@ -250,13 +251,14 @@ func (g *Gateway) answerUnlockHandoffs(d *device) {
 func (g *Gateway) readyNow(d *device) {
 	g.mu.Lock()
 	var ids []string
-	if d.online && d.lease != nil {
-		ids = d.lease.readyHandoffs
-		d.lease.readyHandoffs = nil
+	l := d.lease
+	if d.online && l != nil {
+		ids = l.readyHandoffs
+		l.readyHandoffs = nil
 	}
 	g.mu.Unlock()
 	for _, id := range ids {
-		_ = g.approvals.Decide(id, approval.AllowOnce, "The phone is ready.")
+		_ = g.answerHandoff(l, id, approval.AllowOnce, "The phone is ready.")
 	}
 }
 

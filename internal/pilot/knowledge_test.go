@@ -377,6 +377,50 @@ func TestContinueWithNotes(t *testing.T) {
 	}
 }
 
+// The passages of Pinky's reply the person quoted to continue a task are
+// Pinky's words, not theirs: a said note can neither quote them nor take
+// its numbers from them, while the words the person wrote with them count.
+func TestQuotesAreNotSaid(t *testing.T) {
+	h := newHarness(t)
+	mem, _ := OpenMemories("")
+	h.r.opt.Memories = mem
+	h.api.turns = []func(string, *http.Request) any{
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("f1", finishName, map[string]any{"outcome": "done",
+				"summary": "Battery at 12%, charging slowly with the travel adapter."}))
+		},
+		func(string, *http.Request) any {
+			return message("tool_use", 1000,
+				use("r1", rememberName, map[string]any{"kind": "said", "text": "Charges with the travel adapter", "quote": "charging slowly with the travel adapter"}),
+				use("r2", rememberName, map[string]any{"kind": "said", "text": "Wants the fast charger below 12%", "quote": "always use the fast charger"}),
+				use("r3", rememberName, map[string]any{"kind": "said", "text": "Wants the fast charger", "quote": "always use the fast charger"}))
+		},
+		func(string, *http.Request) any {
+			return message("tool_use", 1000, use("f2", finishName, map[string]any{"outcome": "done", "summary": "Noted."}))
+		},
+	}
+	if st := h.run(t, Config{}, "Check the battery"); st.End != Done {
+		t.Fatalf("status: %+v", st)
+	}
+	quotes := []string{"charging slowly with the travel adapter", "Battery at 12%"}
+	if err := h.r.ContinueQuoting("pixel", "Always use the fast charger", quotes); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.wait(t); st.End != Done || len(st.Suggested) != 1 || st.Suggested[0].Text != "Wants the fast charger" {
+		t.Fatalf("status: %+v", st)
+	}
+	results := toolResults(h)
+	for id, want := range map[string]string{
+		"r1": "error: refused\nA said note needs the person's own words",
+		"r2": "error: refused\nThe note has numbers the person did not write",
+		"r3": "settled\nSuggested.",
+	} {
+		if !strings.HasPrefix(results[id], want) {
+			t.Errorf("%s: %q, want %q…", id, results[id], want)
+		}
+	}
+}
+
 // A task an agent hands Pinky reads the person's notes and gets guides
 // like any other, but only the person's own messages are their words, and
 // the suggestions are for the person in Pinky, never for the agent.

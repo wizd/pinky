@@ -104,6 +104,9 @@ func (p *prep) prepareDrag(a Action, cur *screen.Screen, platform driver.Platfor
 		p.target, from = e, tapPoint(cur, t, platform)
 	} else {
 		from = *a.From
+		if res := onATMenu(cur, from); res != nil {
+			return res
+		}
 		p.target = hitTest(cur, from)
 	}
 	g := a.dragGesture(from)

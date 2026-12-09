@@ -19,6 +19,13 @@ func composer(text string) screen.Element {
 		Bounds: screen.Rect{X: 40, Y: 2200, W: 800, H: 120}}
 }
 
+// hinted is a field that holds text, with the hint its text stands in
+// place of.
+func hinted(e screen.Element, hint string) screen.Element {
+	e.Hint = hint
+	return e
+}
+
 func sendButton(label string) screen.Element {
 	return screen.Element{Ref: 1, Role: screen.RoleButton, Label: label, Bounds: screen.Rect{X: 860, Y: 2210, W: 180, H: 100}}
 }
@@ -44,6 +51,10 @@ func TestChatSendIsNoPayment(t *testing.T) {
 		{"a search box at the top", tapOn(wechat, sendButton("Send"), text("$12", 900), composer("ok"),
 			screen.Element{Role: screen.RoleInput, Label: "Search", States: []string{screen.StateEditable},
 				Bounds: screen.Rect{X: 40, Y: 100, W: 1000, H: 100}})},
+		// A channel's name with a search word in it leaves its compose
+		// field the composer.
+		{"Slack, a channel that names search", tapOn(slack, sendButton("Send"), text("Pays $120k, remote", 900),
+			hinted(composer("Applied!"), "Message #find-a-job"))},
 	}
 	for _, c := range cases {
 		v := Default().Evaluate(c.in)

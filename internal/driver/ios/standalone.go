@@ -60,6 +60,7 @@ func OpenOverTunnel(ctx context.Context, info driver.Info, conn io.ReadWriteClos
 	time.AfterFunc(rsdLinger, l.closeRSD)
 
 	d := &Device{info: info, l: l, log: logTo(log), done: make(chan struct{}), two: twoScreens(info.Model)}
+	raxLogTo(info.ID, log)
 	if err := d.readDisplays(ctx); err != nil {
 		l.Close()
 		return nil, err

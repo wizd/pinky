@@ -51,8 +51,8 @@ func (d *Device) screenshotPNG(ctx context.Context) ([]byte, error) {
 		uid = d.scr.UniqueID
 	}
 	d.mu.Unlock()
-	d.svcMu.Lock()
-	defer d.svcMu.Unlock()
+	d.shotMu.Lock()
+	defer d.shotMu.Unlock()
 	if uid != "" && !d.shotUIDOff {
 		// A phone with several displays: the instruments service takes the
 		// main display, which may be the one folded away; the capture
@@ -151,7 +151,7 @@ func (s *instShot) take(ctx context.Context) ([]byte, error) {
 func (s *instShot) Close() { s.conn.Close() }
 
 // instrumentsShot uses the instruments screenshot channel. Callers hold
-// svcMu.
+// shotMu.
 func (d *Device) instrumentsShot(ctx context.Context) ([]byte, error) {
 	limit, _ := shotTimeouts(d.info.Connection)
 	if d.inst == nil {
@@ -202,7 +202,7 @@ func (d *Device) instrumentsShot(ctx context.Context) ([]byte, error) {
 	return b, nil
 }
 
-// captureShot uses CoreDevice's screen capture service. Callers hold svcMu.
+// captureShot uses CoreDevice's screen capture service. Callers hold shotMu.
 func (d *Device) captureShot(ctx context.Context) ([]byte, error) {
 	return d.captureShotOf(ctx, "")
 }
@@ -210,7 +210,7 @@ func (d *Device) captureShot(ctx context.Context) ([]byte, error) {
 // captureShotOf takes a screenshot of the display with the uniqueId uid
 // ("": the main display) with CoreDevice's screen capture service, whose
 // key for it is displayUniqueID (go-ios's ScreenshotOptions). Callers hold
-// svcMu.
+// shotMu.
 func (d *Device) captureShotOf(ctx context.Context, uid string) ([]byte, error) {
 	in := map[string]any{"requestedFormat": "png"}
 	if uid != "" {

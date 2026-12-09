@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DIYgod/pinky/internal/driver"
 	"github.com/DIYgod/pinky/internal/gateway"
@@ -46,7 +47,8 @@ func TestDevicesJSONPhones(t *testing.T) {
 
 // TestDevicesStatus: without a gateway, a phone that waits for a step
 // needs setup, as the gateway lists it; the STATUS column says the
-// driver's detail once, also when the gateway's line already ends with it.
+// driver's detail once, also when the gateway's line already ends with it,
+// and when Pinky last had an offline phone that has no detail.
 func TestDevicesStatus(t *testing.T) {
 	allow := "Unlock the phone and allow USB debugging for this computer."
 	for _, c := range []struct {
@@ -71,6 +73,11 @@ func TestDevicesStatus(t *testing.T) {
 	}{
 		{gateway.DeviceView{Info: driver.Info{State: driver.StateOffline, Detail: "Unplugged"}, Status: gateway.DeviceOffline, StatusLine: "Offline · Unplugged"}, "Offline · Unplugged"},
 		{gateway.DeviceView{Info: driver.Info{State: driver.StateOffline}, Status: gateway.DeviceOffline, StatusLine: "Offline"}, "Offline"},
+		// A phone Pinky had before: when it last had it (gateway seen.go).
+		{gateway.DeviceView{Info: driver.Info{State: driver.StateOffline}, Status: gateway.DeviceOffline, StatusLine: "Offline",
+			LastSeen: time.Date(2026, 12, 4, 16, 54, 0, 0, time.Local)}, "Offline · last connected Dec 4 16:54"},
+		{gateway.DeviceView{Info: driver.Info{State: driver.StateOffline}, Status: gateway.DeviceOffline, StatusLine: "Paused",
+			LastSeen: time.Date(2026, 12, 4, 16, 54, 0, 0, time.Local), Paused: true}, "Paused"},
 		{gateway.DeviceView{Info: driver.Info{State: driver.StateUnauthorized, Detail: allow}, Status: gateway.DeviceNeedsSetup, StatusLine: "Needs setup"}, "Needs setup · " + allow},
 		{gateway.DeviceView{Info: driver.Info{State: driver.StateOnline}, Status: gateway.DeviceIdle, StatusLine: "Idle"}, "Idle"},
 	} {

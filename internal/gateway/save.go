@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
-	"image/png"
 	"io"
 	"os"
 	"path"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/DIYgod/pinky/internal/approval"
+	"github.com/DIYgod/pinky/internal/pngsrgb"
 	"github.com/DIYgod/pinky/internal/screen"
 )
 
@@ -106,10 +106,11 @@ func saveFile(dir, rel string, write func(io.Writer) error) (f SavedFile, replac
 }
 
 // saveShot saves a screenshot the agent may see as rel in the phone's
-// folder, at full resolution: a PNG, or a JPEG for a .jpg name. It adds the
-// step that says so to the task, and returns the message for the agent.
+// folder, at full resolution: a PNG marked as sRGB, as the phones mark
+// their own, or a JPEG for a .jpg name. It adds the step that says so to
+// the task, and returns the message for the agent.
 func (g *Gateway) saveShot(l *lease, rel string, img image.Image) (SavedFile, string, error) {
-	enc := func(w io.Writer) error { return png.Encode(w, img) }
+	enc := func(w io.Writer) error { return pngsrgb.Encode(w, img) }
 	if ext := strings.ToLower(path.Ext(rel)); ext == ".jpg" || ext == ".jpeg" {
 		enc = func(w io.Writer) error { return jpeg.Encode(w, img, &jpeg.Options{Quality: 92}) }
 	}

@@ -37,6 +37,9 @@ func StatusLine(res *gateway.Result) string {
 	} else {
 		parts = append(parts, string(res.Status))
 	}
+	if res.Skipped {
+		parts = append(parts, "skipped")
+	}
 	if res.DeviceName != "" && !res.IsError() {
 		parts = append(parts, res.DeviceName)
 	}

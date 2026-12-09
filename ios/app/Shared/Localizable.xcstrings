@@ -3684,6 +3684,23 @@
         }
       }
     },
+    "The service refused the request. Check that this key may use this model, and that the service takes requests from your region and network: some services don't serve every country." : {
+      "comment" : "A check of the model: the service answered HTTP 403: the key may not be allowed to use the model, or the service may not take requests from the person's country, region or network",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サービスがリクエストを拒否しました。このキーでこのモデルを使えるか、サービスがお住まいの地域やネットワークからのリクエストを受け付けているかを確認してください。国や地域によっては使えないサービスもあります。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务拒绝了这个请求。请检查这个密钥能否使用这个模型，以及服务是否接受来自你所在地区和网络的请求：有些服务并不对所有国家和地区开放。"
+          }
+        }
+      }
+    },
     "The service said: %@" : {
       "comment" : "Under a failed check: the service's own words",
       "localizations" : {

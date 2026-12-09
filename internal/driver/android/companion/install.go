@@ -60,7 +60,14 @@ var (
 	versionNameRE = regexp.MustCompile(`(?m)^\s*versionName=(\S+)`)
 	versionCodeRE = regexp.MustCompile(`(?m)\bversionCode=(\d+)`)
 	// "signatures=PackageSignatures{97e501d version:2, signatures:[dd80ed25], past signatures:[]}"
-	signaturesRE = regexp.MustCompile(`signatures=PackageSignatures\{[^}]*?\bsignatures:\[([0-9a-f]+)`)
+	signaturesLineRE = regexp.MustCompile(`(?m)^[ \t]*(signatures=[^\r\n]*)`)
+	// signerListRE opens a list of signers in that line: the current ones,
+	// or the ones a rotated key replaced ("past signatures:[").
+	signerListRE = regexp.MustCompile(`signatures:\[`)
+	// shortSignerRE is a signer as Android names it, the hex of a Java hash
+	// code, ending where its entry does.
+	shortSignerRE = regexp.MustCompile(`^([0-9a-f]{1,8})[\],\s]`)
+	lastUpdateRE  = regexp.MustCompile(`(?m)^\s*lastUpdateTime=([^\r\n]*)`)
 )
 
 // Installed returns the installed companion's version name, or ok=false
@@ -104,33 +111,90 @@ func (v Version) SignedElsewhere(apk Version) bool {
 // InstalledVersion returns the installed build's version, and false when
 // the app is not installed.
 func (c *Client) InstalledVersion(ctx context.Context) (Version, bool, error) {
-	out, err := c.run.Shell(ctx, "dumpsys package "+c.app.Package)
-	if err != nil {
-		return Version{}, false, err
-	}
-	v, ok := parsePackageVersion(out)
-	return v, ok, nil
+	b, ok, err := c.InstalledPackage(ctx)
+	return b.Version, ok, err
 }
 
-// parsePackageVersion reads `dumpsys package <pkg>` ("versionCode=68
-// minSdk=29 targetSdk=36", "versionName=0.1.0", "signatures=..."); the
-// first package entry wins, which is the installed one even while an
-// update is staged. A missing package prints none of these lines.
+// InstalledBuild is the installed build as `dumpsys package` shows it.
+type InstalledBuild struct {
+	Version
+	// Updated is when it was installed or last updated (lastUpdateTime), as
+	// dumpsys prints it: every install changes it. "" when dumpsys does not
+	// say.
+	Updated string
+	// Signatures is the signatures= line as dumpsys printed it, for logs;
+	// Version.Signer is the first current signer in it, "" when the line
+	// names it in a form other than Android's short name.
+	Signatures string
+}
+
+// InstalledPackage returns the installed build, and false when the app is
+// not installed.
+func (c *Client) InstalledPackage(ctx context.Context) (InstalledBuild, bool, error) {
+	out, err := c.run.Shell(ctx, "dumpsys package "+c.app.Package)
+	if err != nil {
+		return InstalledBuild{}, false, err
+	}
+	b, ok := parseInstalledBuild(out)
+	return b, ok, nil
+}
+
+// parsePackageVersion is parseInstalledBuild's version.
 func parsePackageVersion(out string) (Version, bool) {
-	var v Version
+	b, ok := parseInstalledBuild(out)
+	return b.Version, ok
+}
+
+// parseInstalledBuild reads `dumpsys package <pkg>` ("versionCode=68
+// minSdk=29 targetSdk=36", "versionName=0.1.0", "lastUpdateTime=...",
+// "signatures=..."); the first package entry wins, which is the installed
+// one even while an update is staged. A missing package prints none of
+// these lines.
+func parseInstalledBuild(out string) (InstalledBuild, bool) {
+	var b InstalledBuild
 	found := false
 	if m := versionCodeRE.FindStringSubmatch(out); m != nil {
-		v.Code, _ = strconv.Atoi(m[1])
+		b.Code, _ = strconv.Atoi(m[1])
 		found = true
 	}
 	if m := versionNameRE.FindStringSubmatch(out); m != nil {
-		v.Name = m[1]
+		b.Name = m[1]
 		found = true
 	}
-	if m := signaturesRE.FindStringSubmatch(out); m != nil && found {
-		v.Signer = m[1]
+	if !found {
+		return InstalledBuild{}, false
 	}
-	return v, found
+	if m := lastUpdateRE.FindStringSubmatch(out); m != nil {
+		b.Updated = strings.TrimSpace(m[1])
+	}
+	if m := signaturesLineRE.FindStringSubmatch(out); m != nil {
+		b.Signatures = strings.TrimSpace(m[1])
+		b.Signer = currentSigner(b.Signatures)
+	}
+	return b, true
+}
+
+// currentSigner is the first current signer in a signatures= line, as
+// Android names it: 1 to 8 lowercase hex digits, the hex of the
+// certificate's Java hash code, as APKCertificate's first signer is named
+// (SignerName). It is "" when the line lists none, or names it in another
+// form, such as a digest. The signers a rotated key replaced ("past
+// signatures:[") never count, wherever they stand.
+func currentSigner(line string) string {
+	for _, m := range signerListRE.FindAllStringIndex(line, -1) {
+		before := line[:m[0]]
+		if before != "" && !strings.ContainsAny(before[len(before)-1:], " \t,{") {
+			continue // the end of a longer word
+		}
+		if strings.HasSuffix(strings.TrimRight(before, " \t"), "past") {
+			continue
+		}
+		if s := shortSignerRE.FindStringSubmatch(line[m[1]:]); s != nil {
+			return s[1]
+		}
+		return ""
+	}
+	return ""
 }
 
 // versionAsset is the file the build writes into the APK with its version,
@@ -181,22 +245,28 @@ func APKVersion(apk string) (App, Version, error) {
 	return App{}, Version{}, fmt.Errorf("%s: %w", apk, ErrNoVersion)
 }
 
-// InstalledSHA256 hashes the installed base APK on the phone.
-func (c *Client) InstalledSHA256(ctx context.Context) (string, error) {
+// installedAPK returns the path of the installed build's base APK on the
+// phone, from `pm path`, which lists its split APKs too.
+func (c *Client) installedAPK(ctx context.Context) (string, error) {
 	out, err := c.run.Shell(ctx, "pm path "+c.app.Package)
 	if err != nil {
 		return "", err
 	}
-	var path string
 	for _, line := range strings.Split(out, "\n") {
 		if p, ok := strings.CutPrefix(strings.TrimSpace(line), "package:"); ok && strings.HasSuffix(p, "/base.apk") {
-			path = p
+			return p, nil
 		}
 	}
-	if path == "" {
-		return "", fmt.Errorf("%s is not installed", c.app.Package)
+	return "", fmt.Errorf("%s is not installed: pm path lists no base APK", c.app.Package)
+}
+
+// InstalledSHA256 hashes the installed base APK on the phone.
+func (c *Client) InstalledSHA256(ctx context.Context) (string, error) {
+	path, err := c.installedAPK(ctx)
+	if err != nil {
+		return "", err
 	}
-	out, err = c.run.Shell(ctx, "sha256sum "+shellQuote(path))
+	out, err := c.run.Shell(ctx, "sha256sum "+shellQuote(path))
 	if err != nil {
 		return "", err
 	}

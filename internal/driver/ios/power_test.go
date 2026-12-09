@@ -375,7 +375,7 @@ func TestSubmitsItself(t *testing.T) {
 }
 
 func TestIsClosedErr(t *testing.T) {
-	for _, m := range []string{"ReceiveOnServerClientStream: could not read frame. EOF", "received GOAWAY", "write: broken pipe", "connection reset by peer", "use of closed network connection"} {
+	for _, m := range []string{"ReceiveOnServerClientStream: could not read frame. EOF", "received GOAWAY", "write: broken pipe", "connection reset by peer", "use of closed network connection", "read: software caused connection abort", "wsarecv: An established connection was aborted by the software in your host machine."} {
 		if !isClosedErr(errors.New(m)) {
 			t.Errorf("%q: not taken for a closed connection", m)
 		}

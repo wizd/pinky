@@ -32,8 +32,10 @@ import (
 // recording_removals, version 7 traffic_devices, traffic_routes and
 // traffic_blocklist, version 8 nothing new but steps whose typed passwords
 // and codes are masked (scrubbedVersion), version 9 nothing new but a file
-// rebuilt without them (clearedVersion); all versions open the same way.
-const schemaVersion = 9
+// rebuilt without them (clearedVersion), version 10 the devices table's
+// connection and virtual columns (deviceColumns); all versions open the
+// same way.
+const schemaVersion = 10
 
 const schema = `
 CREATE TABLE IF NOT EXISTS devices (
@@ -44,7 +46,9 @@ CREATE TABLE IF NOT EXISTS devices (
 	os_version  TEXT NOT NULL DEFAULT '',
 	backend     TEXT NOT NULL DEFAULT '',
 	pairing_ref TEXT NOT NULL DEFAULT '',
-	last_seen   INTEGER NOT NULL DEFAULT 0
+	last_seen   INTEGER NOT NULL DEFAULT 0,
+	connection  TEXT NOT NULL DEFAULT '',
+	virtual     INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS agents (
 	name        TEXT PRIMARY KEY,
@@ -208,6 +212,10 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("history schema: %w", err)
 	}
+	if err := addDeviceColumns(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("history schema: %w", err)
+	}
 	var version int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		db.Close()
@@ -265,18 +273,27 @@ func NewID(prefix string) string {
 // Device is a phone Pinky has seen.
 type Device struct {
 	ID, Platform, Name, Model, OSVersion, Backend, PairingRef string
-	LastSeen                                                  time.Time
+	// LastSeen is when Pinky last had the phone: when it connected, when
+	// it disconnected, or when Pinky quit while it was connected
+	// (SeenDevicesAt).
+	LastSeen time.Time
+	// Connection is the way Pinky last reached it ("usb", "wifi"), as
+	// driver.Info has it; "" in records from before version 10.
+	Connection string
+	// Virtual is set for an iOS Simulator or an Android emulator.
+	Virtual bool
 }
 
 // SaveDevice inserts or updates a device.
 func (s *Store) SaveDevice(ctx context.Context, d Device) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO devices (id, platform, name, model, os_version, backend, pairing_ref, last_seen)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO devices (id, platform, name, model, os_version, backend, pairing_ref, last_seen, connection, virtual)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET platform=excluded.platform, name=excluded.name, model=excluded.model,
-			os_version=excluded.os_version, backend=excluded.backend, pairing_ref=excluded.pairing_ref, last_seen=excluded.last_seen`,
-		d.ID, d.Platform, d.Name, d.Model, d.OSVersion, d.Backend, d.PairingRef, ms(d.LastSeen))
+			os_version=excluded.os_version, backend=excluded.backend, pairing_ref=excluded.pairing_ref, last_seen=excluded.last_seen,
+			connection=excluded.connection, virtual=excluded.virtual`,
+		d.ID, d.Platform, d.Name, d.Model, d.OSVersion, d.Backend, d.PairingRef, ms(d.LastSeen), d.Connection, d.Virtual)
 	return err
 }
 
@@ -339,6 +356,16 @@ func (s *Store) SaveAgent(ctx context.Context, a Agent) error {
 		ON CONFLICT(name) DO UPDATE SET client=excluded.client, token_hash=excluded.token_hash, scope=excluded.scope,
 			approved_at=excluded.approved_at, last_seen=excluded.last_seen`,
 		a.Name, a.Client, a.TokenHash, a.Scope, ms(a.ApprovedAt), ms(a.CreatedAt), ms(a.LastSeen))
+	return err
+}
+
+// DeleteAgent deletes an agent's row, with its approval and scope; the
+// person removed it. Its sessions and tasks stay in the history. Deleting
+// an agent that has no row does nothing.
+func (s *Store) DeleteAgent(ctx context.Context, name string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, err := s.db.ExecContext(ctx, `DELETE FROM agents WHERE name = ?`, name)
 	return err
 }
 

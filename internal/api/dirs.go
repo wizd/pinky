@@ -203,11 +203,9 @@ func EnsureToken(path string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	if tok, err = newToken(); err != nil {
 		return "", err
 	}
-	tok = hex.EncodeToString(b[:])
 	switch err := placeToken(path, tok); {
 	case err == nil:
 		return tok, nil
@@ -217,6 +215,56 @@ func EnsureToken(path string) (string, error) {
 	default:
 		return "", err
 	}
+}
+
+// NewToken replaces the agent token with a new one (mode 0600) and returns
+// it, as when the person makes a new token in Settings. The new file takes
+// the old one's place in one step, so a reader gets the old token or the
+// new one, never a part of either.
+func NewToken(path string) (string, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	tok, err := newToken()
+	if err != nil {
+		return "", err
+	}
+	tmp, err := writeTokenTemp(path, tok)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return "", err
+	}
+	return tok, nil
+}
+
+// newToken makes a random agent token.
+func newToken() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// writeTokenTemp writes tok to a new temporary file beside path, readable
+// only by the user, and returns its name for moving it into place.
+func writeTokenTemp(path, tok string) (string, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".agent-token-*")
+	if err != nil {
+		return "", err
+	}
+	_, err = tmp.WriteString(tok + "\n")
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+		return "", err
+	}
+	return tmp.Name(), nil
 }
 
 // readToken reads the agent token. A file still empty is being written by
@@ -250,18 +298,12 @@ func readToken(path string) (string, error) {
 // nobody reads a half-written token. Where links do not work, it creates
 // the file and then writes it, and readers wait for the token.
 func placeToken(path, tok string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".agent-token-*")
+	tmp, err := writeTokenTemp(path, tok)
 	if err != nil {
 		return err
 	}
-	_, err = tmp.WriteString(tok + "\n")
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Link(tmp.Name(), path)
-	}
-	os.Remove(tmp.Name())
+	err = os.Link(tmp, path)
+	os.Remove(tmp)
 	if err == nil || errors.Is(err, fs.ErrExist) {
 		return err
 	}

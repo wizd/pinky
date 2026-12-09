@@ -40,9 +40,9 @@ func TestDeviceWiFiReads(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		t0 := time.Now()
 		b, err := d.ScreenshotPNG(ctx)
-		d.svcMu.Lock()
+		d.shotMu.Lock()
 		capture := d.preferCapture
-		d.svcMu.Unlock()
+		d.shotMu.Unlock()
 		t.Logf("screenshot %d: %v, %d KB, err %v, capture service first now %v", i+1, time.Since(t0).Round(time.Millisecond), len(b)>>10, err, capture)
 	}
 	on, err := d.ScreenOn(ctx)

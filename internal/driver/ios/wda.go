@@ -457,6 +457,7 @@ type wdaNode struct {
 	Enabled     *wdaBool  `json:"isEnabled"` // nil: not said, so enabled
 	Visible     wdaBool   `json:"isVisible"`
 	Accessible  wdaBool   `json:"isAccessible"`
+	Native      *wdaBool  `json:"isNativeAccessibilityElement"` // XCTest's own flag; nil before WDA 13.3
 	Focused     wdaBool   `json:"isFocused"`
 	Selected    wdaBool   `json:"isSelected"`
 	Traits      string    `json:"traits"`

@@ -14,7 +14,9 @@ import (
 // or frames but never a key frame or parameter sets. The stream counts what
 // came (wireStats), and the error carries it with the answer's codec and
 // size and the phone's displays (noVideoError.Detail), for the log and the
-// phone's checkup, while its message stays short.
+// phone's checkup, while its message stays short. When nothing came, what
+// the tunnel took in meanwhile (tunnelSummary) tells a phone that sent no
+// video from one whose video Pinky's network stack dropped.
 
 // noVideoTry is what one stream start of one display got.
 type noVideoTry struct {
@@ -22,6 +24,7 @@ type noVideoTry struct {
 	Answer  string // the answer's payload type, size and frame rate
 	Config  string // the answer's whole stream config, for the log
 	Wire    string // what came over the wire
+	Tunnel  string // what the tunnel took in during the wait (tunnelSummary); empty for a test's stream
 	Err     error  // a start that failed before any wait: why (Answer and Wire are then empty)
 }
 
@@ -93,6 +96,9 @@ func (e *noVideoError) Detail() string {
 			b.WriteString("answer " + t.Answer + "; ")
 		}
 		b.WriteString(t.Wire + ".")
+		if t.Tunnel != "" {
+			b.WriteString(" Tunnel " + t.Tunnel + ".")
+		}
 	}
 	return b.String()
 }
@@ -105,16 +111,41 @@ func (m *media) noVideoTry() noVideoTry {
 	w.NALTypes = cloneCounts(w.NALTypes)
 	width, height, cfg := m.width, m.height, m.config != nil
 	m.mu.Unlock()
+	now := time.Now()
 	var lastRTP time.Time
 	if n := m.lastRTP.Load(); n != 0 {
 		lastRTP = time.Unix(0, n)
+	}
+	var tunnel string
+	if m.tunnelAt != nil {
+		tunnel = tunnelSummary(m.l.via(), m.local.String(), now.Sub(m.started), m.l.tunnel.Stats().since(*m.tunnelAt))
 	}
 	return noVideoTry{
 		Display: m.display,
 		Answer:  answerSummary(m.ans.Raw),
 		Config:  answerConfig(m.ans.Raw),
-		Wire:    wireSummary(w, st, int(m.rtcpIn.Load()), cfg, width, height, lastRTP, time.Now()),
+		Wire:    wireSummary(w, st, int(m.rtcpIn.Load()), cfg, width, height, lastRTP, now),
+		Tunnel:  tunnel,
 	}
+}
+
+// tunnelSummary describes what the tunnel took in while a stream waited for
+// its first picture, d being the counters' growth, socket the address the
+// phone was told to send video to: whether UDP came at all, how much of it
+// reached the socket, and what the stack dropped and why (TunnelStats).
+// "over USB, in the 3s after the start request: 412 packets in (61234
+// bytes), 0 of them UDP; 0 datagrams to the video socket [fd4f::2]:51234;
+// dropped: 0 to a port without a socket, …".
+func tunnelSummary(via, socket string, waited time.Duration, d TunnelStats) string {
+	s := fmt.Sprintf("over %s, in the %v after the start request: %d packets in (%d bytes), %d of them UDP; "+
+		"%d datagrams to the video socket %s; dropped: %d to a port without a socket, %d bad UDP checksums, "+
+		"%d bad UDP lengths, %d to another address, %d bad IPv6 headers",
+		via, waited.Round(100*time.Millisecond), d.InPackets, d.InBytes, d.InUDP, d.UDPReceived, socket,
+		d.UDPNoSocket, d.UDPBadChecksum, d.UDPMalformed, d.IPWrongAddress, d.IPMalformed)
+	if d.UDPBufferDrops > 0 {
+		s += fmt.Sprintf(", %d with the socket's buffer full", d.UDPBufferDrops)
+	}
+	return s
 }
 
 // wireSummary describes what came over the wire: "0 RTP packets, 9
@@ -259,11 +290,7 @@ func shortValue(v any) string {
 			return fmt.Sprint(toInt64(x))
 		}
 	}
-	s := fmt.Sprint(v)
-	if len(s) > 60 {
-		s = s[:60] + "…"
-	}
-	return s
+	return clip(fmt.Sprint(v), 60)
 }
 
 // countList writes counts by key, keys in order: "1×500 19×1".

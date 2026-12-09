@@ -177,6 +177,11 @@ func TestClassifyMountError(t *testing.T) {
 		{errors.Join(errors.New("as a cryptex: x"), errNewerImageMounted), problemNewer},
 		{errNoDiskImage, problemNoImage},
 		{fmt.Errorf("mount: %w", errPhoneLocked), problemLocked},
+		{errors.New(inTheWay), problemInTheWay},
+		{errors.New("MountImage: installCryptex: 'install' failed: com.apple.MobileAsset.DDI: /System/Developer [17: File exists]"), problemInTheWay},
+		{errors.New("MountImage: installCryptex: open /tmp/pinky-ddi/a.dmg: file exists"), problemOther},
+		{fmt.Errorf("%w; taking it off: %w", errPersonalizedStays, errors.New("device responded with error: InternalError")), problemInTheWay},
+		{fmt.Errorf("%w; taking it off: %w", errPersonalizedStays, errors.New("device responded with error: DeviceLocked")), problemLocked},
 		{errors.New("something else"), problemOther},
 	} {
 		if got := classifyMountError(c.err); got != c.want {
@@ -329,6 +334,75 @@ func TestPreparerLogs(t *testing.T) {
 // (TestCryptexMountRefusedByApple), as users of iOS 27.3 saw it with an
 // image Apple no longer signs.
 const appleRefused = `MountImage: failed to get Cryptex1 ticket from Apple: unexpected status in response 94: "This device isn't eligible for the requested build."`
+
+// inTheWay is how the cryptex install failed in GitHub issue #272, where
+// something already sat at the image's mount point: cryptexd's CFError as
+// the cryptex package prints it (parseCryptexReply), put back together
+// from the report, which was copied by hand.
+const inTheWay = `MountImage: installCryptex: 'install' failed: map[cferr_code:17 cferr_domain:com.apple.security.cryptex.posix cferr_userinfo:map[NSLocalizedDescription:com.apple.MobileAsset.DDI: mkdir custom mount path: /System/Developer [17: File exists]]]`
+
+// TestRetryAfter: soon for what the person fixes in a moment, later for
+// what takes longer, and after 10 minutes for what trying again cannot fix.
+func TestRetryAfter(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want time.Duration
+	}{
+		{nil, 30 * time.Second},
+		{errors.New("MountImage: device responded with error: DeviceLocked"), 3 * time.Second},
+		{errNoDiskImage, 10 * time.Second},
+		{errors.New("requestTicket: failed to send request: dial tcp: i/o timeout"), 20 * time.Second},
+		{errors.New("something else"), 30 * time.Second},
+		{fmt.Errorf("%w (28.0.1.0 on the iPhone, 27.2.52.0 here)", errNewerImageMounted), 10 * time.Minute},
+		{errServicesMissing, 10 * time.Minute},
+		{errors.New(inTheWay), 10 * time.Minute},
+		{fmt.Errorf("%w; taking it off: %w", errPersonalizedStays, errors.New("boom")), 10 * time.Minute},
+		{errors.New(appleRefused), 0},
+	} {
+		if got := retryAfter(c.err); got != c.want {
+			t.Errorf("retryAfter(%v) = %v, want %v", c.err, got, c.want)
+		}
+	}
+}
+
+// TestPreparerInTheWay: a cryptex install that found something in the
+// image's place is not tried again on the same attach for 10 minutes, as
+// each try has Apple sign the image and sends the phone 17 MB, but at once
+// when the phone reconnects or restarts.
+func TestPreparerInTheWay(t *testing.T) {
+	var pr preparer
+	f := newFakePrep(t, &pr)
+	ok := func(context.Context, goios.DeviceEntry) (bool, error) { return true, nil }
+	done := func() { f.done <- "done" }
+	e := entry("phone", 1, "USB")
+	state := func() mountJob { return pr.mountState(e, "", ok, done, nil) }
+	state()
+	<-f.started
+	f.results <- errors.New(inTheWay)
+	<-f.done
+	f.advance(9 * time.Minute)
+	if j := state(); j.running || classifyMountError(j.err) != problemInTheWay || f.count() != 1 {
+		t.Fatalf("9 minutes later: %+v after %d mounts; want the failed one", j, f.count())
+	}
+	// Plugged in again or restarted: a new attach, tried at once.
+	e = entry("phone", 2, "USB")
+	if j := state(); !j.running {
+		t.Fatalf("after a reconnect: %+v; want a new mount", j)
+	}
+	<-f.started
+	f.results <- errors.New(inTheWay)
+	<-f.done
+	f.advance(10*time.Minute + time.Second)
+	if j := state(); !j.running {
+		t.Fatalf("10 minutes after the second try: %+v; want a new mount", j)
+	}
+	<-f.started
+	f.results <- nil
+	<-f.done
+	if f.count() != 3 {
+		t.Fatalf("%d mounts, want 3", f.count())
+	}
+}
 
 // TestPreparerRefusedImage does not try an image Apple's signing server
 // refused again, but tries at once when the computer has another image or
@@ -632,10 +706,37 @@ func TestDiskImageState(t *testing.T) {
 		{mountJob{img: img, err: errors.New(`unexpected status in response 94: "This device isn't eligible"`)}, driver.SetupDiskImageRefused, "would not sign"},
 		{mountJob{img: img, err: errors.New("findCryptexIdentity: no Cryptex1 identity")}, driver.SetupDiskImage, "Xcode 27B52"},
 		{mountJob{img: img, err: errors.New("as a cryptex: boom\nas a personalized image: bang")}, driver.SetupDiskImage, "could not mount the developer disk image: as a personalized image: bang"},
+		{mountJob{img: img, err: errors.New(inTheWay)}, driver.SetupDiskImage, "Quit other iPhone management tools"},
 	} {
 		info := diskImageState(driver.Info{OSVersion: "27.0.1"}, c.job, "/data/DeveloperDiskImages")
 		if info.State != driver.StateNeedsSetup || info.Setup != c.setup || !strings.Contains(info.Detail, c.says) {
 			t.Errorf("job %+v: %+v, want %s saying %q", c.job, info, c.setup, c.says)
+		}
+	}
+}
+
+// TestDiskImageStateInTheWay: when something sits where the image goes,
+// the person reads what is in the way and what to do, not cryptexd's error.
+func TestDiskImageStateInTheWay(t *testing.T) {
+	j := mountJob{img: diskImage{Build: "27B52", Version: "27.2.52.0"}, err: errors.New(inTheWay)}
+	info := diskImageState(driver.Info{OSVersion: "27.0.1"}, j, "/data/DeveloperDiskImages")
+	if info.Setup != driver.SetupDiskImage {
+		t.Errorf("setup %q, want %q", info.Setup, driver.SetupDiskImage)
+	}
+	for _, says := range []string{
+		"where the developer disk image goes",
+		"an image another tool mounted",
+		"Quit other iPhone management tools on this computer",
+		"restart the iPhone, unlock it and connect it again",
+		"Pinky then mounts the image by itself",
+	} {
+		if !strings.Contains(info.Detail, says) {
+			t.Errorf("detail %q does not say %q", info.Detail, says)
+		}
+	}
+	for _, not := range []string{"File exists", "mkdir", "cferr", "/System/Developer"} {
+		if strings.Contains(info.Detail, not) {
+			t.Errorf("detail %q has cryptexd's %q", info.Detail, not)
 		}
 	}
 }

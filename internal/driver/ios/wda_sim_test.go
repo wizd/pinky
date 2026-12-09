@@ -412,7 +412,7 @@ func TestWDASimUpsideDown(t *testing.T) {
 	if err := png.Encode(&b, img); err != nil {
 		t.Fatal(err)
 	}
-	lines, err := recognizeText(b.Bytes(), ocrOptions{Languages: ocrLanguages})
+	lines, err := recognizeText(b.Bytes(), ocrOptions{Languages: d.lang.Languages()})
 	if err != nil {
 		t.Skipf("no OCR here: %v", err)
 	}

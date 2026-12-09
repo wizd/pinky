@@ -27,13 +27,18 @@ type CheckResult struct {
 
 // The problems of CheckResult.
 const (
-	CheckNoModel  = "no_model"  // no model is chosen
-	CheckNoKey    = "no_key"    // no key is saved, and the service needs one
-	CheckBadKey   = "bad_key"   // the service did not accept the key (401, 403)
-	CheckNoCredit = "no_credit" // the account has no money left (402)
-	CheckNotFound = "not_found" // no such address or model (404)
-	CheckBusy     = "busy"      // a rate limit or the service's own error (429, 5xx): try later
-	CheckRejected = "rejected"  // the service refused the request; Detail says why
+	CheckNoModel = "no_model" // no model is chosen
+	CheckNoKey   = "no_key"   // no key is saved, and the service needs one
+	CheckBadKey  = "bad_key"  // the service did not accept the key (401)
+	// CheckForbidden: the service refused the request (403). The key may
+	// not be allowed to use the model, or the service may not take
+	// requests from the person's country, region or network (Groq, for
+	// one, does not serve every country). Detail says why.
+	CheckForbidden = "forbidden"
+	CheckNoCredit  = "no_credit" // the account has no money left (402)
+	CheckNotFound  = "not_found" // no such address or model (404)
+	CheckBusy      = "busy"      // a rate limit or the service's own error (429, 5xx): try later
+	CheckRejected  = "rejected"  // the service refused the request otherwise; Detail says why
 	// CheckNoTools: the model answered without calling the tool (Status
 	// 0), or the service said the model takes no tools.
 	CheckNoTools = "no_tools"
@@ -125,8 +130,12 @@ func checkError(err error) CheckResult {
 	// without a tool: Detail keeps what the service said.
 	r := CheckResult{Status: ae.status, Detail: short(ae.message)}
 	switch {
-	case ae.status == http.StatusUnauthorized || ae.status == http.StatusForbidden:
+	case ae.status == http.StatusUnauthorized:
 		r.Problem = CheckBadKey
+	case ae.status == http.StatusForbidden:
+		// Not the key's fault as such: the same key may work through
+		// a proxy (a region the service serves) or for another model.
+		r.Problem = CheckForbidden
 	case ae.status == http.StatusPaymentRequired:
 		r.Problem = CheckNoCredit
 	case needsResponses(ae):

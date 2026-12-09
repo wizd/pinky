@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -35,9 +36,11 @@ const (
 
 // mountResult says what mountDiskImage did.
 type mountResult struct {
-	How      string // mountCryptex or mountPersonalized
-	Already  bool   // the image was mounted already; nothing was done
-	Replaced string // the version of an older image it took off first, if any
+	How     string // mountCryptex or mountPersonalized
+	Already bool   // the image was mounted already; nothing was done
+	// Replaced is what it took off first, if anything: the version of an
+	// older cryptex, or mountPersonalized for a personalized image.
+	Replaced string
 }
 
 // errNewerImageMounted means the phone has a newer developer disk image
@@ -57,6 +60,10 @@ const mountTimeout = 90 * time.Second
 // errNoCryptex means the image has no cryptex, which iOS 27 needs: it
 // comes from a Xcode older than 16.
 var errNoCryptex = errors.New("the developer disk image has no cryptex, which iOS 27 and later install")
+
+// errPersonalizedStays means a personalized image sits where the cryptex
+// goes and would not come off (takeOffPersonalized).
+var errPersonalizedStays = errors.New("a personalized developer disk image is mounted where the cryptex goes")
 
 // mountWay says how a phone on iOS major takes img: iOS 27 and later as a
 // cryptex through cryptexd, as Xcode 27 installs it (the test phone has it
@@ -80,8 +87,12 @@ func mountWay(major int, img diskImage, cryptexd bool) (string, error) {
 // mountDiskImage mounts img on the phone behind l, which runs iOS major,
 // the way mountWay picks. An image of the same version already on the
 // phone is kept; an older one is replaced; a newer one is left alone
-// (errNewerImageMounted).
-func mountDiskImage(ctx context.Context, l *link, img diskImage, major int) (mountResult, error) {
+// (errNewerImageMounted). A personalized image the image mounter has
+// mounted is replaced too: below iOS 27 when it is not img, and on iOS 27
+// and later when cryptexd lists no image, as it then sits where the cryptex
+// goes (installCryptexOver). log gets a line when a personalized image is
+// taken off for the cryptex, or could not be looked for.
+func mountDiskImage(ctx context.Context, l *link, img diskImage, major int, log *slog.Logger) (mountResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, mountTimeout)
 	defer cancel()
 	type result struct {
@@ -94,7 +105,7 @@ func mountDiskImage(ctx context.Context, l *link, img diskImage, major int) (mou
 	// go-ios takes no context; the call goes on in the background if ctx
 	// ends first, and its connections close with the link.
 	go func() {
-		r, err := mountWith(l, img, major)
+		r, err := mountWith(l, img, major, log)
 		ch <- result{r, err}
 	}()
 	select {
@@ -108,24 +119,71 @@ func mountDiskImage(ctx context.Context, l *link, img diskImage, major int) (mou
 	}
 }
 
-func mountWith(l *link, img diskImage, major int) (mountResult, error) {
+func mountWith(l *link, img diskImage, major int, log *slog.Logger) (mountResult, error) {
 	way, err := mountWay(major, img, l.has(cryptexService))
 	if err != nil {
 		return mountResult{}, err
 	}
 	if way == mountCryptex {
-		return mountAsCryptex(l, img)
+		return mountAsCryptex(l, img, log)
 	}
 	return mountPersonalizedImage(l, img)
 }
 
-// mountAsCryptex installs img through cryptexd, the way CoreDevice does.
-func mountAsCryptex(l *link, img diskImage) (mountResult, error) {
-	r := mountResult{How: mountCryptex}
+// mountAsCryptex installs img through cryptexd, the way CoreDevice does,
+// after making room for it (installCryptexOver).
+func mountAsCryptex(l *link, img diskImage, log *slog.Logger) (mountResult, error) {
 	m, err := cryptex.NewCryptexDeveloperDiskImageMounter(l.entry)
 	if err != nil {
-		return r, err
+		return mountResult{How: mountCryptex}, err
 	}
+	personalized := func() (personalizedMounter, error) {
+		v, err := goios.GetProductVersion(l.base)
+		if err != nil {
+			return nil, err
+		}
+		pm, err := imagemounter.NewPersonalizedDeveloperDiskImageMounter(l.base, v)
+		if err != nil {
+			return nil, err
+		}
+		return pm, nil
+	}
+	return installCryptexOver(m, personalized, img, logTo(log).With("device", l.udid))
+}
+
+// cryptexMounter is what installCryptexOver uses of cryptexd
+// (cryptex.CryptexDeveloperDiskImageMounter).
+type cryptexMounter interface {
+	ListCryptexes() ([]cryptex.RemoteCryptex, error)
+	UnmountImage() error
+	MountImage(dir string) error
+}
+
+// personalizedMounter is what installCryptexOver uses of the image mounter
+// (imagemounter.PersonalizedDeveloperDiskImageMounter).
+type personalizedMounter interface {
+	ListImages() ([][]byte, error)
+	UnmountImage() error
+	Close() error
+}
+
+// installCryptexOver installs img as a cryptex through cryptexd's m. A
+// developer disk image cryptex of the same version is kept, an older one is
+// taken off first, and a newer one is left alone (errNewerImageMounted).
+//
+// When cryptexd lists none, it first takes off the personalized image the
+// image mounter (opened with personalized) lists, if any. Such an image is
+// mounted at /System/Developer, where the cryptex goes, and cryptexd does
+// not list it: the likeliest reason for an install that failed with "mkdir
+// custom mount path: /System/Developer [17: File exists]" (GitHub issue
+// #272). Pinky gets here only when the developer services are missing, so
+// that image does not give them; below iOS 27 mountPersonalizedImage
+// replaces one too. This only makes room for the cryptex: the phone still
+// gets the image one way (mountWay). A look at the image mounter that
+// fails is logged, and the install goes ahead; an image that will not come
+// off stops it (errPersonalizedStays) before Apple signs anything.
+func installCryptexOver(m cryptexMounter, personalized func() (personalizedMounter, error), img diskImage, log *slog.Logger) (mountResult, error) {
+	r := mountResult{How: mountCryptex}
 	installed, err := m.ListCryptexes()
 	if err != nil {
 		return r, err
@@ -147,8 +205,43 @@ func mountAsCryptex(l *link, img diskImage) (mountResult, error) {
 		if err := m.UnmountImage(); err != nil {
 			return r, fmt.Errorf("taking off the older image %s: %w", r.Replaced, err)
 		}
+		return r, m.MountImage(img.Dir)
+	}
+	took, err := takeOffPersonalized(personalized, log)
+	if err != nil {
+		return r, err
+	}
+	if took {
+		r.Replaced = mountPersonalized
 	}
 	return r, m.MountImage(img.Dir)
+}
+
+// takeOffPersonalized takes off the personalized image the image mounter
+// opened with open has mounted, and reports whether there was one. When the
+// image mounter cannot be asked, it logs why and reports none.
+func takeOffPersonalized(open func() (personalizedMounter, error), log *slog.Logger) (bool, error) {
+	noLook := func(err error) (bool, error) {
+		log.Warn("iphone: could not look for a personalized developer disk image; installing the cryptex anyway", "err", err)
+		return false, nil
+	}
+	pm, err := open()
+	if err != nil {
+		return noLook(err)
+	}
+	defer pm.Close()
+	images, err := pm.ListImages()
+	if err != nil {
+		return noLook(err)
+	}
+	if len(images) == 0 {
+		return false, nil
+	}
+	log.Info("iphone: taking off a personalized developer disk image to make room for the cryptex", "images", len(images))
+	if err := pm.UnmountImage(); err != nil {
+		return false, fmt.Errorf("%w; taking it off: %w", errPersonalizedStays, err)
+	}
+	return true, nil
 }
 
 // mountPersonalizedImage mounts img with the image mounter. An image
@@ -181,7 +274,7 @@ func mountPersonalizedImage(l *link, img diskImage) (mountResult, error) {
 		if err := m.UnmountImage(); err != nil {
 			return r, fmt.Errorf("taking off the image that is mounted: %w", err)
 		}
-		r.Replaced = "personalized"
+		r.Replaced = mountPersonalized
 	}
 	return r, m.MountImage(img.Dir)
 }
@@ -190,14 +283,15 @@ func mountPersonalizedImage(l *link, img diskImage) (mountResult, error) {
 type mountProblem int
 
 const (
-	problemOther   mountProblem = iota
-	problemLocked               // unlock the phone
-	problemDevMode              // Developer Mode is off
-	problemNetwork              // Apple's signing server could not be reached
-	problemNotFor               // the image does not support this phone
-	problemNewer                // the phone has a newer image than this computer
-	problemNoImage              // no image on this computer
-	problemRefused              // Apple's server would not sign the image for this phone
+	problemOther    mountProblem = iota
+	problemLocked                // unlock the phone
+	problemDevMode               // Developer Mode is off
+	problemNetwork               // Apple's signing server could not be reached
+	problemNotFor                // the image does not support this phone
+	problemNewer                 // the phone has a newer image than this computer
+	problemNoImage               // no image on this computer
+	problemRefused               // Apple's server would not sign the image for this phone
+	problemInTheWay              // something already sits where the image mounts (/System/Developer)
 )
 
 func classifyMountError(err error) mountProblem {
@@ -228,6 +322,14 @@ func classifyMountError(err error) mountProblem {
 		return problemLocked
 	case has("developermode", "developer mode"):
 		return problemDevMode
+	// cryptexd could not make the image's mount point, as something is
+	// there already: "mkdir custom mount path: /System/Developer [17: File
+	// exists]" in its CFError (GitHub issue #272), whose keys are not relied
+	// on, and not any "file exists": only one about that path. Or a
+	// personalized image there would not come off (errPersonalizedStays),
+	// unless the phone refused as it was locked, which the case above takes.
+	case errors.Is(err, errPersonalizedStays), has("mkdir custom mount path"), has("file exists") && has("/system/developer"):
+		return problemInTheWay
 	case has("no cryptex1 identity", "failed to find identity"):
 		return problemNotFor
 	// go-ios's signing request: "unexpected status in response 94: ..."

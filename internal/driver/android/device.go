@@ -12,6 +12,7 @@ import (
 	"github.com/DIYgod/pinky/internal/driver/android/adb"
 	"github.com/DIYgod/pinky/internal/driver/android/companion"
 	"github.com/DIYgod/pinky/internal/driver/android/scrcpy"
+	"github.com/DIYgod/pinky/internal/ocr"
 	"github.com/DIYgod/pinky/internal/screen"
 )
 
@@ -87,6 +88,9 @@ type Device struct {
 	comp    companionLink
 	person  personWatch
 	textLog textLog // OCR failures, logged once until they change
+	// lang keeps the languages OCR reads the screen in (text.go); nil reads
+	// in ocr.Languages. The provider's Open sets it.
+	lang *ocr.Phone
 	// compRun, set by tests, stands in for adb in the companion's clients.
 	compRun companion.Runner
 
@@ -692,6 +696,13 @@ func (l *live) ended() bool {
 	default:
 		return false
 	}
+}
+
+// cause is why the session ended, nil while it runs.
+func (l *live) cause() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.err
 }
 
 // failure is the error to return for a session that ended.

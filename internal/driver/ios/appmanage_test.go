@@ -2,7 +2,9 @@ package ios
 
 import (
 	"archive/zip"
+	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/DIYgod/pinky/internal/driver"
+	"github.com/DIYgod/pinky/internal/telemetry"
 	"howett.net/plist"
 )
 
@@ -146,4 +149,27 @@ func TestAppProcesses(t *testing.T) {
 	if !slices.Equal(got, []uint64{10, 13}) {
 		t.Fatalf("pids %v", got)
 	}
+}
+
+// TestInstalledAppLog: an install from the computer goes to the phone's
+// log, which is pinky.log, the log feedback carries into public issues:
+// the app only in app=, which feedback's redaction takes out, and no
+// version, which it would leave in.
+func TestInstalledAppLog(t *testing.T) {
+	const udid = "00008110-001A2B3C4D5E801E"
+	var buf bytes.Buffer
+	logInstalled(slog.New(slog.NewTextHandler(&buf, nil)), udid, "com.example.secret", 2345*time.Millisecond+400*time.Microsecond)
+	got := buf.String()
+	if want := `level=INFO msg="iphone: installed an app" device=` + udid + ` app=com.example.secret took=2.345s`; !strings.Contains(got, want) {
+		t.Errorf("the log:\n%s\nwant %s", got, want)
+	}
+	if strings.Contains(got, "version") {
+		t.Errorf("the log has a version: %s", got)
+	}
+	r := telemetry.NewRedactor()
+	r.Learn(got)
+	if sent := r.String(got); !strings.Contains(sent, "device=<phone-1> app=<redacted> took=2.345s") || strings.Contains(sent, "example") || strings.Contains(sent, udid) {
+		t.Errorf("what feedback sends: %s", sent)
+	}
+	logInstalled(nil, udid, "com.example.secret", time.Second) // a device without a log writes nothing
 }

@@ -55,7 +55,7 @@ type echoCount struct {
 
 // movedAfter reports whether the picture changed after an input: the
 // accessibility daemon reported a change, the frames after it vary in size
-// (a still screen encodes to frames of one size, see quietSince), or
+// (a still screen encodes to frames of one size, see settleView.still), or
 // frames came after it while none came for echoBefore before it (the
 // phone stops sending frames a few seconds after the screen stops moving).
 func movedAfter(before, after []frameMark, axChanged bool) bool {
@@ -85,9 +85,9 @@ func (d *Device) pictureMoved(m *media, t time.Time) bool {
 	if m == nil {
 		return false
 	}
-	d.svcMu.Lock()
+	d.axMu.Lock()
 	ax := d.ax
-	d.svcMu.Unlock()
+	d.axMu.Unlock()
 	axChanged := ax != nil && ax.lastChange().After(t)
 	all := m.framesSince(t.Add(-echoBefore))
 	var before, after []frameMark
@@ -281,8 +281,13 @@ func (d *Device) homeMulti(ctx context.Context) error {
 // (as on an iPhone Duo folded with an app open, GitHub issue #106), or the
 // home screen showed already. A swipe that changed the picture leaves a
 // note for the agent (TakeInputNote), since the change may not be the home
-// screen.
+// screen. A swipe refused while the display info is in doubt (turndoubt.go)
+// sent nothing, but the Home button went out: that is no error after
+// which nothing was done, so it is not wrapped.
 func homeSwipeOutcome(why string, swipeErr error, swiped bool) (note string, err error) {
+	if errors.Is(swipeErr, turnUnknownError{}) {
+		return "", fmt.Errorf("home: %s, and Pinky sent no swipe up from the bottom edge instead: %v", why, swipeErr)
+	}
 	if swipeErr != nil {
 		return "", fmt.Errorf("home: %s; then the swipe up from the bottom edge: %w", why, swipeErr)
 	}
