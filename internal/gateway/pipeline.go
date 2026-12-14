@@ -2045,6 +2045,12 @@ func (g *Gateway) executeOn(ctx context.Context, l *lease, c Call, a Action, p *
 		g.recordStep(l, step, a, c, p, res, start, before, "", "")
 		return res
 	}
+	// A notification may have come over the tap's target since the read
+	// (overlay.go).
+	if res := g.coveredTap(ctx, l, a, p); res != nil {
+		g.recordStep(l, step, a, c, p, res, start, before, "", "")
+		return res
+	}
 	// The person taking over cancels the driver call in progress.
 	actx, cancel := context.WithCancel(ctx)
 	g.mu.Lock()

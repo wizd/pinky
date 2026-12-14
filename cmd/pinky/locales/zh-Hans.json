@@ -421,6 +421,7 @@
   "checkHostADBServer": "Android 的 adb 服务没有运行，Pinky 也没能启动它。",
   "checkHostNoADB": "Pinky 没有找到 adb（与 Android 手机通信用的工具）。请安装 Android SDK Platform-Tools，然后重新打开 Pinky。",
   "checkHostTitle": "这台电脑上的软件",
+  "checkHostLocalNetwork": "macOS 不允许 Pinky 在你的网络上查找 iPhone，所以找不到通过 Wi-Fi 连接的 iPhone。请在“系统设置 › 隐私与安全性 › 本地网络”中打开 Pinky。",
   "checkInputFail": "Pinky 无法向手机发送按键。",
   "checkInputIPhoneNoHelper": "没有 iPhone 上的 Pinky，无法点按和输入。",
   "checkInputIPhonePass": "iPhone 的触控和按键服务可以响应。",

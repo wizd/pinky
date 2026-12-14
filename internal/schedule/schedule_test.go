@@ -402,3 +402,138 @@ func TestStore(t *testing.T) {
 		t.Errorf("Delete: %v, %d left", err, len(st2.List()))
 	}
 }
+
+// TestTickWaitsForAnotherSchedule: a time due while another schedule's task
+// runs waits for it, as a time the phone is busy with does, and is skipped
+// as busy after DefaultWait. It is not told as a time Pinky was not running
+// for: Pinky was (docs/notes/schedules.md, the skip reasons).
+func TestTickWaitsForAnotherSchedule(t *testing.T) {
+	st := newStore(t)
+	sc := New(st)
+	defer sc.Close()
+	h := newHost()
+	release := make(chan struct{})
+	defer close(release)
+	h.run = func(s Schedule, r Run) Run {
+		<-release // the first schedule's task runs on
+		r.End = "done"
+		return r
+	}
+	created := at(shanghai, "2026-11-13 06:00")
+	if _, err := st.Save(Schedule{Task: "A long one", Repeat: Once, Date: "2026-11-13", Times: []string{"08:00"}}, created); err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.Save(Schedule{Task: "The next one", Repeat: Once, Date: "2026-11-13", Times: []string{"08:05"}}, created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.Tick(at(shanghai, "2026-11-13 08:00"), h) // the first starts, and runs on
+	sc.Tick(at(shanghai, "2026-11-13 08:05"), h) // the second is due while it runs
+	if n := len(h.reports); n != 0 {
+		t.Fatalf("the second was reported while the first ran: %+v", h.reports)
+	}
+	// Past DefaultWait the second is skipped, as busy.
+	sc.Tick(at(shanghai, "2026-11-13 08:21"), h)
+	if n := len(h.reports); n != 1 {
+		t.Fatalf("%d reports after the wait, want the skipped second", n)
+	}
+	if r := h.last(); r.End != Skipped || r.Reason != SkipBusy {
+		t.Errorf("after the wait: %+v", r)
+	}
+	if got, _ := st.Get(second.ID); len(got.Runs) != 1 || got.Runs[0].Reason != SkipBusy {
+		t.Errorf("the second's runs: %+v", got.Runs)
+	}
+}
+
+// TestTickWaitsFromWhenItIsFound: Pinky starts, or the computer wakes, when
+// two times are past: both are late by less than DefaultGrace, so both run.
+// The second waits for the first as long as any time does, from when Pinky
+// found it: its 15 minutes were not over before Pinky was there to wait.
+func TestTickWaitsFromWhenItIsFound(t *testing.T) {
+	setup := func(t *testing.T) (*Scheduler, *Store, *host, string, chan struct{}) {
+		st := newStore(t)
+		sc := New(st)
+		h := newHost()
+		release := make(chan struct{})
+		h.run = func(s Schedule, r Run) Run {
+			if s.Task == "The first" {
+				<-release
+			}
+			r.End = "done"
+			return r
+		}
+		created := at(shanghai, "2026-11-13 06:00")
+		if _, err := st.Save(Schedule{Task: "The first", Repeat: Once, Date: "2026-11-13", Times: []string{"08:00"}}, created); err != nil {
+			t.Fatal(err)
+		}
+		second, err := st.Save(Schedule{Task: "The second", Repeat: Once, Date: "2026-11-13", Times: []string{"08:02"}}, created)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc.Tick(at(shanghai, "2026-11-13 08:20"), h) // the first runs late, and the second waits
+		if n := len(h.reports); n != 0 {
+			t.Fatalf("reported at once: %+v", h.reports)
+		}
+		return sc, st, h, second.ID, release
+	}
+	runs := func(st *Store, id string) []Run {
+		s, _ := st.Get(id)
+		return s.Runs
+	}
+
+	t.Run("runs after the first", func(t *testing.T) {
+		sc, st, h, second, release := setup(t)
+		defer sc.Close()
+		close(release)
+		h.wait(t)
+		// 08:33 is past DefaultGrace, but Pinky has been waiting since 08:20.
+		sc.Tick(at(shanghai, "2026-11-13 08:33"), h)
+		h.wait(t)
+		if r := runs(st, second); len(r) != 1 || r[0].End != "done" {
+			t.Errorf("the second's runs: %+v", r)
+		}
+	})
+	t.Run("skipped as busy after the wait", func(t *testing.T) {
+		sc, st, h, second, release := setup(t)
+		defer sc.Close()
+		defer close(release)
+		sc.Tick(at(shanghai, "2026-11-13 08:34"), h)
+		if r := runs(st, second); len(r) != 0 {
+			t.Fatalf("skipped before its 15 minutes: %+v", r)
+		}
+		sc.Tick(at(shanghai, "2026-11-13 08:35"), h)
+		if r := runs(st, second); len(r) != 1 || r[0].Reason != SkipBusy {
+			t.Errorf("the second's runs: %+v", r)
+		}
+	})
+	t.Run("missed when the computer slept on", func(t *testing.T) {
+		sc, st, h, second, release := setup(t)
+		defer sc.Close()
+		defer close(release)
+		sc.Tick(at(shanghai, "2026-11-13 11:00"), h)
+		if r := runs(st, second); len(r) != 1 || r[0].Reason != SkipNotRunning {
+			t.Errorf("the second's runs: %+v", r)
+		}
+	})
+	t.Run("the phone is in use", func(t *testing.T) {
+		st := newStore(t)
+		sc := New(st)
+		defer sc.Close()
+		h := newHost()
+		h.check = SkipInUse
+		s, err := st.Save(Schedule{Task: "The only one", Repeat: Once, Date: "2026-11-13", Times: []string{"08:00"}}, at(shanghai, "2026-11-13 06:00"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc.Tick(at(shanghai, "2026-11-13 08:20"), h)
+		if r := runs(st, s.ID); len(r) != 0 {
+			t.Fatalf("skipped without a wait: %+v", r)
+		}
+		h.check = ""
+		sc.Tick(at(shanghai, "2026-11-13 08:21"), h)
+		h.wait(t)
+		if r := runs(st, s.ID); len(r) != 1 || r[0].End != "done" {
+			t.Errorf("runs: %+v", r)
+		}
+	})
+}

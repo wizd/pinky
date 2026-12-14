@@ -24,8 +24,8 @@ const (
 // (Pinky's version and system, the settings, the last crash, the phones'
 // platforms, models and systems) and the end of Pinky's logs. Phone ids
 // and names, the home folder, the user name, e-mail and IP addresses, and
-// log fields that may name apps, tasks or files are taken out (Redactor).
-// The person reads it before it goes anywhere.
+// log fields that may name apps, tasks or files or hold a Tailscale login
+// are taken out (Redactor). The person reads it before it goes anywhere.
 type Diagnostics struct {
 	Summary string
 	Logs    []LogTail

@@ -356,8 +356,12 @@ func (k *keeper) noteLocked(a *keeperAsk, ended string) frameNote {
 // run decodes the packets as they come, one at a time, and after each
 // answers the requests it can, as newestFrame does: with the first
 // picture of a packet that came after the request (live), or once it has
-// decoded everything that came and the video stayed quiet for
-// frameShotGap after the request and the last packet (quiet). It never
+// decoded everything that came and the stream ended (end) or the video
+// stayed quiet for frameShotGap after the request and the last packet
+// (quiet). An ended stream is told as end even when the video also stayed
+// quiet that long, as on a slow computer that decodes a burst for longer
+// than frameShotGap while the stream ends: what is answered is the same,
+// the last picture there is, but end says why. It never
 // answers with a picture from before the request. While a request waits
 // for a picture, it asks the phone for a key frame when it has nothing
 // left to decode, when it is keeperBehind pictures behind, or when the
@@ -429,6 +433,8 @@ func (k *keeper) run() {
 			switch {
 			case have && done > a.seq:
 				ended = "live"
+			case shows && empty && k.ended:
+				ended = "end"
 			case shows && empty && !now.Before(laterOf(a.at, k.last).Add(frameShotGap)):
 				ended = "quiet"
 			case a.late:

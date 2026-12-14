@@ -363,6 +363,137 @@ func TestInvalidAppsEdit(t *testing.T) {
 	}
 }
 
+// misspelled are hand edits with a field Pinky does not know, each of which
+// the YAML parser passes over: the app would stay open to agents.
+var misspelled = []struct{ name, file, data, field string }{
+	{"an app's id", "apps.yaml", "add:\n  blocked:\n    id: [com.dinely.app]\n", `line 3: unknown field "id"`},
+	{"add", "apps.yaml", "adds:\n  blocked:\n    ids: [com.dinely.app]\n", `line 1: unknown field "adds"`},
+	{"a rule's decision", "rules.yaml", "preset: 1\nrules:\n  - name: No Dinely\n    match: { app: com.dinely.app }\n    decison: deny\n", `line 5: unknown field "decison"`},
+	{"a rule's app", "rules.yaml", "preset: 1\nrules:\n  - name: No Dinely\n    match: { apps: com.dinely.app, action: tap }\n    decision: deny\n", `line 4: unknown field "apps"`},
+	{"read_only", "rules.yaml", "preset: 1\nreadonly: true\nrules: []\n", `line 2: unknown field "readonly"`},
+}
+
+// TestMisspelledField: a hand edit with a field Pinky does not know is not
+// put in force as if the field were not there, and Settings does not write
+// the file without it.
+func TestMisspelledField(t *testing.T) {
+	for _, c := range misspelled {
+		t.Run(c.name, func(t *testing.T) {
+			e, rules, apps := loadIn(t)
+			path := filepath.Join(filepath.Dir(rules), c.file)
+			if err := e.SetAppBlocked(chatter, true); err != nil {
+				t.Fatal(err)
+			}
+			handEdit(t, path, c.data)
+			got := e.Refresh()
+			if len(got) != 1 || got[0].Path != path || got[0].Err == nil || !strings.Contains(got[0].Err.Error(), c.field) {
+				t.Fatalf("changes: %+v, want %s", got, c.field)
+			}
+			if strings.Contains(got[0].Err.Error(), "policy.") {
+				t.Errorf("the error names a Go type: %v", got[0].Err)
+			}
+			if _, ok := e.Blocked(chatter); !ok || e.Preset() != PresetPayments {
+				t.Errorf("the rules in force changed: Chatter blocked %v, preset %d", ok, e.Preset())
+			}
+			var fe *FileError
+			err := e.SetPreset(PresetEvery)
+			if path == apps {
+				err = e.SetAppBlocked(dinely, true)
+			}
+			if !errors.As(err, &fe) || fe.Path != path || readFile(t, path) != c.data {
+				t.Errorf("Settings: %v, and the file:\n%s", err, readFile(t, path))
+			}
+		})
+	}
+}
+
+// TestMisspelledFieldAtStart: the same edit made while Pinky did not run
+// does not keep it from starting. What Pinky knows of the file is in force,
+// the problem shows, and Settings leaves the file alone until it is fixed.
+func TestMisspelledFieldAtStart(t *testing.T) {
+	e, rules, apps := loadIn(t)
+	const good = "add:\n  blocked:\n    ids: [com.chatter.app]\n"
+	const typo = good + "  finance:\n    id: [com.dinely.app]\n"
+	handEdit(t, apps, good)
+	e.Refresh()
+	start := func(data string) *Engine {
+		t.Helper()
+		handEdit(t, apps, data)
+		e, err := Load(rules, apps)
+		if err != nil {
+			t.Fatalf("Pinky does not start: %v", err)
+		}
+		return e
+	}
+	e = start(typo)
+	if _, ok := e.Blocked(chatter); !ok {
+		t.Error("what the file says rightly is not in force")
+	}
+	problem := func(when string) {
+		t.Helper()
+		if p := e.Problems(); len(p) != 1 || p[0].Path != apps || !strings.Contains(p[0].Error(), `unknown field "id"`) {
+			t.Fatalf("%s: problems %v", when, p)
+		}
+	}
+	problem("at start")
+	// Told once, for the log.
+	if got := e.Refresh(); len(got) != 1 || got[0].Path != apps || got[0].Err == nil {
+		t.Fatalf("changes after the start: %+v", got)
+	}
+	var fe *FileError
+	if err := e.SetAppBlocked(dinely, true); !errors.As(err, &fe) || readFile(t, apps) != typo {
+		t.Fatalf("Settings: %v, and the file:\n%s", err, readFile(t, apps))
+	}
+	// Touching the file fixes nothing.
+	later := time.Now().Add(time.Minute)
+	if err := os.Chtimes(apps, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Refresh(); len(got) != 0 {
+		t.Fatalf("changes after a touch: %+v", got)
+	}
+	problem("after a touch")
+
+	handEdit(t, apps, strings.Replace(typo, "id:", "ids:", 1))
+	if got := e.Refresh(); len(got) != 1 || got[0].Err != nil || len(e.Problems()) != 0 {
+		t.Fatalf("changes after the fix: %+v, problems %v", got, e.Problems())
+	}
+	if rule, ok := e.Blocked(dinely); !ok || rule != "Finance apps" {
+		t.Errorf("Dinely after the fix: %q %v", rule, ok)
+	}
+	if err := e.SetAppBlocked(dinely, true); err != nil {
+		t.Error(err)
+	}
+
+	// A file that does not parse still stops the start, as before.
+	handEdit(t, apps, "add: [\n")
+	if _, err := Load(rules, apps); err == nil {
+		t.Error("a broken file is used")
+	}
+}
+
+// TestReloadMisspelledThenPutBack: after Reload took what it knows of a
+// file, putting back the version before it takes effect.
+func TestReloadMisspelledThenPutBack(t *testing.T) {
+	e, _, apps := loadIn(t)
+	const good = "add:\n  blocked:\n    ids: [com.chatter.app]\n"
+	handEdit(t, apps, good)
+	e.Refresh()
+	handEdit(t, apps, "adds:\n  blocked:\n    ids: [com.chatter.app]\n")
+	var fe *FileError
+	if err := e.Reload(); !errors.As(err, &fe) {
+		t.Fatalf("Reload: %v", err)
+	}
+	e.Refresh()
+	handEdit(t, apps, good)
+	if got := e.Refresh(); len(got) != 1 || got[0].Err != nil || len(e.Problems()) != 0 {
+		t.Fatalf("changes: %+v, problems %v", got, e.Problems())
+	}
+	if _, ok := e.Blocked(chatter); !ok {
+		t.Error("the version put back is not in force")
+	}
+}
+
 // TestRefreshKeepsRuntimeSwitches checks that hand edits, and Reload, keep
 // what the files do not hold: read-only mode for one phone and apps added
 // at run time.

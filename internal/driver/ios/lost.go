@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os/exec"
@@ -124,6 +125,8 @@ type lostState struct {
 	netted  map[string]time.Time // by UDID: when usbmuxd last listed it over the network
 	notSeen map[string]bool      // logged as not seen on Wi-Fi
 	hotspot map[string]time.Time // by UDID: on its own Personal Hotspot since, while missing (hotspotMux looks for it there)
+	errSaid string               // why the search gets no answers, as last logged
+	blocked error                // the system does not let Pinky use the local network (mdns.ErrNotAllowed), as the search last found while Pinky uses phones over Wi-Fi
 
 	// For tests.
 	browseFn func() (bonjourSource, error)
@@ -208,6 +211,7 @@ func (p *Provider) lostPhones(listed, cabled, netted map[string]bool) []driver.I
 		w.mu.Lock()
 		w.stopLocked()
 		w.seen = map[string]time.Time{}
+		w.blocked = nil
 		w.mu.Unlock()
 		return nil
 	}
@@ -252,10 +256,14 @@ func (p *Provider) lostPhones(listed, cabled, netted map[string]bool) []driver.I
 	}
 
 	// The phones on their own Personal Hotspot go to Pinky's own usbmuxd
-	// once w.mu is released.
-	var onHotspot []string
-	var hotspotAt netip.Addr
-	defer func() { p.hotspotMux(onHotspot, hotspotAt) }()
+	// once w.mu is released, and so do those no record names while this
+	// Mac is on a hotspot (unseen): their records may never come (#331).
+	var onHotspot, unseen []string
+	var hotspotAt, unseenAt netip.Addr
+	defer func() {
+		p.hotspotMux(onHotspot, hotspotAt, false)
+		p.hotspotMux(unseen, unseenAt, true)
+	}()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var wanted []string
@@ -292,6 +300,12 @@ func (p *Provider) lostPhones(listed, cabled, netted map[string]bool) []driver.I
 		}
 		p.logger().Info("iphone: looking on the network for phones usbmuxd does not list", "phones", len(wanted))
 	}
+	searched := now.Sub(w.started) >= notSeenSearch
+	if searched {
+		w.noteErrLocked(p.logger(), w.src.Err())
+	}
+	var local netip.Addr // this Mac's address on a Personal Hotspot, read once needed
+	localRead := false
 	pairs := map[string]netmux.PairInfo{}
 	for _, id := range wanted {
 		pairs[id] = w.pairs[id].info
@@ -312,6 +326,14 @@ func (p *Provider) lostPhones(listed, cabled, netted map[string]bool) []driver.I
 			delete(w.seen, id)
 			delete(w.reports, id)
 			delete(w.hotspot, id)
+			if paired && searched {
+				if !localRead {
+					local, localRead = w.hotspotLocal(), true
+				}
+				if local.IsValid() {
+					unseen, unseenAt = append(unseen, id), local
+				}
+			}
 			if paired && recent && now.Sub(pulled) >= notSeenAfter && now.Sub(w.started) >= notSeenSearch {
 				if !w.notSeen[id] {
 					w.notSeen[id] = true
@@ -344,6 +366,17 @@ func (p *Provider) lostPhones(listed, cabled, netted map[string]bool) []driver.I
 			}
 		} else {
 			delete(w.hotspot, id)
+			// Its records name no IPv4 address (yet), so none on this
+			// Mac's hotspot either: lockdown there is asked which phone
+			// it is.
+			if searched && !slices.ContainsFunc(found[id], func(s mdns.Service) bool { return slices.ContainsFunc(s.Addrs, netip.Addr.Is4) }) {
+				if !localRead {
+					local, localRead = w.hotspotLocal(), true
+				}
+				if local.IsValid() {
+					unseen, unseenAt = append(unseen, id), local
+				}
+			}
 		}
 		wait := lostAfter
 		if recent {
@@ -406,6 +439,38 @@ func (w *lostState) stopLocked() {
 		w.src.Close()
 		w.src = nil
 	}
+	w.errSaid = ""
+}
+
+// noteErrLocked logs why the search gets no answers (bonjourSource.Err)
+// when that changes, and keeps whether the system does not let Pinky use
+// the local network, which CheckHost says. The caller holds w.mu.
+func (w *lostState) noteErrLocked(log *slog.Logger, err error) {
+	said := ""
+	if err != nil {
+		said = err.Error()
+	}
+	if said != w.errSaid {
+		if err != nil {
+			log.Warn("iphone: the search for phones usbmuxd does not list gets no answers on the network", "err", err)
+		} else {
+			log.Info("iphone: the search for phones on the network gets answers again")
+		}
+		w.errSaid = said
+	}
+	w.blocked = nil
+	if errors.Is(err, mdns.ErrNotAllowed) {
+		w.blocked = err
+	}
+}
+
+// localNetworkBlocked returns why the system does not let Pinky look for
+// phones on the local network, as the search for phones usbmuxd does not
+// list found, or nil.
+func (p *Provider) localNetworkBlocked() error {
+	p.lost.mu.Lock()
+	defer p.lost.mu.Unlock()
+	return p.lost.blocked
 }
 
 // ownHotspot returns this Mac's address on a missing phone's own Personal
@@ -417,16 +482,23 @@ func (w *lostState) ownHotspot(svcs []mdns.Service) (netip.Addr, bool) {
 	if !slices.ContainsFunc(svcs, func(s mdns.Service) bool { return slices.Contains(s.Addrs, hotspotPhone) }) {
 		return netip.Addr{}, false
 	}
+	local := w.hotspotLocal()
+	return local, local.IsValid()
+}
+
+// hotspotLocal returns this Mac's address in hotspotNet, or none when it
+// has none.
+func (w *lostState) hotspotLocal() netip.Addr {
 	local := w.localFn
 	if local == nil {
 		local = localAddrs
 	}
 	for _, a := range local() {
 		if hotspotNet.Contains(a) {
-			return a, true
+			return a
 		}
 	}
-	return netip.Addr{}, false
+	return netip.Addr{}
 }
 
 // localAddrs returns this computer's addresses.

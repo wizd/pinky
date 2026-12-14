@@ -55,6 +55,10 @@ const (
 	stuckFor   = 2 * time.Minute
 	stuckGap   = 5 * time.Minute
 
+	// stuckWarnReads silent reads in a row, before the run is long enough
+	// to call the daemon stuck, tell the agent it may pass (axSilentError).
+	stuckWarnReads = 2
+
 	// stuckPictureFresh is how recent a picture of the phone's says that
 	// it still gives them; stuckShotEvery spaces the screenshots taken to
 	// see, when nothing else took one, and stuckShotWait bounds each.
@@ -89,8 +93,9 @@ func (s *axStuck) answered() (was bool, lasted time.Duration) {
 
 // silent counts a read that found the daemon silent, ending at now with
 // err. due says the run is long enough to call the daemon stuck, or was
-// found so; lasted is how long it has run.
-func (s *axStuck) silent(now time.Time, err error) (due bool, lasted time.Duration) {
+// found so; reads is how many reads it holds, and lasted how long it has
+// run.
+func (s *axStuck) silent(now time.Time, err error) (due bool, reads int, lasted time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.reads == 0 || (s.since.IsZero() && now.Sub(s.last) > stuckGap) {
@@ -99,7 +104,7 @@ func (s *axStuck) silent(now time.Time, err error) (due bool, lasted time.Durati
 	s.reads++
 	s.last, s.cause = now, err
 	lasted = now.Sub(s.first)
-	return !s.since.IsZero() || (s.reads >= stuckReads && lasted >= stuckFor), lasted
+	return !s.since.IsZero() || (s.reads >= stuckReads && lasted >= stuckFor), s.reads, lasted
 }
 
 // found marks the run as a stuck daemon; newly says it was not before, and
@@ -169,7 +174,10 @@ func (d *Device) followStuck(ctx context.Context, st ObserveStats, err error, lo
 	if !lockdownOK || !errors.Is(st.RAXError, errRAXTimeout) || !inspectorSilent(st.WalkError) {
 		return err // something else failed: it neither counts nor clears
 	}
-	due, lasted := d.stuck.silent(time.Now(), err)
+	due, silent, lasted := d.stuck.silent(time.Now(), err)
+	if !due && silent >= stuckWarnReads {
+		return &axSilentError{Reads: silent, For: lasted, Cause: err}
+	}
 	if !due || !d.pictureFresh(ctx) {
 		return err
 	}
@@ -231,6 +239,28 @@ func (e *axStuckError) Error() string {
 		"while screenshots and taps still work. Restarting Pinky or reconnecting the iPhone does not bring it back; "+
 		"only restarting the iPhone does. Do not try to restart the iPhone yourself: call phone_handoff and ask the person "+
 		"to restart it, then read the screen again (last error: %v)", e.For.Round(time.Second), e.Cause)
+}
+
+// axSilentError is a read's error once stuckWarnReads reads in a row found
+// the daemon silent, before it is found stuck (GitHub issue #273: an iPhone
+// 17 on iOS 27.3 answered none of 24 reads over 84 s in a long list of a
+// third-party app, each read taking 3 to 11 s, and the agent read again at
+// once each time with nothing to tell it what went on). It says that the
+// service may come back, and to read less often meanwhile. Like
+// axStuckError it wraps nothing: the gateway would put its own words for
+// a deadline in place of these.
+type axSilentError struct {
+	Reads int           // reads in a row that found the daemon silent
+	For   time.Duration // since the first of them
+	Cause error         // what the read failed with
+}
+
+func (e *axSilentError) Error() string {
+	return fmt.Sprintf("the iPhone's accessibility service did not answer the last %d screen reads (over %s), "+
+		"by either of the two ways Pinky reads the screen. It often answers again within a minute or two. "+
+		"Wait about 15 seconds before the next read rather than reading again at once: each read waits several seconds "+
+		"for the service. If it does not answer for over two minutes, the read says what to do (last error: %v)",
+		e.Reads, e.For.Round(time.Second), e.Cause)
 }
 
 // checkReading says whether screen reads found the accessibility daemon

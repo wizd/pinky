@@ -3,6 +3,7 @@ package ios
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ type appLookups struct {
 	mu     sync.Mutex
 	procs  []time.Duration // each read of the process list
 	failed []bool          // which of them failed
+	late   []int           // which of them did not come in time: 1 an older list served, 2 none did
 	waits  []time.Duration // each wait for the app list
 	old    time.Duration   // the age of the app list that served as it was; 0: none did
 }
@@ -46,7 +48,35 @@ func (l *appLookups) listed(took time.Duration, err error) {
 	l.mu.Lock()
 	l.procs = append(l.procs, took)
 	l.failed = append(l.failed, err != nil)
+	l.late = append(l.late, 0)
 	l.mu.Unlock()
+}
+
+// listLate marks the last list counted as one that did not come in time,
+// served says whether an older list served instead (listProcesses).
+func (l *appLookups) listLate(served bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if n := len(l.late); n > 0 {
+		l.late[n-1] = 2
+		if served {
+			l.late[n-1] = 1
+		}
+	}
+}
+
+// waitedLate reports whether the read already waited for a list in vain:
+// its other lookups then take what has come, without waiting again.
+func (l *appLookups) waitedLate() bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.ContainsFunc(l.late, func(v int) bool { return v != 0 })
 }
 
 // waited counts a wait for the app list.
@@ -98,7 +128,12 @@ func (l *appLookups) String() string {
 	var parts []string
 	for i, d := range l.procs {
 		s := fmt.Sprintf("process list %v", d.Round(time.Millisecond))
-		if l.failed[i] {
+		switch {
+		case l.late[i] == 1:
+			s += " (not in time: an older list served)"
+		case l.late[i] == 2:
+			s += " (not in time)"
+		case l.failed[i]:
 			s += " (failed)"
 		}
 		parts = append(parts, s)

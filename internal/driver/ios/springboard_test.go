@@ -136,3 +136,60 @@ func TestRAXScreenElementsUnderBanner(t *testing.T) {
 		t.Errorf("elements %+v; want the Back button under the banner left out", got)
 	}
 }
+
+// A read waits, up to its bound, for the look at SpringBoard it started: a
+// banner that came since the last look is over the app now, and the read
+// leaves out what it covers (GitHub issue #330).
+func TestSpringBoardOverlaysWaitsForLook(t *testing.T) {
+	d := &Device{}
+	d.sb.last = &sbProbe{at: time.Now()} // the last look: nothing over the app
+	done := make(chan struct{})
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		d.sb.mu.Lock()
+		d.sb.last = &sbProbe{overlays: []sbOverlay{banner()}, at: time.Now()}
+		d.sb.mu.Unlock()
+		close(done)
+	}()
+	over, ok := d.springBoardOverlays(done, time.Second)
+	if !ok || len(over) != 1 || over[0].key != banner().key {
+		t.Fatalf("overlays %+v, %v; want the banner the look in flight found", over, ok)
+	}
+	// A look that does not end in time leaves the last one's result.
+	over, ok = d.springBoardOverlays(make(chan struct{}), 10*time.Millisecond)
+	if !ok || len(over) != 1 {
+		t.Fatalf("overlays %+v, %v", over, ok)
+	}
+}
+
+// Before a tap, only what came since the last read counts: the read left
+// out the app's elements under what it showed. Status banners take no
+// touches that matter, and on SpringBoard's own screen nothing applies.
+func TestNewOverlayRects(t *testing.T) {
+	hud := sbOverlay{key: [2]uint64{37, 700}, els: []raxElement{
+		sbEl(700, -1, xcStaticText, traitStaticText, "Silent Mode", axpRect{100, 10, 175, 36})}}
+	p := &sbProbe{overlays: []sbOverlay{timerAlert(), banner(), hud}, at: time.Now()}
+	got := newOverlayRects(p, map[[2]uint64]bool{timerAlert().key: true}, 3, 1125, 2436)
+	if len(got) != 1 || got[0] != (screen.Rect{X: 24, Y: 30, W: 1077, H: 240}) {
+		t.Errorf("new overlays %v; want the banner alone", got)
+	}
+	if got := newOverlayRects(p, nil, 3, 1125, 2436); len(got) != 2 {
+		t.Errorf("after a read that showed none: %v", got)
+	}
+	if got := newOverlayRects(&sbProbe{front: true, overlays: p.overlays}, nil, 3, 1125, 2436); len(got) != 0 {
+		t.Errorf("with SpringBoard in front: %v", got)
+	}
+}
+
+// The read records what it showed and how it placed it; without a session
+// to look with, NewOverlays says it cannot tell, and the tap goes ahead.
+func TestNewOverlaysNoSession(t *testing.T) {
+	d := &Device{}
+	d.noteReadOverlays(3, 1125, 2436, []sbOverlay{banner()})
+	if !d.sb.read[banner().key] || d.sb.scale != 3 || d.sb.width != 1125 || d.sb.height != 2436 {
+		t.Fatalf("noted read %v, scale %v, size %dx%d", d.sb.read, d.sb.scale, d.sb.width, d.sb.height)
+	}
+	if _, err := d.NewOverlays(context.Background()); err == nil {
+		t.Fatal("a look without a session")
+	}
+}

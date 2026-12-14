@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -160,7 +162,8 @@ func TestSharedSessionIncident(t *testing.T) {
 // phone.
 func TestConnectAnotherTaskRefused(t *testing.T) {
 	ctx := context.Background()
-	g, ipad, _ := coworkPhones(t)
+	var log syncBuffer
+	g, ipad, _ := coworkPhones(t, func(o *Options) { o.Logger = slog.New(slog.NewTextHandler(&log, nil)) })
 	s := call(t, g, cowork)
 	mustStatus(t, s.Connect(ctx, ConnectRequest{Device: "ipad", Task: taskA}), StatusSettled)
 	idA, _ := taskOn(t, g, "ipad")
@@ -173,6 +176,12 @@ func TestConnectAnotherTaskRefused(t *testing.T) {
 	}
 	if id, title := taskOn(t, g, "ipad"); id != idA || title != taskA {
 		t.Fatalf("the refused connect touched the iPad: task %s %q", id, title)
+	}
+	// The log names the running task only as task=, which feedback's
+	// diagnostics take out (telemetry.Redactor).
+	if out := log.String(); !strings.Contains(out, "phone_connect for another task refused") ||
+		strings.Contains(strings.ReplaceAll(out, fmt.Sprintf("task=%q", taskA), ""), taskA) {
+		t.Fatalf("logged:\n%s", out)
 	}
 	for _, tv := range g.Tasks() {
 		if tv.ID == idA && tv.State != TaskWorking {

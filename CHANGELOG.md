@@ -2,6 +2,96 @@
 
 What changed for people in each release of Pinky, newest first. A version is the release's date in Asia/Shanghai and that day's count: 2026.1107.2 is the second release of 7 November 2026. Notes wait under "Unreleased" until the next release takes them; see [docs/RELEASING.md](docs/RELEASING.md).
 
+## 2026.1214.1 (2026-12-14)
+
+- Installing Pinky on an iPhone with a paid Apple developer team now gets the full Pinky with its own VPN instead of the lite version that needs LocalDevVPN. Thanks @pseudoyu, and @bkonia for the report.
+
+## 2026.1213.9 (2026-12-13)
+
+- Setting a phone's simulated location to a latitude or longitude of NaN is now refused instead of passed on to the phone. Thanks @sarankumar1325.
+
+## 2026.1213.8 (2026-12-13)
+
+- Sizes just under the next unit now read in that unit: 1 MB instead of 1000 KB, 1 TB instead of 1000 GB. Thanks @sarankumar1325.
+
+## 2026.1213.7 (2026-12-13)
+
+- When Pinky starts while your Mac is already on your iPhone's Personal Hotspot, it now finds the iPhone there instead of leaving it offline. Thanks @SamuelZ12.
+- If macOS doesn't let Pinky look for iPhones on your network, the iPhone's checkup now says so and opens the Local Network setting.
+
+## 2026.1213.6 (2026-12-13)
+
+- On an iPhone whose connection is slow, screen reads no longer take ten seconds or more each when the phone is slow to list its running apps. Thanks @bbnotcode.
+
+## 2026.1213.5 (2026-12-13)
+
+- On an iPhone, a tap no longer lands on a notification banner that came after the agent read the screen: Pinky looks again just before it taps, and when a banner now covers the spot, it taps nothing and tells the agent. Thanks @bbnotcode.
+
+## 2026.1213.4 (2026-12-13)
+
+- Pinky on an Android phone now counts a screen that is off, or shows only the always-on clock, as locked: the agent asks you to turn the phone on instead of reading an empty screen again and again. Thanks @pseudoyu.
+
+## 2026.1213.3 (2026-12-13)
+
+- While another agent on an Android phone (such as Claude Code in Termux) is using it, Pinky's own screens there now say so, with a **Stop** button. **Start** waits until it's done, and the floating button hides meanwhile, so it no longer gets in the agent's way. Thanks @pseudoyu.
+
+## 2026.1213.2 (2026-12-13)
+
+- A scheduled task in Pinky on an Android phone now waits, up to 15 minutes, while another agent on that phone (such as Claude Code in Termux) is using it, instead of failing and losing that run. Thanks @pseudoyu.
+- Connecting an Android phone by IP address or Tailscale address that has not allowed this computer yet now waits for you to tap Allow on the phone, instead of failing at once. Thanks @pseudoyu.
+- While an iPhone's accessibility service is not answering, a batch step that swipes until some text shows no longer stops at a row that is still scrolled out of view. Thanks @pseudoyu.
+- The diagnostics in **Help › Send Feedback…** no longer include task titles or Tailscale login names. Thanks @pseudoyu.
+
+## 2026.1213.1 (2026-12-13)
+
+- An Android phone you add with **Add phone › Android › Connect by IP address** now connects again by itself after Pinky, adb or the computer restarts, and says why while it is offline. Removing it from Pinky no longer turns off the network connection another computer set up on it. Thanks @pseudoyu.
+
+## 2026.1212.8 (2026-12-12)
+
+- When an iPhone's screen reader stops answering for a while, agents are now told after the second failed read that it often comes back within a minute or two, and to wait about 15 seconds before reading again, instead of only seeing a timeout. Thanks @bbnotcode.
+- A misspelled field in `rules.yaml` or `apps.yaml` that you edit by hand, such as `id` for `ids`, is no longer passed over silently: Settings › Safety says which line is wrong, and Pinky keeps the rules it had until you fix it. Thanks @pseudoyu.
+
+## 2026.1212.7 (2026-12-12)
+
+- Typing into a long text editor on an iPhone, such as an app's configuration editor, is no longer refused as a password or code field because of what the text in it says. When Pinky does refuse typing there, it now says what made it take the field for one. Thanks @bbnotcode.
+
+## 2026.1212.6 (2026-12-12)
+
+- When an agent cancels a task it handed to Pinky, it is now told at once that the task is cancelled, and can hand over the next one right away. Thanks @pseudoyu.
+- When a task an agent handed to Pinky ends before reading the agent's last message, the agent is now told, and can carry the task on. Thanks @pseudoyu.
+
+## 2026.1212.5 (2026-12-12)
+
+- `pinky task run` now also lists the step you approved. It used to be missing when that step was done within about 2 seconds of your answer. Thanks @pseudoyu.
+
+## 2026.1212.4 (2026-12-12)
+
+- When a new agent connects from two windows at once, allowing it on one card now lets both in. The second card used to stay open, and that window kept waiting for it. Thanks @pseudoyu.
+
+## 2026.1212.3 (2026-12-12)
+
+- A scheduled task that runs late, after Pinky starts or the computer wakes, now waits up to 15 minutes for a phone that is busy or in use, instead of being skipped at once. Thanks @pseudoyu.
+
+## 2026.1212.2 (2026-12-12)
+
+- `pinky task` with a command it doesn't know, such as a typo, now says which word it didn't recognize before showing the usage. Thanks @6moran.
+
+## 2026.1212.1 (2026-12-12)
+
+- On iPhone, when an app's text field loses focus as Pinky starts typing into it, the agent is now told so and to type with the on-screen keyboard's keys, instead of being sent to tap the field and type again, which failed the same way. Thanks @SamuelZ12 for reporting it.
+
+## 2026.1211.1 (2026-12-11)
+
+- A scheduled task that comes due while another scheduled task is still running now waits up to 15 minutes for it, as when the phone is busy, and is then skipped as busy. Before, it waited 30 minutes and was reported as skipped because Pinky wasn't running. Thanks @6moran.
+
+## 2026.1210.1 (2026-12-10)
+
+- Pinky no longer quits when you close its window while an agent is sending a message to a task it handed Pinky (`phone_task_steer`) or waiting for one (`phone_task_wait`). Thanks @RubberDuck-OpenSourceTeam.
+
+## 2026.1209.1 (2026-12-09)
+
+- On iPhone, Pinky now also recognizes iOS's own keyboard when it shows numbers, symbols or emoji, so agents no longer see its keys as the app's buttons. Thanks @tangh.
+
 ## 2026.1208.9 (2026-12-08)
 
 - Pinky now also finds an agent's command, such as `claude` or `codex`, in Node versions installed with fnm in `~/.local/share/fnm`, where fnm keeps them today, or in `~/Library/Application Support/fnm`, where older fnm kept them on macOS, and with nvm in `~/.config/nvm`. It looks there when your shell's PATH doesn't have the command.

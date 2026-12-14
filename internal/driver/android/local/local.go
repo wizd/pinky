@@ -169,6 +169,7 @@ func (d *Device) Observe(ctx context.Context, opt driver.ObserveOptions) (*scree
 		return nil, d.wrap(err)
 	}
 	s := agentScreen(t, d.app.Package)
+	s.Locked = locked(t)
 	s.CapturedAt = d.c.HostTime(t.Time)
 	if s.App.Name == "" {
 		s.App.Name = d.appName(s.App.ID)
@@ -217,14 +218,22 @@ func ownRects(w companion.Window) []screen.Rect {
 	return out
 }
 
-// Locked reports whether the keyguard shows, from a tree read without its
-// nodes' text.
+// locked reports whether t, the phone's own screen, is out of the agent's
+// reach until the person comes: the keyguard shows, or the screen is off.
+// A phone without a lock screen, or one that locks a while after its
+// screen went off, has no keyguard then, only an empty tree, which the
+// agent would take for an app that is still loading. Nothing here turns
+// the screen on.
+func locked(t *companion.Tree) bool { return t.Locked || t.Display.Off }
+
+// Locked reports whether the phone is locked or its screen off, from a
+// tree read without its nodes' text.
 func (d *Device) Locked(ctx context.Context) (bool, error) {
 	t, err := d.c.Dump(ctx, companion.DumpOptions{MaxNodes: 1})
 	if err != nil {
 		return false, d.wrap(err)
 	}
-	return t.Locked, nil
+	return locked(t), nil
 }
 
 // Shot is a screenshot as the service sent it, with its timings.

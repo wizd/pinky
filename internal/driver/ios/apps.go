@@ -465,22 +465,138 @@ const featureListProcesses = "com.apple.coredevice.feature.listprocesses"
 // processPaths lists the device's processes as pid -> executable path.
 func (d *Device) processPaths(ctx context.Context) (map[uint64]string, error) {
 	start := time.Now()
-	m, err := d.listProcesses(ctx)
-	lookupsOf(ctx).listed(time.Since(start), err)
+	look := lookupsOf(ctx)
+	m, late, err := d.listProcesses(ctx, look)
+	look.listed(time.Since(start), err)
+	if late {
+		look.listLate(err == nil)
+	}
 	return m, err
 }
 
-func (d *Device) listProcesses(ctx context.Context) (map[uint64]string, error) {
+// procListWait is how long a caller waits for the process list, and
+// procListTimeout how long the list itself may take. The list is read
+// apart from its caller (procLists): cut short, its exchange would close
+// the kept connection to the app service (procConn), and the next list
+// would dial again, a round of handshakes through the tunnel. Over a slow
+// link that made each list take longer than the wait, so that every list
+// was cut and none came: a read waited 5 s for each of the two or three
+// lists it asks for, all of them failing, about 10 s a read (GitHub issue
+// #330).
+var procListWait = 5 * time.Second
+
+const procListTimeout = 20 * time.Second
+
+// procLastKeep is how old the last list that came may be to serve a read
+// whose own list did not come in time. A read asks the list for processes
+// it sees on screen, which an older list has unless they started since,
+// and a process id stays with its process: what an older list says of a
+// process stands.
+const procLastKeep = 30 * time.Second
+
+var errProcListLate = errors.New("the process list did not come in time")
+
+// procLists runs the process lists apart from their callers. A screen read
+// waits for a list under way rather than ask for another, and waits at
+// most once (appLookups.late): its other lookups take what has come.
+type procLists struct {
+	mu     sync.Mutex
+	run    *procRun          // the list reads wait for; nil: none under way
+	last   map[uint64]string // the last list that came
+	lastAt time.Time
+}
+
+// procRun is one list read apart: done closes once m or err is set.
+type procRun struct {
+	done chan struct{}
+	m    map[uint64]string
+	err  error
+}
+
+// listProcesses returns the process list, read apart (procLists), and
+// whether the caller's wait ran out. look is the screen read the caller
+// is part of, nil for none: such a caller has a list of its own, read now,
+// and no older one, as it may act on what it finds (stopping an app).
+func (d *Device) listProcesses(ctx context.Context, look *appLookups) (map[uint64]string, bool, error) {
+	list := d.procLister() // before the lock: waking the link may take a while
+	p := &d.plists
+	p.mu.Lock()
+	r := p.run
+	if r == nil || look == nil {
+		r = d.startProcList(list)
+		if look != nil {
+			p.run = r
+		}
+	}
+	p.mu.Unlock()
+	select {
+	case <-r.done:
+		return r.m, false, r.err
+	default:
+	}
+	wait := procListWait
+	if look.waitedLate() {
+		wait = 0
+	}
+	if wait > 0 {
+		t := time.NewTimer(wait)
+		defer t.Stop()
+		select {
+		case <-r.done:
+			return r.m, false, r.err
+		case <-t.C:
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		}
+	}
+	if look != nil {
+		p.mu.Lock()
+		m, at := p.last, p.lastAt
+		p.mu.Unlock()
+		if m != nil && time.Since(at) < procLastKeep {
+			return m, true, nil
+		}
+	}
+	return nil, true, errProcListLate
+}
+
+// procLister returns what reads the process list: the phone's, over the
+// link now, unless a test sets procsFn.
+func (d *Device) procLister() func(context.Context) (map[uint64]string, error) {
 	if d.procsFn != nil {
-		return d.procsFn(ctx)
+		return d.procsFn
 	}
-	c, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	out, err := d.procs.list(c, d.link())
-	if err != nil {
-		return nil, err
+	l := d.link()
+	return func(ctx context.Context) (map[uint64]string, error) {
+		out, err := d.procs.list(ctx, l)
+		if err != nil {
+			return nil, err
+		}
+		return readProcesses(out), nil
 	}
-	return readProcesses(out), nil
+}
+
+// startProcList starts list apart from its caller, with procListTimeout
+// for its own deadline.
+func (d *Device) startProcList(list func(context.Context) (map[uint64]string, error)) *procRun {
+	r := &procRun{done: make(chan struct{})}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), procListTimeout)
+		defer cancel()
+		m, err := list(ctx)
+		p := &d.plists
+		p.mu.Lock()
+		r.m, r.err = m, err
+		if err == nil {
+			p.last, p.lastAt = m, time.Now()
+		}
+		if p.run == r {
+			p.run = nil
+		}
+		p.mu.Unlock()
+		close(r.done)
+	}()
+	return r
 }
 
 // readProcesses reads the app service's process list as pid -> executable

@@ -39,8 +39,9 @@ import kotlin.math.abs
  * - A tap opens Pinky; a drag moves the button, which then keeps to the
  *   nearer edge.
  *
- * It hides while a task runs or Pinky on a computer uses the phone (the
- * Working pill shows then), and while Pinky's own screens are in front.
+ * It hides while a task runs, or an agent on the phone or Pinky on a
+ * computer uses it (the Working pill shows then), and while Pinky's own
+ * screens are in front.
  * Like the pill, the agent can never press it: its rect goes to OwnUI,
  * its window carries the title the local driver knows Pinky's by, and its
  * view is sensitive. Overlays draws the pill and the card; this class is
@@ -57,7 +58,7 @@ class QuickEntry(private val service: PinkyAccessibilityService) {
 
     private var view: ImageView? = null
     private var on = false // the person turned it on
-    private var busy = true // a task runs or a computer uses the phone; true until the core says otherwise
+    private var busy = true // a task runs, or an agent or a computer uses the phone; true until the core says otherwise
     private var ownScreen = false
     private val checkOwnScreen = Runnable { updateOwnScreen() }
 
@@ -98,7 +99,7 @@ class QuickEntry(private val service: PinkyAccessibilityService) {
         if (stopped) return
         // Without the core, or without its phone, nothing could start.
         busy = st == null || st.optJSONObject("device")?.optBoolean("ready") != true ||
-            st.optJSONObject("agent")?.optBoolean("running") == true || st.optJSONObject("computer") != null
+            st.optJSONObject("agent")?.optBoolean("running") == true || LocalAgents.othersWork(st)
         update()
     }
 

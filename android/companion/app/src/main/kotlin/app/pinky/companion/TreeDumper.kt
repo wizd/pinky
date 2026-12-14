@@ -52,6 +52,8 @@ class TreeDumper(private val service: PinkyAccessibilityService) {
             j.field("height", metrics.heightPixels)
             j.field("density_dpi", metrics.densityDpi)
             j.field("rotation", display.rotation * 90)
+            // Off or dozing (an always-on clock): its apps draw nothing.
+            j.flag("off", display.state in OFF)
         }
         j.endObject()
         // The phone's keyguard, which covers the main display only.
@@ -265,6 +267,9 @@ class TreeDumper(private val service: PinkyAccessibilityService) {
     companion object {
         private const val MAX_DEPTH = 256
         private const val MAX_REGION_RECTS = 32
+
+        // The states of a display that shows no app.
+        private val OFF = setOf(Display.STATE_OFF, Display.STATE_DOZE, Display.STATE_DOZE_SUSPEND)
 
         // Set by AccessibilityNodeInfoCompat.setRoleDescription and Compose.
         private const val ROLE_DESCRIPTION_KEY = "AccessibilityNodeInfo.roleDescription"

@@ -266,6 +266,7 @@ class AskActivity : Activity() {
         }
         if (st.optJSONObject("device")?.optBoolean("ready") != true) return getString(R.string.phone_ask_not_ready)
         if (st.optJSONObject("agent")?.optBoolean("running") == true) return getString(R.string.phone_err_busy)
+        st.optJSONObject("remote")?.let { return getString(R.string.phone_pill_agent, it.optString("agent")) }
         if (st.optJSONObject("computer") != null) return getString(R.string.phone_err_computer)
         return null
     }

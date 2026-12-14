@@ -323,4 +323,7 @@ func TestJudgeTyped(t *testing.T) {
 	if !strings.Contains(errUnfocused.Error(), "no field has focus") {
 		t.Error(errUnfocused)
 	}
+	if !strings.Contains(errFocusLost.Error(), "tapping its keys") {
+		t.Error(errFocusLost)
+	}
 }

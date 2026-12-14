@@ -142,7 +142,10 @@ func (c *Client) pairQuery(ctx context.Context, service string) (string, error) 
 }
 
 // Connect connects the server to a phone's adb over the network, as
-// `adb connect` does. A phone already connected is not an error.
+// `adb connect` does. A phone already connected is not an error. One that
+// does not know this computer gives an error wrapping ErrUnauthorized at
+// once, while it asks the person to allow the computer: the server keeps
+// that connection, which comes online when they do.
 func (c *Client) Connect(ctx context.Context, addr string) error {
 	resp, err := c.query(ctx, "host:connect:"+addr)
 	if err != nil {
@@ -151,6 +154,9 @@ func (c *Client) Connect(ctx context.Context, addr string) error {
 	resp = strings.TrimSpace(resp)
 	if strings.HasPrefix(resp, "connected to") || strings.HasPrefix(resp, "already connected to") {
 		return nil
+	}
+	if strings.HasPrefix(resp, "failed to authenticate to") {
+		return fmt.Errorf("adb: connect %s: %s: %w", addr, resp, ErrUnauthorized)
 	}
 	return fmt.Errorf("adb: connect %s: %s", addr, resp)
 }

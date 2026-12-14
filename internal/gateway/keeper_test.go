@@ -360,6 +360,31 @@ func TestKeeperStreamEnds(t *testing.T) {
 	waitKeeperStops(t, kp)
 }
 
+// TestKeeperEndsAfterQuiet: a stream that ends while the keeper is still
+// decoding is told as end, also when by then the video stayed quiet for
+// frameShotGap, as on a slow computer (go test -race on Windows) that
+// decodes the burst for longer than that. Holding the keeper's lock while
+// the stream ends and frameShotGap passes makes both true at its next look.
+func TestKeeperEndsAfterQuiet(t *testing.T) {
+	g, v, pkts, pics := shotTest(t)
+	src, k := mirrorWithBurst(t, g, v, pkts)
+	kp, wait := askKept(t, g)
+	kp.mu.Lock()
+	src.end(errors.New("the phone dropped"))
+	time.Sleep(frameShotGap + 50*time.Millisecond)
+	kp.ended = true
+	kp.mu.Unlock()
+	img, note, err := wait(frameShotTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPicture(t, pics, img, k+4)
+	if note.ended != "end" {
+		t.Errorf("ended %q, want end", note.ended)
+	}
+	waitKeeperStops(t, kp)
+}
+
 // TestNoKeeperForAShotAlone: a stream open for frameShot alone gets no
 // keeper; newestFrame decodes the few packets it holds.
 func TestNoKeeperForAShotAlone(t *testing.T) {

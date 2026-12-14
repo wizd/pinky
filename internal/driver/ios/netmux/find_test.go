@@ -577,3 +577,57 @@ func TestFinderAccept(t *testing.T) {
 		t.Errorf("lockdown asked %d times at %s", n, lan)
 	}
 }
+
+// TestFinderDirect: with no record of the phone on the network, as on a
+// Personal Hotspot whose records never come (#331), the Finder lists the
+// phone at a Direct address once lockdown there gives its UDID, also when
+// the search cannot start; not when lockdown there is another phone's or
+// does not say which it is. Lockdown is not asked which phone it is while
+// the phone's records name it.
+func TestFinderDirect(t *testing.T) {
+	const hotspot = "172.20.10.1"
+	for _, c := range []struct {
+		name, udid string
+		answered   bool
+		noSearch   bool
+		want       string
+	}{
+		{"its UDID", "IPHONE", true, false, hotspot},
+		{"its UDID, no search", "IPHONE", true, true, hotspot},
+		{"another phone", "OTHER", true, false, ""},
+		{"does not say", "", true, false, ""},
+		{"nothing there", "", false, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := newAddrTest(t, nil)
+			if c.noSearch {
+				a.s.f.BrowseFn = func() (Source, error) { return nil, errors.New("no network") }
+			}
+			asked := 0
+			a.s.f.Accept = func(addr netip.Addr) bool { return addr == netip.MustParseAddr(hotspot) }
+			a.s.f.Direct = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr(hotspot)} }
+			a.s.f.IdentifyFn = func(context.Context, netip.Addr) (string, bool) { asked++; return c.udid, c.answered }
+			a.answer(hotspot)
+			a.look(time.Minute, c.want)
+			if c.want != "" && asked != 1 {
+				t.Errorf("lockdown asked %d times which phone it is; want once, then only whether it answers", asked)
+			}
+			if n := int(time.Minute / identifyEvery); c.want == "" && (asked < n-2 || asked > n) {
+				t.Errorf("lockdown asked %d times which phone it is in a minute; want every %v", asked, identifyEvery)
+			}
+		})
+	}
+	t.Run("records name it", func(t *testing.T) {
+		both := iphoneService("192.168.89.20")
+		both.Addrs = append(both.Addrs, netip.MustParseAddr(hotspot))
+		a := newAddrTest(t, nil, both)
+		a.s.f.Accept = func(addr netip.Addr) bool { return addr == netip.MustParseAddr(hotspot) }
+		a.s.f.Direct = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr(hotspot)} }
+		a.s.f.IdentifyFn = func(context.Context, netip.Addr) (string, bool) {
+			t.Error("lockdown asked which phone it is, though the records name it")
+			return "IPHONE", true
+		}
+		a.answer(hotspot)
+		a.look(time.Minute, hotspot)
+	})
+}

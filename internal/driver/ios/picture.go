@@ -110,7 +110,8 @@ const (
 )
 
 // pictureSoftware lets the grader decode in software, for tests on
-// machines without a hardware decoder.
+// machines without a hardware decoder, and take as long as it needs: they
+// check its verdicts, and on a busy machine it goes over pictureBudget.
 var pictureSoftware bool
 
 // picVerdict is what a frame's decoded picture tells settling.
@@ -552,7 +553,7 @@ func (m *media) grade(g *grader) {
 		}
 		if !opened {
 			cost += (time.Since(start) - cost) / 16
-			if pics++; pics >= 60 && cost > pictureBudget {
+			if pics++; pics >= 60 && cost > pictureBudget && !pictureSoftware {
 				off("pictures take too long", "mean", cost.Round(100*time.Microsecond))
 				return
 			}

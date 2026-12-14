@@ -50,6 +50,7 @@ One set of states, in this order of precedence; the card shows the first that ho
 | Set up | A setup step is left | Set up Pinky | The steps, numbered, done ones ticked, the next one with its button | The next step's button |
 | Not ready | Set up, but the phone cannot be reached | Starting Pinky… / Pinky can't reach this phone | What to do | (iPhone: Turn on, when the VPN is off) |
 | Computer | Pinky on a computer holds the phone | Pinky on your computer is using this phone | Its task; "You can start a task here when it's done." (iPhone adds Pause connection) | Stop, when the computer's claim can be stopped |
+| Agent (Android) | An agent on the phone has it ([standalone-phone.md](standalone-phone.md#agents-on-this-phone)) | Claude Code is using the phone | As for a computer | Stop |
 | Running | A task runs | Pinky is working on it (a green dot) | The task; steps, cost, time; "Waiting for you: …" in amber while an approval waits; the person's messages Pinky has not read yet ("Pinky reads this at its next step") | Stop; a field "Add or change instructions…" with Send; Edit and Withdraw on each unread message |
 | Ended | The last task ended and was not dismissed | Done / Stopped / Couldn't finish / Couldn't start, with the end's color | The model's summary or why; the task; what it used; messages Pinky never read, when there are any | Dismiss (the task box stays below it); when it can go on (`continuable`), a field "Tell Pinky what to do next…" with Continue: the same task carries on, its limits counted anew |
 

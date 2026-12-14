@@ -1,6 +1,7 @@
 package ios
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -28,10 +29,22 @@ const traitPlaysSound = 1 << 4
 // hardly ever both play a click and spell a row, and stay listed too; so do
 // a page's own elements in a browser.
 //
+// A layout that spells no row (numbers and symbols, emoji, another script)
+// is told by the view iOS lays under its keyboard, marked traitRemoteHost:
+// keys within its frame are the keyboard's. An app's own keys have no such
+// view under them.
+//
 // systemKeys returns the positions of the keys in els, or nil when els
 // shows no such keyboard. Parents come before their children in els.
 func systemKeys(els []raxElement) map[int]bool {
+	var hosts []axpRect
+	for _, e := range els {
+		if e.Traits&traitRemoteHost != 0 && e.HasFrame {
+			hosts = append(hosts, e.Frame)
+		}
+	}
 	var letters []int
+	var hosted map[int]bool // the keys within a host's frame
 	var spelled strings.Builder
 	for i, e := range els {
 		if !isSystemKey(e) {
@@ -41,9 +54,15 @@ func systemKeys(els []raxElement) map[int]bool {
 			letters = append(letters, i)
 			spelled.WriteRune(unicode.ToLower(rs[0]))
 		}
+		if e.HasFrame && slices.ContainsFunc(hosts, func(h axpRect) bool { return liesIn(e.Frame, h) }) {
+			if hosted == nil {
+				hosted = map[int]bool{}
+			}
+			hosted[i] = true
+		}
 	}
 	if !spellsKeyboardRow(spelled.String()) {
-		return nil
+		return hosted
 	}
 	top, ok := commonAncestor(els, letters)
 	if !ok {
@@ -71,6 +90,12 @@ func systemKeys(els []raxElement) map[int]bool {
 func isSystemKey(e raxElement) bool {
 	const both = traitKeyboardKey | traitPlaysSound
 	return e.Traits&both == both && !e.Web
+}
+
+// liesIn reports whether a frame lies within another, give or take a point,
+// both in screen points.
+func liesIn(f, in axpRect) bool {
+	return f.X >= in.X-1 && f.Y >= in.Y-1 && f.X+f.W <= in.X+in.W+1 && f.Y+f.H <= in.Y+in.H+1
 }
 
 // spellsKeyboardRow reports whether letters, in order, hold a whole row of

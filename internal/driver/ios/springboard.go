@@ -77,7 +77,19 @@ type springBoardWatch struct {
 	// posted is the bundle id of the app that posted each notification
 	// overlay still shown ("" when not found), found when it came.
 	posted map[[2]uint64]string
+	// scale, width and height are the last read's pixels per point and
+	// screen size, and read the overlays it showed: what NewOverlays
+	// places overlays with, and leaves out.
+	scale         float64
+	width, height int
+	read          map[[2]uint64]bool
 }
+
+// sbWait bounds a read's wait for the look at SpringBoard it started, once
+// it has the app's tree: a banner that came since the last look lies over
+// the app now, and a tap aimed at what it covers would open it (GitHub
+// issue #330).
+const sbWait = time.Second
 
 // kickSpringBoard starts a look at SpringBoard's overlays, unless one is
 // under way, and returns a channel closed when the look in flight ends.
@@ -115,13 +127,15 @@ func (d *Device) kickSpringBoard(rax *raxSession) <-chan struct{} {
 }
 
 // springBoardOverlays returns what SpringBoard shows over the app in
-// front: the result of the look started for this read when it has ended,
-// else of the last one if it is recent.
-func (d *Device) springBoardOverlays(done <-chan struct{}) ([]sbOverlay, bool) {
+// front: the result of the look started for this read when it ends within
+// wait, else of the last one if it is recent.
+func (d *Device) springBoardOverlays(done <-chan struct{}, wait time.Duration) ([]sbOverlay, bool) {
+	t := time.NewTimer(wait)
 	select {
 	case <-done:
-	default:
+	case <-t.C:
 	}
+	t.Stop()
 	w := &d.sb
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -129,6 +143,77 @@ func (d *Device) springBoardOverlays(done <-chan struct{}) ([]sbOverlay, bool) {
 		return nil, false
 	}
 	return w.last.overlays, true
+}
+
+// noteReadOverlays keeps a read's pixels per point and screen size, and
+// the overlays it showed, for NewOverlays.
+func (d *Device) noteReadOverlays(scale float64, w, h int, over []sbOverlay) {
+	read := make(map[[2]uint64]bool, len(over))
+	for _, o := range over {
+		read[o.key] = true
+	}
+	d.sb.mu.Lock()
+	d.sb.scale, d.sb.width, d.sb.height, d.sb.read = scale, w, h, read
+	d.sb.mu.Unlock()
+}
+
+// errNoOverlayLook says that NewOverlays could not look at SpringBoard.
+var errNoOverlayLook = errors.New("no look at SpringBoard's overlays")
+
+// NewOverlays returns where SpringBoard's notifications and alerts that
+// the last read did not show lie over the app in front now, from a look
+// begun after the call (driver.OverlayChecker): a tap's last check before
+// it touches. The look runs on its own deadline (kickSpringBoard); the call
+// waits for it until ctx ends. Status banners are left out, as reads leave
+// them out of the places they cut the app's elements from (overlayEvents).
+func (d *Device) NewOverlays(ctx context.Context) ([]screen.Rect, error) {
+	rax, err, ok := d.raxHeld(d.tunnelOnly())
+	if !ok || err != nil || rax == nil {
+		return nil, errNoOverlayLook // no session to look with: dialing one takes too long
+	}
+	w := &d.sb
+	w.mu.Lock()
+	scale, sw, sh, read := w.scale, w.width, w.height, w.read
+	w.mu.Unlock()
+	if scale <= 0 || sw <= 0 || sh <= 0 {
+		return nil, errNoOverlayLook
+	}
+	begun := time.Now()
+	// A look in flight may have begun before the banner came: wait for it
+	// to end, then begin one.
+	for range 2 {
+		select {
+		case <-d.kickSpringBoard(rax):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		w.mu.Lock()
+		p := w.last
+		w.mu.Unlock()
+		if p == nil || p.at.Before(begun) {
+			continue
+		}
+		return newOverlayRects(p, read, scale, sw, sh), nil
+	}
+	return nil, errNoOverlayLook // the look failed
+}
+
+// newOverlayRects returns the places of the overlays p found that read
+// does not hold and that take touches.
+func newOverlayRects(p *sbProbe, read map[[2]uint64]bool, scale float64, w, h int) []screen.Rect {
+	if p.front {
+		return nil
+	}
+	var out []screen.Rect
+	for _, o := range p.overlays {
+		if read[o.key] || overlayKind(o.els) == screen.EventToast {
+			continue
+		}
+		if r := overlayRect(o, scale, w, h); !r.Empty() {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // probeSpringBoard reads SpringBoard's children that are not the status

@@ -47,15 +47,20 @@ import (
 // own port for `adb tcpip`.
 const AwayPort = 5555
 
-// netPhone is a phone whose adb Pinky had listen on the network, and the
-// addresses Pinky reaches it at.
+// netPhone is a phone whose adb listens on the network, and the addresses
+// Pinky reaches it at.
 type netPhone struct {
 	ID   string `json:"id"`             // the phone's id, its hardware serial
 	Name string `json:"name,omitempty"` // for the logs and while it is offline
 	Port int    `json:"port,omitempty"`
 	// LAN is its address on the computer's network, for a phone moved to
-	// Wi-Fi (SetPhoneWiFi); "" when Pinky does not reach it there this way.
+	// Wi-Fi (SetPhoneWiFi) or connected at an address the person typed
+	// (ConnectWiFi); "" when Pinky does not reach it there this way.
 	LAN string `json:"lan,omitempty"`
+	// Elsewhere reports that its adb listened already when the person typed
+	// that address, as after adb tcpip on another computer: removing the
+	// phone here leaves it listening.
+	Elsewhere bool `json:"elsewhere,omitempty"`
 	// Node and Tailnet are its Tailscale node id and address, for a phone
 	// used away from home (SetAway); "" when it is not.
 	Node    string `json:"node,omitempty"`

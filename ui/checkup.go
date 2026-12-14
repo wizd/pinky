@@ -585,6 +585,8 @@ func hostWords(missing, detail string) string {
 		return locales.CheckHostADBRestarts()
 	case "adb_no_network":
 		return locales.CheckHostADBNoNetwork()
+	case driver.FixLocalNetwork:
+		return locales.CheckHostLocalNetwork()
 	}
 	return ""
 }

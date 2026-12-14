@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +42,7 @@ type fakeADB struct {
 	quitOnConnect bool              // the server crashes on host:connect, as platform-tools 37 can
 	slowDevices   time.Duration     // how long host:devices-l takes, as on a busy computer
 	connectsOff   bool              // a phone host:connect reaches stays offline
+	asksAllow     bool              // a phone host:connect reaches asks the person to allow this computer (allow)
 	noRoute       bool              // the server cannot reach the network: host:connect and host:pair get no route
 	failConnects  int               // the next host:connects fail, as a TLS handshake that failed
 
@@ -234,6 +236,17 @@ func (f *fakeADB) handle(c net.Conn) {
 		}
 		if f.connectOK != nil && !f.connectOK[addr] {
 			reply("failed to connect to '" + addr + "': Connection refused")
+			return
+		}
+		if f.asksAllow {
+			// As platform-tools 37: the connection stays, and is there
+			// already the next time.
+			if line := addr + "\tunauthorized transport_id:8"; !slices.Contains(f.devices, line) {
+				f.devices = append(f.devices, line)
+				reply("failed to authenticate to " + addr)
+				return
+			}
+			reply("already connected to " + addr)
 			return
 		}
 		if f.connectsOff {
@@ -668,6 +681,54 @@ func TestPairWaitEndsInRequest(t *testing.T) {
 	stop()
 	if _, err := p.ConnectWiFi(gone, "192.168.1.42:41000"); errors.Is(err, driver.ErrOffline) {
 		t.Errorf("ConnectWiFi after the person left = %v", err)
+	}
+}
+
+// allow is the person tapping Allow on the phone at addr, which comes
+// online on the connection it has.
+func (f *fakeADB) allow(addr string) {
+	f.set(func(f *fakeADB) {
+		f.asksAllow = false
+		for i, line := range f.devices {
+			if strings.HasPrefix(line, addr+"\t") {
+				f.devices[i] = addr + "\tdevice product:x model:Pixel_9 device:x transport_id:8"
+				f.answers(addr)
+			}
+		}
+	})
+}
+
+// TestConnectWiFiWaitsForAllow: a phone that does not know this computer
+// asks the person to allow it, and the adb server says at once that it
+// failed to authenticate, while the connection waits for the answer.
+// ConnectWiFi waits too, and says that the phone did not come online only
+// when nobody allowed it in time.
+func TestConnectWiFiWaitsForAllow(t *testing.T) {
+	const addr = "192.168.1.42:5555"
+	f, p := newFakeADB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	f.set(func(f *fakeADB) { f.asksAllow = true })
+	tap := time.AfterFunc(500*time.Millisecond, func() { f.allow(addr) })
+	defer tap.Stop()
+	info, err := p.ConnectWiFi(ctx, addr)
+	if err != nil || info.State != driver.StateOnline {
+		t.Fatalf("ConnectWiFi = %+v, %v", info, err)
+	}
+	if got := f.connected(); len(got) != 1 {
+		t.Errorf("connected %q, want once", got)
+	}
+
+	old := connectTimeout
+	connectTimeout = time.Second
+	defer func() { connectTimeout = old }()
+	f.set(func(f *fakeADB) { f.asksAllow, f.devices = true, nil })
+	start := time.Now()
+	if _, err := p.ConnectWiFi(ctx, addr); !errors.Is(err, driver.ErrOffline) {
+		t.Errorf("ConnectWiFi, not allowed = %v", err)
+	}
+	if d := time.Since(start); d < connectTimeout/2 {
+		t.Errorf("gave up after %v, before the person could allow it", d)
 	}
 }
 

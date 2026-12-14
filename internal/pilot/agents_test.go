@@ -272,8 +272,8 @@ func TestAgentCancelsATask(t *testing.T) {
 	}
 	<-asked
 	text, _ = a.call(t, "phone_task_cancel", map[string]any{"task_id": id})
-	if !strings.Contains(text, "task_id: "+id) {
-		t.Fatalf("cancel:\n%s", text)
+	if !strings.HasPrefix(text, "cancelled · task_id: "+id) {
+		t.Fatalf("cancel answers before the task ended:\n%s", text)
 	}
 	text = a.waitEnd(t, id)
 	if !strings.HasPrefix(text, "cancelled") {
@@ -286,6 +286,40 @@ func TestAgentCancelsATask(t *testing.T) {
 	// The phone is free again.
 	if d := h.g.Devices()[0]; d.TaskID != "" {
 		t.Fatalf("the phone still runs %s", d.TaskID)
+	}
+}
+
+// TestAgentCancelsAWaitingTask: cancelling a task that waits for the person
+// answers that it is cancelled, takes the card back, and leaves the phone
+// free for the next task at once.
+func TestAgentCancelsAWaitingTask(t *testing.T) {
+	h := newHarness(t, func(o *gateway.Options) { o.TrustNewAgents = true })
+	h.api.turns = []func(string, *http.Request) any{
+		func(string, *http.Request) any {
+			return message("tool_use", 100, use("t1", "phone_request_approval", map[string]any{"summary": "Order lunch?"}))
+		},
+		func(string, *http.Request) any {
+			return message("tool_use", 100, use("t2", finishName, map[string]any{"outcome": "done", "summary": "Looked."}))
+		},
+	}
+	a := h.agent(t, "claude-code", Config{}, true)
+	text, _ := a.call(t, "phone_task_run", map[string]any{"task": "Order lunch"})
+	id := taskID(t, text)
+	if text, _ = a.call(t, "phone_task_wait", map[string]any{"task_id": id, "timeout_ms": 5000}); firstWord(text) != "waiting_for_person" {
+		t.Fatalf("wait:\n%s", text)
+	}
+	if text, _ = a.call(t, "phone_task_cancel", map[string]any{"task_id": id}); !strings.HasPrefix(text, "cancelled · task_id: "+id) {
+		t.Fatalf("cancel:\n%s", text)
+	}
+	if n := h.g.Needs(); len(n) != 0 {
+		t.Fatalf("cards left: %+v", n)
+	}
+	text, isErr := a.call(t, "phone_task_run", map[string]any{"task": "Look around"})
+	if isErr {
+		t.Fatalf("the next task:\n%s", text)
+	}
+	if text = a.waitEnd(t, taskID(t, text)); firstWord(text) != "done" {
+		t.Fatalf("the next task ended:\n%s", text)
 	}
 }
 
@@ -435,6 +469,64 @@ func TestAgentTaskSteerAndContinue(t *testing.T) {
 		if !strings.Contains(said, want) {
 			t.Fatalf("Activity's messages lack %q:\n%s", want, said)
 		}
+	}
+}
+
+// TestAgentMessageTheTaskDidNotRead: a message the agent sends while the
+// model writes its finish is not read before the task ends. The end says so,
+// and once the agent carries the task on, the model reads it too. The
+// person's own unread message is not the agent's to hear of.
+func TestAgentMessageTheTaskDidNotRead(t *testing.T) {
+	const unread = "ended before it read your last message"
+	h := newHarness(t, func(o *gateway.Options) { o.TrustNewAgents = true })
+	var a *agent
+	var id string
+	started := make(chan struct{})
+	finish := func(summary string) any {
+		return message("tool_use", 100, use("t1", finishName, map[string]any{"outcome": "done", "summary": summary}))
+	}
+	h.api.turns = []func(string, *http.Request) any{
+		func(string, *http.Request) any {
+			<-started
+			if _, err := h.r.Steer("pixel", "Skip the drinks"); err != nil {
+				t.Error(err)
+			}
+			return finish("Looked.")
+		},
+		func(string, *http.Request) any {
+			if text, isErr := a.call(t, "phone_task_steer", map[string]any{"task_id": id, "message": "Look at the cart too"}); isErr {
+				t.Errorf("steer:\n%s", text)
+			}
+			return finish("Looked again.")
+		},
+		func(string, *http.Request) any {
+			reqs := h.api.requests()
+			blocks := lastUser(t, reqs[len(reqs)-1])
+			text, _ := blocks[len(blocks)-1]["text"].(string)
+			if !strings.Contains(text, "Look at the cart too") || !strings.Contains(text, "Go on") {
+				t.Errorf("messages:\n%s", text)
+			}
+			return finish("Looked at the cart.")
+		},
+	}
+	a = h.agent(t, "claude-code", Config{}, true)
+	text, _ := a.call(t, "phone_task_run", map[string]any{"task": "Look around"})
+	id = taskID(t, text)
+	close(started)
+	if text = a.waitEnd(t, id); !strings.HasPrefix(text, "done") || strings.Contains(text, "ended before it read") {
+		t.Fatalf("with the person's message unread:\n%s", text)
+	}
+	if err := h.r.Continue("pixel", ""); err != nil {
+		t.Fatal(err)
+	}
+	if text = a.waitEnd(t, id); !strings.HasPrefix(text, "done") || !strings.Contains(text, unread) || !strings.Contains(text, "Looked again.") {
+		t.Fatalf("with the agent's message unread:\n%s", text)
+	}
+	if text, isErr := a.call(t, "phone_task_steer", map[string]any{"task_id": id, "message": "Go on"}); isErr {
+		t.Fatalf("carry on:\n%s", text)
+	}
+	if text = a.waitEnd(t, id); !strings.Contains(text, "Looked at the cart.") || strings.Contains(text, unread) {
+		t.Fatalf("once read:\n%s", text)
 	}
 }
 

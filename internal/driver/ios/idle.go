@@ -165,3 +165,5 @@ func (d *Device) Capturing() bool {
 }
 
 var _ driver.CaptureReporter = (*Device)(nil)
+
+var _ driver.OverlayChecker = (*Device)(nil)

@@ -73,6 +73,7 @@ class TaskActivity : Activity() {
     private lateinit var batteryBody: TextView
     private lateinit var batteryAllow: TextView
     private lateinit var computerCard: View
+    private lateinit var computerTitle: TextView
     private lateinit var computerTask: TextView
     private lateinit var computerStop: TextView
     private lateinit var runCard: View
@@ -276,11 +277,17 @@ class TaskActivity : Activity() {
         batteryBody.shown(!unrestricted)
         batteryAllow.shown(!unrestricted)
 
-        // Pinky on a computer drives the phone (its claim): a task here
-        // waits until it is done.
+        // An agent on this phone, or Pinky on a computer (its claim),
+        // drives the phone: a task here waits until it is done.
+        val remote = st?.optJSONObject("remote")?.takeIf { !running }
         val computer = st?.optJSONObject("computer")?.takeIf { !running }
-        computerCard.shown(ready && computer != null)
-        if (computer != null) {
+        computerCard.shown(ready && (remote != null || computer != null))
+        if (remote != null) {
+            computerTitle.say(getString(R.string.phone_pill_agent, remote.optString("agent")))
+            computerTask.say(remote.optString("task"))
+            computerStop.shown(true)
+        } else if (computer != null) {
+            computerTitle.say(getString(R.string.phone_computer_title))
             computerTask.say(computer.optString("task"))
             computerStop.shown(computer.optBoolean("stoppable"))
         } else {
@@ -354,9 +361,8 @@ class TaskActivity : Activity() {
     }
 
     private fun updateStart() {
-        // Start waits while Pinky on a computer uses the phone.
-        val computer = state?.optJSONObject("computer") != null
-        look.enable(startButton, input.text.isNotBlank() && !starting && !computer)
+        // Start waits while an agent or a computer uses the phone.
+        look.enable(startButton, input.text.isNotBlank() && !starting && !LocalAgents.othersWork(state))
     }
 
     // A task.
@@ -446,9 +452,8 @@ class TaskActivity : Activity() {
     }
 
     private fun updateContinue() {
-        val computer = state?.optJSONObject("computer") != null
         val pending = Steering.pending(state?.optJSONObject("agent")).size
-        look.enable(continueButton, Steering.canContinue(continueInput.text, pending, continuing, computer))
+        look.enable(continueButton, Steering.canContinue(continueInput.text, pending, continuing, LocalAgents.othersWork(state)))
     }
 
     /** Sends the field's message to the running task; the model reads it at its next step. */
@@ -529,9 +534,8 @@ class TaskActivity : Activity() {
      */
     private fun continueTask() {
         val text = continueInput.text.toString().trim()
-        val computer = state?.optJSONObject("computer") != null
         val pending = Steering.pending(state?.optJSONObject("agent")).size
-        if (!Steering.canContinue(text, pending, continuing, computer)) return
+        if (!Steering.canContinue(text, pending, continuing, LocalAgents.othersWork(state))) return
         continuing = true
         continueError.say("")
         updateContinue()
@@ -629,11 +633,13 @@ class TaskActivity : Activity() {
         CoreClient.send(CoreClient.cmd("stop")) { err -> if (err != null) main.post { look.enable(stopButton, true) } }
     }
 
-    // Stop on the computer's card ends Pinky on a computer's claim, as Stop
-    // on the pill does; desktop Pinky stops its agent when it hears.
+    // Stop on the card does what Stop on the pill does: it stops the agent
+    // on this phone, or ends Pinky on a computer's claim; desktop Pinky
+    // stops its agent when it hears.
     private fun stopComputer() {
         look.enable(computerStop, false)
-        CoreClient.send(CoreClient.cmd("stop", "computer" to true)) { err ->
+        val agent = state?.optJSONObject("remote") != null
+        CoreClient.send(if (agent) CoreClient.cmd("stop") else CoreClient.cmd("stop", "computer" to true)) { err ->
             if (err != null) main.post { look.enable(computerStop, true) }
         }
     }
@@ -855,8 +861,9 @@ class TaskActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         top.addView(look.text("●", Look.SMALL, look.accent).apply { setPadding(0, 0, look.dp(8), 0) })
+        computerTitle = look.text("", Look.BODY, look.ink, 600)
         top.addView(
-            look.text(getString(R.string.phone_computer_title), Look.BODY, look.ink, 600),
+            computerTitle,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         computerStop = look.button(getString(R.string.phone_stop), Look.Kind.DANGER) { stopComputer() }

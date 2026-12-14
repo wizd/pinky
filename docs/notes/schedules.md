@@ -40,7 +40,7 @@ A run started by a schedule is **unattended**; Run now is not (the person presse
   | --- | --- | --- | --- |
   | `locked` | The phone reports locked | Screen off or keyguard showing, unless the background screen is set up ([below](#only-while-the-phone-is-free)) | Skipped at once. Pinky never unlocks a phone, turns its screen on, or types a PIN for a schedule, not even while the person lets Pinky unlock the phone without asking: the gateway does not use an unlock window for an unattended run (`AgentInfo.Unattended`, through `ConnectUnattended`; [gateway.md](gateway.md#unlock-without-asking)), so a phone that locks during one stops it as before. |
   | `in_use` | The person took over | Screen on, unlocked, touched less than 60 s ago | Waits up to 15 minutes, looking again every minute, then skipped. |
-  | `busy` | Another task or agent has the phone | Another task runs | Waits up to 15 minutes, then skipped. |
+  | `busy` | Another task or agent has the phone | Another task runs, or an [agent on the phone](standalone-phone.md#agents-on-this-phone) has it | Waits up to 15 minutes, then skipped. |
   | `offline` | Not connected, paused, connecting or waiting for setup | (never) | Skipped at once. |
   | `no_key` | No model or key | No key for the model service | Skipped at once. |
   | `no_phone` | The phone is no longer Pinky's | (never) | Skipped at once. |
@@ -70,7 +70,7 @@ Desktop Pinky runs schedules **while it runs**, with its window closed too. The 
 
 When Pinky is not running, or the computer sleeps, nothing runs. When it starts or wakes:
 
-- a time missed by up to 30 minutes (`DefaultGrace`) runs late;
+- a time missed by up to 30 minutes (`DefaultGrace`) runs late; when the phone is busy or in use then, also with another late time's task, it waits its 15 minutes from when Pinky found it, not from when it was due;
 - older times are not run: the latest of them is recorded and told as skipped (`not_running`), with the number of times missed, so the person knows rather than finding a run at an odd hour.
 
 ## Android

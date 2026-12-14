@@ -46,7 +46,7 @@ func TestAXStuckRun(t *testing.T) {
 	var s axStuck
 	step := func(at time.Duration, want bool) {
 		t.Helper()
-		if due, _ := s.silent(t0.Add(at), errSilent); due != want {
+		if due, _, _ := s.silent(t0.Add(at), errSilent); due != want {
 			t.Fatalf("a silent read at %v: due = %v, want %v", at, due, want)
 		}
 	}
@@ -318,5 +318,58 @@ func TestCheckReading(t *testing.T) {
 	}
 	if walks, pings := p.insp.counts(); walks+pings+int(p.shots.Load()) != 0 {
 		t.Errorf("the checkup asked the phone: %d walks, %d pings, %d screenshots", walks, pings, p.shots.Load())
+	}
+}
+
+// TestSilentDaemonWarnsEarly: from the second silent read in a row, before
+// the daemon can be found stuck, a read says that the service may come
+// back and to read less often (GitHub issue #273), in words the gateway
+// passes on as they are; a read the daemon answers ends it.
+func TestSilentDaemonWarnsEarly(t *testing.T) {
+	p := newFallbackPhone()
+	p.insp.walkErr = errSilentWalk
+	p.d.lastShot.Store(time.Now().UnixNano())
+	if _, _, err := p.read(t); err == nil || !strings.Contains(err.Error(), errSilentWalk.Error()) ||
+		strings.Contains(err.Error(), "did not answer the last") {
+		t.Fatalf("the first silent read: %v", err)
+	}
+	_, _, err := p.read(t)
+	var se *axSilentError
+	if !errors.As(err, &se) || se.Reads != 2 || se.Cause != errSilentWalk {
+		t.Fatalf("the second silent read: %v", err)
+	}
+	var stuck *axStuckError
+	if errors.As(err, &stuck) {
+		t.Fatalf("found stuck after two reads: %v", err)
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"did not answer the last 2 screen reads",
+		"often answers again within a minute or two",
+		"Wait about 15 seconds before the next read",
+		errSilentWalk.Error(),
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("the agent's words lack %q: %s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "restart") {
+		t.Errorf("an early warning speaks of restarting: %s", msg)
+	}
+	for _, e := range []error{context.DeadlineExceeded, context.Canceled, driver.ErrOffline, driver.ErrLocked, driver.ErrUnsupported} {
+		if errors.Is(err, e) {
+			t.Errorf("the error is %v: %v", e, err)
+		}
+	}
+	if logs := p.logs.String(); !strings.Contains(logs, "silent_reads=2") || strings.Contains(logs, "Wait about") {
+		t.Errorf("the reads' log lines: %s", logs)
+	}
+	if ck := p.d.checkReading(t.Context()); ck.Status != driver.CheckPass {
+		t.Errorf("checkup after two silent reads = %+v", ck)
+	}
+
+	p.insp.walkErr, p.insp.nodes = nil, []axNode{owned(951, "Shopping list, Heading")}
+	if _, _, err := p.read(t); err != nil || p.d.stuck.count() != 0 {
+		t.Fatalf("an answered read: %v, %d silent reads", err, p.d.stuck.count())
 	}
 }

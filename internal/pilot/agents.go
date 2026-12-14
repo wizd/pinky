@@ -149,8 +149,13 @@ func (r *Runner) Wait(ctx context.Context, agent, id string, version int) (Statu
 	}
 }
 
-// Cancel ends the task with the ID that agent handed Pinky, as Cancelled.
-// The task's lease ends with it, so the phone is free.
+// cancelWait is how long Cancel waits for the task's end: less than the
+// 5 s `pinky task` gives the call after Ctrl-C.
+const cancelWait = 3 * time.Second
+
+// Cancel ends the task with the ID that agent handed Pinky, as Cancelled,
+// and returns its status once it ended, or as it is after cancelWait. The
+// task's lease ends with it, so the phone is free.
 func (r *Runner) Cancel(agent, id string) (Status, error) {
 	ru := r.find(agent, id)
 	if ru == nil {
@@ -164,6 +169,14 @@ func (r *Runner) Cancel(agent, id string) (Status, error) {
 	ru.mu.Unlock()
 	if running {
 		cancel()
+		ctx, done := context.WithTimeout(r.ctx, cancelWait)
+		defer done()
+		for s := ru.status(); s.Running() && ctx.Err() == nil; {
+			var err error
+			if s, err = r.Wait(ctx, agent, id, s.Version); err != nil {
+				break // forgotten meanwhile: its zero Status looks running
+			}
+		}
 	}
 	return ru.status(), nil
 }
@@ -403,13 +416,18 @@ func (a agentTasks) Steer(agent, id, text string) (mcp.Task, error) {
 func taskOf(s Status) mcp.Task {
 	t := mcp.Task{ID: s.ID, Device: s.Device, Task: s.Task, Model: s.Config.Model, Started: s.Started, Ended: s.Ended,
 		End: string(s.End), Summary: s.Summary, Steps: s.Steps, MaxSteps: s.Config.MaxSteps, MaxTime: s.Config.MaxTime,
-		Waited: s.Waited, Elapsed: s.Elapsed(time.Now()), Continues: s.Continues, Pending: len(s.Pending), Cost: s.Cost, MaxCost: s.Config.MaxCost, Tokens: s.Tokens, MaxTok: s.Config.TokenLimit(),
+		Waited: s.Waited, Elapsed: s.Elapsed(time.Now()), Continues: s.Continues, Cost: s.Cost, MaxCost: s.Config.MaxCost, Tokens: s.Tokens, MaxTok: s.Config.TokenLimit(),
 		Priced: s.Priced, Waiting: s.Waiting, First: max(s.LogFirst, 1), Version: s.Version}
 	if !s.Running() && s.Summary == "" {
 		// Pinky's own line for an end it made itself.
 		switch s.End {
 		case StepLimit, TimeLimit, CostLimit, Refused:
 			t.Summary = Describe(s)
+		}
+	}
+	for _, m := range s.Pending {
+		if m.From != "" {
+			t.Unread++
 		}
 	}
 	for _, st := range s.Log {

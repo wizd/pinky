@@ -203,6 +203,11 @@ func (d *Device) noteRead(ctx context.Context, total time.Duration, st ObserveSt
 		args = append(args, "stuck_for", stuck.For.Round(time.Second))
 		err = stuck.Cause
 	}
+	var silent *axSilentError
+	if errors.As(err, &silent) {
+		args = append(args, "silent_reads", silent.Reads)
+		err = silent.Cause
+	}
 	logged := map[string]bool{}
 	for _, e := range []struct {
 		key string

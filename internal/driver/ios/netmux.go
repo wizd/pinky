@@ -90,15 +90,16 @@ type muxState struct {
 	away    time.Time          // macOS: since when this Mac has had no address on the hotspot, while the search runs
 
 	// For tests.
-	anyOS    bool // as on Linux, on any system
-	macOS    bool // as on macOS, on any system
-	browseFn func() (netmux.Source, error)
-	pairFn   func(udid string) (netmux.PairInfo, error)
-	probeFn  func(ctx context.Context, addr netip.Addr) bool
-	localFn  func() []netip.Addr // this computer's addresses
-	dir      string              // where the socket goes instead of a new folder
-	pairs    string              // where the pair records are instead of netmux.LockdownDir
-	upstream string              // the system's usbmuxd instead of go-ios's default
+	anyOS      bool // as on Linux, on any system
+	macOS      bool // as on macOS, on any system
+	browseFn   func() (netmux.Source, error)
+	pairFn     func(udid string) (netmux.PairInfo, error)
+	probeFn    func(ctx context.Context, addr netip.Addr) bool
+	identifyFn func(ctx context.Context, addr netip.Addr) (string, bool)
+	localFn    func() []netip.Addr // this computer's addresses
+	dir        string              // where the socket goes instead of a new folder
+	pairs      string              // where the pair records are instead of netmux.LockdownDir
+	upstream   string              // the system's usbmuxd instead of go-ios's default
 }
 
 // everywhere reports whether the provider looks for every phone on Wi-Fi
@@ -152,20 +153,24 @@ func (p *Provider) wifiMux(on bool) {
 	if m.mux == nil || m.stop != nil {
 		return
 	}
-	p.findLocked(p.pairedUDIDs, nil)
+	p.findLocked(p.pairedUDIDs, nil, nil)
 }
 
 // findLocked starts the search for the phones udids returns, at the
-// addresses accept takes (any when nil). It looks once the last search
+// addresses accept takes (any when nil), and at those direct returns
+// whatever the records say (netmux.Finder.Direct). It looks once the last search
 // has ended, whose end lists no phones: so that a search stopped a moment
 // ago does not drop the phones this one found. The caller holds p.nmux.mu.
-func (p *Provider) findLocked(udids func() []string, accept func(netip.Addr) bool) {
+func (p *Provider) findLocked(udids func() []string, accept func(netip.Addr) bool, direct func() []netip.Addr) {
 	m := &p.nmux
 	ctx, cancel := context.WithCancel(context.Background())
 	m.stop = cancel
-	f := &netmux.Finder{Mux: m.mux, UDIDs: udids, Accept: accept, Log: p.logger(), BrowseFn: m.browseFn, LocalFn: m.localFn}
+	f := &netmux.Finder{Mux: m.mux, UDIDs: udids, Accept: accept, Direct: direct, Log: p.logger(), BrowseFn: m.browseFn, LocalFn: m.localFn}
 	if m.probeFn != nil {
 		f.ProbeFn = m.probeFn
+	}
+	if m.identifyFn != nil {
+		f.IdentifyFn = m.identifyFn
 	}
 	if m.pairFn != nil {
 		f.PairFn = m.pairFn
@@ -191,12 +196,14 @@ const hotspotLeave = 45 * time.Second
 // hotspotMux looks for phones on their own Personal Hotspot with the
 // usbmuxd of its own, on macOS: lostPhones gives it the phones usbmuxd
 // does not list whose records name hotspotPhone while this Mac has an
-// address on that network (local). It starts the usbmuxd the first time,
-// adds the phones to those the search looks for, and starts the search, at
-// hotspotPhone only, when it does not run. Without a usbmuxd of its own
-// (USBMUXD_SOCKET_ADDRESS set, or no socket) lostPhones says after its wait
-// that the phone is out of reach.
-func (p *Provider) hotspotMux(ids []string, local netip.Addr) {
+// address on that network (local), and, unseen, those no record names at
+// all while this Mac is on a hotspot (#331): the search then asks lockdown
+// at hotspotPhone which phone it is (hotspotDirect). It starts the usbmuxd
+// the first time, adds the phones to those the search looks for, and
+// starts the search, at hotspotPhone only, when it does not run. Without a
+// usbmuxd of its own (USBMUXD_SOCKET_ADDRESS set, or no socket) lostPhones
+// says after its wait that the phone is out of reach.
+func (p *Provider) hotspotMux(ids []string, local netip.Addr, unseen bool) {
 	if len(ids) == 0 || !p.WiFiMux {
 		return
 	}
@@ -222,14 +229,33 @@ func (p *Provider) hotspotMux(ids []string, local netip.Addr) {
 			added = append(added, id)
 		}
 	}
-	if len(added) > 0 {
+	switch {
+	case len(added) == 0:
+	case unseen:
+		p.logger().Info("iphone: this Mac is on a Personal Hotspot and the network shows no record of a phone usbmuxd does not list; asking the phone that hosts the hotspot whether it is that one, with Pinky's own usbmuxd",
+			"devices", added, "addr", hotspotPhone, "local", local)
+	default:
 		p.logger().Info("iphone: this Mac is on the phone's Personal Hotspot, where usbmuxd does not reach it; looking for it there with Pinky's own usbmuxd",
 			"devices", added, "addr", hotspotPhone, "local", local)
 	}
 	if m.stop == nil {
 		m.away = time.Time{}
-		p.findLocked(p.hotspotUDIDs, func(a netip.Addr) bool { return a == hotspotPhone })
+		p.findLocked(p.hotspotUDIDs, func(a netip.Addr) bool { return a == hotspotPhone }, p.hotspotDirect)
 	}
+}
+
+// hotspotDirect returns hotspotPhone while this Mac has an address on a
+// Personal Hotspot: where the search asks lockdown which phone it is,
+// should the phone's records not come.
+func (p *Provider) hotspotDirect() []netip.Addr {
+	local := p.nmux.localFn
+	if local == nil {
+		local = localAddrs
+	}
+	if slices.ContainsFunc(local(), hotspotNet.Contains) {
+		return []netip.Addr{hotspotPhone}
+	}
+	return nil
 }
 
 // hotspotUDIDs returns the phones the search looks for on their own

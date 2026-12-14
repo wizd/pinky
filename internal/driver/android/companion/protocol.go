@@ -110,6 +110,10 @@ type Display struct {
 	Height     int `json:"height"`
 	DensityDPI int `json:"density_dpi"`
 	Rotation   int `json:"rotation"` // degrees: 0, 90, 180 or 270
+	// Off means the display is off or dozing: its apps draw nothing and
+	// Android lists next to no windows, so the tree is as good as empty.
+	// Builds before 2026-12-13 do not send it.
+	Off bool `json:"off"`
 }
 
 // Window types as the protocol names them.

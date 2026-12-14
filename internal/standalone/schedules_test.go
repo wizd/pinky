@@ -139,6 +139,53 @@ func TestScheduleOnPhone(t *testing.T) {
 	}
 }
 
+// An agent on the phone has it when a schedule is due: the time waits for
+// the agent, as it does for Pinky's own task, and runs once it is done.
+func TestScheduleWaitsForAnAgentOnThePhone(t *testing.T) {
+	h := newHarness(t, func(o *Options) {
+		o.Agents, o.AgentsAddr, o.Gateway.TrustNewAgents = true, "127.0.0.1:0", true
+	})
+	h.api.turns = []func(string, *http.Request) map[string]any{
+		func(string, *http.Request) map[string]any {
+			return call("t1", "finish", map[string]any{"outcome": "done", "summary": "Looked."})
+		},
+	}
+	setNow(t, time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC))
+	ctl := h.dial(t)
+	ctl.do(map[string]any{"cmd": "agents", "op": "on"})
+	token := ctl.do(map[string]any{"cmd": "agents", "op": "token"}).Token
+	cs := agentClient(t, h.core.State().Agents.URL, token)
+	if text := agentCall(t, cs, "phone_connect", map[string]any{"task": "Lunch"}); !strings.HasPrefix(text, "settled") {
+		t.Fatalf("connect:\n%s", text)
+	}
+	r := ctl.do(map[string]any{"cmd": "schedule_save", "zone": "UTC", "schedule": map[string]any{
+		"task": "Check the weather", "repeat": "daily", "times": []string{"12:00"}}})
+	if !r.OK {
+		t.Fatalf("save: %+v", r)
+	}
+	id := r.Schedules[0].ID
+
+	noon := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
+	due := map[string]any{"cmd": "schedule_due", "key": "sk-test", "base_url": h.url, "model": "fake"}
+	setNow(t, noon)
+	if r := ctl.do(due); !r.OK || r.NextMS != noon.Add(time.Minute).UnixMilli() {
+		t.Fatalf("due while the agent works: %+v", r)
+	}
+	if s, _ := h.core.sched.Get(id); len(s.Runs) != 0 {
+		t.Fatalf("runs while the agent works: %+v", s.Runs)
+	}
+
+	agentCall(t, cs, "phone_release", nil)
+	setNow(t, noon.Add(time.Minute))
+	if r := ctl.do(due); !r.OK {
+		t.Fatalf("due once the agent is done: %+v", r)
+	}
+	eventually(t, "the run ends", func() bool {
+		s, _ := h.core.sched.Get(id)
+		return len(s.Runs) == 1 && s.Runs[0].End == "done"
+	})
+}
+
 // A locked phone runs a scheduled task only on a background display that is
 // set up: paired, with Wireless debugging's port, on a phone that has one.
 func TestScheduleBackgroundReady(t *testing.T) {

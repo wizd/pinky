@@ -151,18 +151,20 @@ func TestBezelFollowsOrientation(t *testing.T) {
 				defer f.Close()
 				png.Encode(f, tt.Image())
 			}
-			playing := func(tt *mg.Tester) func() bool {
+			// All phones holds the picture stillAfter its first: a slow
+			// computer (go test -race) gets there later than that.
+			shown := func(tt *mg.Tester) func() bool {
 				return func() bool {
 					tt.Frame()
 					m := ta.mirrors[tc.id]
-					return m != nil && m.state == "playing" && m.picW == upW && m.picH == upH
+					return m != nil && (m.state == "playing" || m.state == "still") && m.bitmap != nil && m.picW == upW && m.picH == upH
 				}
 			}
 
 			// The phone's page.
 			ta.selectPhone(tc.id)
 			tt := mg.NewTester(ta.view, 1440, 900)
-			ta.waitFor(t, "the picture on the phone's page", playing(tt))
+			ta.waitFor(t, "the picture on the phone's page", shown(tt))
 			sync()
 			tt.Frame()
 			tt.Frame()
@@ -185,7 +187,7 @@ func TestBezelFollowsOrientation(t *testing.T) {
 			// tile's slot.
 			ta.selectPhone(allPhones)
 			tg := mg.NewTester(ta.view, 1440, 900)
-			ta.waitFor(t, "the picture in All phones", playing(tg))
+			ta.waitFor(t, "the picture in All phones", shown(tg))
 			sync()
 			tg.Frame()
 			tg.Frame()

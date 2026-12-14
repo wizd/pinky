@@ -794,6 +794,61 @@ func TestNewAgentAllowedWhileAway(t *testing.T) {
 	}
 }
 
+// Two sessions of one new agent, such as two windows of it, each open a New
+// agent card. The person allows the agent, not the session: the answer to
+// one card also lets the other's call through, and leaves no card asking
+// about an agent already allowed. Another agent's card stays.
+func TestNewAgentAllowedInEverySession(t *testing.T) {
+	ctx := context.Background()
+	g, _ := newTestGateway(t, func(o *Options) { o.TrustNewAgents = false; o.MaxBlock = 30 * time.Millisecond })
+	s, s2 := g.OpenSession(agent), g.OpenSession(agent)
+	defer s.Close()
+	defer s2.Close()
+	other := g.OpenSession(AgentInfo{Name: "Codex"})
+	defer other.Close()
+	res := s.Connect(ctx, ConnectRequest{Task: "Lunch"})
+	mustStatus(t, res, StatusPending)
+	res2 := s2.Connect(ctx, ConnectRequest{Task: "Dinner"})
+	mustStatus(t, res2, StatusPending)
+	res3 := other.Connect(ctx, ConnectRequest{Task: "Taxi"})
+	mustStatus(t, res3, StatusPending)
+
+	// The scope picked on the card holds for both.
+	g.SetAgentScope(agent.Name, Scope{Mode: ScopeReadOnly})
+	if err := g.Decide(res.ApprovalID, AllowOnce, ""); err != nil {
+		t.Fatal(err)
+	}
+	if needs := g.Needs(); len(needs) != 1 || needs[0].ID != res3.ApprovalID {
+		t.Fatalf("after the answer these cards wait, want only the other agent's: %+v", needs)
+	}
+	mustStatus(t, s2.Connect(ctx, ConnectRequest{Call: Call{ApprovalID: res2.ApprovalID}, Task: "Dinner"}), StatusSettled)
+	if st := g.agentState(ctx, agent); !st.approved || st.scope.Mode != ScopeReadOnly {
+		t.Fatalf("the agent may do %+v, want what the person picked", st.scope)
+	}
+	if g.agentApproved(ctx, AgentInfo{Name: "Codex"}) {
+		t.Fatal("the other agent was allowed too")
+	}
+}
+
+// Denying one session's card answers that call only.
+func TestNewAgentDeniedInOneSession(t *testing.T) {
+	ctx := context.Background()
+	g, _ := newTestGateway(t, func(o *Options) { o.TrustNewAgents = false; o.MaxBlock = 30 * time.Millisecond })
+	s, s2 := g.OpenSession(agent), g.OpenSession(agent)
+	defer s.Close()
+	defer s2.Close()
+	res := s.Connect(ctx, ConnectRequest{Task: "Lunch"})
+	mustStatus(t, res, StatusPending)
+	res2 := s2.Connect(ctx, ConnectRequest{Task: "Dinner"})
+	mustStatus(t, res2, StatusPending)
+	if err := g.Decide(res.ApprovalID, Deny, ""); err != nil {
+		t.Fatal(err)
+	}
+	if needs := g.Needs(); len(needs) != 1 || needs[0].ID != res2.ApprovalID {
+		t.Fatalf("these cards wait, want the other session's: %+v", needs)
+	}
+}
+
 // The New agent card waits NewAgentTimeout, 5 minutes by default, or
 // ApprovalTimeout (pinky daemon --approval-timeout) when that is longer.
 func TestNewAgentTimeout(t *testing.T) {

@@ -409,8 +409,10 @@ func (d *Device) observeRAX(ctx context.Context, opt driver.ObserveOptions, st *
 	d.noteFront(app.Object, frontSB)
 	var covered []screen.Rect
 	var dialog, notes []screen.Element
+	var shownOver []sbOverlay
 	if !frontSB {
-		if over, ok := d.springBoardOverlays(sbDone); ok && len(over) > 0 {
+		if over, ok := d.springBoardOverlays(sbDone, sbWait); ok && len(over) > 0 {
+			shownOver = over
 			var dlg []raxElement
 			s.Events, covered, dlg, notes = d.overlayEvents(ctx, over, scale, si.Width, si.Height)
 			dialog = dialogElements(d.springBoardElement(), dlg, scale, si.Width, si.Height)
@@ -419,6 +421,7 @@ func (d *Device) observeRAX(ctx context.Context, opt driver.ObserveOptions, st *
 			d.overlayEvents(ctx, nil, scale, si.Width, si.Height) // forget the ones gone
 		}
 	}
+	d.noteReadOverlays(scale, si.Width, si.Height, shownOver)
 	// What AssistiveTouch shows lies over everything, the home screen and
 	// the lock screen too (assistivetouch.go). The text OCR read under it
 	// is not the app's. Its process is listed again, when that is due, now

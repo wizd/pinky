@@ -184,6 +184,9 @@ func (h schedHost) Check(s schedule.Schedule) string {
 	if st, ok := c.pilot.Status(d.Info.ID); ok && st.Running() {
 		return schedule.SkipBusy
 	}
+	if remoteTask(c.G.Tasks(), d.Info.ID) != nil {
+		return schedule.SkipBusy // an agent on the phone has it (agents.go)
+	}
 	return ""
 }
 

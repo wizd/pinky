@@ -198,7 +198,8 @@ type Device struct {
 	capture    captureMarks        // what screenshots did not show (capture.go)
 	pb         *pbConn
 
-	procs procConn // the connection the process list is read on (apps.go)
+	procs  procConn  // the connection the process list is read on (apps.go)
+	plists procLists // the lists read apart from their callers (apps.go)
 	// For tests: the app list (nil: the phone's) and the process list (nil:
 	// the phone's, through procs).
 	browseFn func() (appList, error)

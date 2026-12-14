@@ -421,6 +421,7 @@
   "checkHostADBServer": "Android の adb サービスが動いておらず、Pinky も起動できませんでした。",
   "checkHostNoADB": "adb（Android スマホと通信するツール）が見つかりませんでした。Android SDK Platform-Tools を入れてから Pinky を開き直してください。",
   "checkHostTitle": "このパソコンのソフトウェア",
+  "checkHostLocalNetwork": "macOS が Pinky のネットワーク上での iPhone 検索を許可していないため、Wi-Fi で接続する iPhone が見つかりません。「システム設定 › プライバシーとセキュリティ › ローカルネットワーク」で Pinky をオンにしてください。",
   "checkInputFail": "Pinky がスマホにキーを送れません。",
   "checkInputIPhoneNoHelper": "iPhone の Pinky がないため、タップや入力ができません。",
   "checkInputIPhonePass": "iPhone のタッチとキーのサービスは応答しています。",

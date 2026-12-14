@@ -88,7 +88,7 @@ Result:
 
 | Field | Meaning |
 | --- | --- |
-| `display` | `{id, width, height, density_dpi, rotation}`; width and height in pixels for the current rotation, rotation in degrees |
+| `display` | `{id, width, height, density_dpi, rotation}`; width and height in pixels for the current rotation, rotation in degrees. `"off": true` while the display is off or dozing, when the tree is next to empty; absent otherwise, and in apps built before 2026-12-13 |
 | `locked` | The keyguard is showing. It belongs to the phone and covers the main display only, whatever `display` was asked for. |
 | `secure_locked` | The keyguard needs a PIN, pattern or password |
 | `windows` | Windows sorted top-most first (by layer) |

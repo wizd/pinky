@@ -247,3 +247,67 @@ func TestShownWithoutKeyboardElement(t *testing.T) {
 		t.Errorf("the q key shows q in %d elements", n)
 	}
 }
+
+// hostedPage is a page with iOS's own keyboard up as an iPhone 14 Pro on
+// iOS 27.2.1 lists it: the keys are the app's own elements, right below
+// it, after a view of the keyboard's size marked as a host (none when host
+// is empty). The keys get labels and are placed as pinyinKeys are.
+func hostedPage(labels []string, host axpRect) []raxElement {
+	const app = 10
+	els := []raxElement{{Object: &axpObject{PID: app, ID: 1, IsApp: true}, Parent: -1, Label: "Settings",
+		Frame: axpRect{0, 0, 393, 852}, HasFrame: true, Enabled: true, Visible: true}}
+	add := func(traits uint64, label string, f axpRect) {
+		els = append(els, raxElement{Object: &axpObject{PID: app, ID: uint64(len(els) + 1)}, Parent: 0,
+			AXRole: axpRoleButton, Traits: traits, Label: label,
+			Frame: f, HasFrame: true, IsElement: true, Enabled: true, Visible: true})
+	}
+	add(traitButton, "General", axpRect{16, 200, 361, 52})
+	add(traitButton, "Battery", axpRect{16, 640, 361, 52}) // behind the keyboard
+	if host != (axpRect{}) {
+		add(traitRemoteHost, "", host)
+	}
+	for i, k := range pinyinKeys()[:len(labels)] {
+		add(traitKeyboardKey|traitPlaysSound, labels[i], axpRect{k.x, k.y, k.w, 54})
+	}
+	add(traitKeyboardKey|traitButton, "Next keyboard", axpRect{8, 783, 69, 70})
+	add(traitKeyboardKey|traitButton, "Dictate", axpRect{316, 783, 69, 70})
+	return els
+}
+
+// A layout that spells no row is the keyboard when its keys lie in the view
+// iOS puts under it.
+func TestSystemKeysWithoutLetters(t *testing.T) {
+	numbers := strings.Split("1234567890-/:;()$&@.,?!", "")
+	keyboardHost := axpRect{0, 568, 393, 284}
+	for _, c := range []struct {
+		name   string
+		labels []string
+		host   axpRect
+		own    []string // keys the app draws itself, above the keyboard
+		listed []string // nil: no keyboard, and every element is listed
+	}{
+		{"numbers and symbols", numbers, keyboardHost, nil, []string{"General", "Next keyboard", "Dictate"}},
+		// The emoji layout: the box of the app's two keys does not reach the row behind.
+		{"two keys", []string{"letters", "delete"}, keyboardHost, nil, []string{"General", "Battery", "Next keyboard", "Dictate"}},
+		{"beside keys of the app's own", numbers, keyboardHost, []string{"+", "="}, []string{"General", "Next keyboard", "Dictate", "+", "="}},
+		{"no view under the keys", numbers, axpRect{}, nil, nil},
+		{"a host elsewhere", numbers, axpRect{0, 100, 393, 300}, nil, nil},
+	} {
+		els := hostedPage(c.labels, c.host)
+		for i, l := range c.own {
+			els = append(els, raxElement{Object: &axpObject{PID: 10, ID: uint64(900 + i)}, Parent: 0,
+				Traits: traitKeyboardKey | traitPlaysSound, Label: l, Frame: axpRect{float64(16 + 60*i), 300, 52, 52},
+				HasFrame: true, IsElement: true, Enabled: true, Visible: true})
+		}
+		got, keyboard, _ := raxScreenElements(els, 3, 1179, 2556, "com.apple.Preferences")
+		if c.listed == nil {
+			if n := len(c.labels) + 4; keyboard || len(got) != n {
+				t.Errorf("%s: keyboard %v, %d of %d elements listed", c.name, keyboard, len(got), n)
+			}
+			continue
+		}
+		if n := len(systemKeys(els)); !keyboard || n != len(c.labels) || !reflect.DeepEqual(labelsOf(got), c.listed) {
+			t.Errorf("%s: keyboard %v, %d keys, elements %q; want %d keys and %q", c.name, keyboard, n, labelsOf(got), len(c.labels), c.listed)
+		}
+	}
+}

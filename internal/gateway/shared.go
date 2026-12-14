@@ -139,7 +139,7 @@ func (g *Gateway) otherTaskResultLocked(s *Session, d *device, l *lease) *Result
 	if l.session != s {
 		whose = "an earlier session of " + s.agent.Name
 	}
-	g.log.Info("phone_connect for another task refused", "device", d.id, "agent", s.agent.Name, "running", l.task.title)
+	g.log.Info("phone_connect for another task refused", "device", d.id, "agent", s.agent.Name, "task", l.task.title)
 	holder := fmt.Sprintf("%s · %s", l.session.agent.Name, l.task.title)
 	res := errResult(ErrLeaseHeld, "%s is running another task of %s: “%s”. Nothing was changed. "+
 		"If that task is yours and finished, end it first with phone_release (device %q). If it is not yours, another conversation may share this session: "+

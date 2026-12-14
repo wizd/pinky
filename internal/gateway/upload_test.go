@@ -269,7 +269,8 @@ func TestPhoneFilesUploadRules(t *testing.T) {
 }
 
 func TestSizeText(t *testing.T) {
-	for n, want := range map[int64]string{0: "0 B", 812: "812 B", 14_200: "14 KB", 3_240_000: "3.2 MB", 200_000_000: "200 MB", 1_500_000_000: "1.5 GB"} {
+	for n, want := range map[int64]string{0: "0 B", 812: "812 B", 14_200: "14 KB", 3_240_000: "3.2 MB", 200_000_000: "200 MB", 1_500_000_000: "1.5 GB",
+		999_600: "1 MB", 999_960_000: "1 GB"} {
 		if got := SizeText(n); got != want {
 			t.Errorf("SizeText(%d) = %q, want %q", n, got, want)
 		}

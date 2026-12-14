@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/DIYgod/pinky/internal/screen"
 )
@@ -785,32 +786,50 @@ func impliedSearchBox(s *screen.Screen) bool {
 // field for the "otp" or "code" inside a longer word (GitHub issue #47). A
 // password word counts anywhere in both.
 func IsCredentialField(e *screen.Element) bool {
+	return CredentialSign(e) != ""
+}
+
+// What made a field a credential field (CredentialSign): the system's
+// mark, its name, or its identifier, which agents do not see.
+const (
+	SignSecure = "secure"
+	SignName   = "name"
+	SignID     = "identifier"
+)
+
+// CredentialSign returns what makes e a credential field (SignSecure,
+// SignName or SignID), or "" when it is none. It says which, never the
+// word, so that a refusal can tell a person why without the field's text.
+func CredentialSign(e *screen.Element) string {
 	if e == nil {
-		return false
+		return ""
 	}
 	if e.Has(screen.StatePassword) {
-		return true
+		return SignSecure
 	}
 	label, id := strings.ToLower(fieldName(e)), strings.ToLower(e.ID)
-	if containsAny(label, passwordWords) || containsAny(id, passwordWords) {
-		return true
+	if containsAny(label, passwordWords) {
+		return SignName
+	}
+	if containsAny(id, passwordWords) {
+		return SignID
 	}
 	idw := identifierWords(e.ID)
 	if containsAny(label, otpNegatives) || idHasAny(id, idw, otpNegatives) {
-		return false
+		return ""
 	}
-	if containsAny(label, otpWords) || idHasAny(id, idw, otpWords) {
-		return true
+	if containsAny(label, otpWords) || anyWord(tokenize(label), otpTokens) {
+		return SignName
 	}
-	if anyWord(tokenize(label), otpTokens) || anyWord(idw, otpTokens) {
-		return true
+	if idHasAny(id, idw, otpWords) || anyWord(idw, otpTokens) {
+		return SignID
 	}
 	for _, w := range idw {
 		if isIDCodeWord(w) {
-			return true
+			return SignID
 		}
 	}
-	return false
+	return ""
 }
 
 // fieldName is what a text field is called: its label without the text
@@ -833,6 +852,15 @@ func fieldName(e *screen.Element) string {
 			name = n
 		}
 	}
+	// A name runs a line or two. Longer, it is what the field holds, as an
+	// editor on iOS that labels itself with its text shows it: a 42,000
+	// character configuration that had a passcode key in it was taken for
+	// a passcode field (GitHub issue #67, Quantumult X on iOS 27.3).
+	if !isName(name) {
+		if name = e.Hint; !isName(name) {
+			name = ""
+		}
+	}
 	// Android drivers label an unnamed field by the end of its resource id
 	// ("com.app:id/footprint_text" gives "footprint_text"), iOS by its
 	// identifier.
@@ -840,6 +868,18 @@ func fieldName(e *screen.Element) string {
 		name = ""
 	}
 	return name
+}
+
+// The longest field name: a line or two, such as "Enter the 6-digit
+// verification code we sent to your phone number ending in 1234".
+const (
+	maxNameLines = 2
+	maxNameRunes = 120
+)
+
+// isName reports whether a field's label is short enough to be its name.
+func isName(s string) bool {
+	return strings.Count(s, "\n") < maxNameLines && utf8.RuneCountInString(s) <= maxNameRunes
 }
 
 // identifierWords splits an identifier into lower-case words: at anything

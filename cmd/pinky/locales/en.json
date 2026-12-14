@@ -2826,6 +2826,10 @@
   "@checkHostTitle": {
     "description": "The checkup: the item for software this computer needs for the phone's platform, on a phone that is not Android (Android's is checkADBTitle)."
   },
+  "checkHostLocalNetwork": "macOS doesn't let Pinky look for iPhones on your network, so it can't find an iPhone that connects over Wi-Fi. Turn on Pinky under System Settings › Privacy & Security › Local Network.",
+  "@checkHostLocalNetwork": {
+    "description": "The checkup's item for the computer on an iPhone's checkup, with a button to open the setting under these words: Pinky looks on the network for an iPhone used over Wi-Fi that the Mac's device service does not list, and macOS does not let it (Local Network privacy). System Settings, Privacy & Security and Local Network are macOS's own names: use those of macOS in Simplified Chinese."
+  },
   "checkInputFail": "Pinky couldn't send a key to the phone.",
   "@checkInputFail": {
     "description": "The checkup, tapping and typing: failed for another reason; the system's words follow."

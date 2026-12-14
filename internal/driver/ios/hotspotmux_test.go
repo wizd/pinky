@@ -8,6 +8,7 @@ package ios
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"os"
 	"slices"
@@ -30,6 +31,8 @@ type fakeHotspot struct {
 	local   []netip.Addr // this Mac's addresses
 	records []netip.Addr // the phone's, as its records name them
 	answers bool         // lockdown answers at hotspotPhone
+	silent  bool         // the phone's records never come (#331)
+	err     error        // why the search gets no answers
 }
 
 const hotspotInstance = "08:87:c7:2a:8a:db@fe80::a87:c7ff:fe2a:8adb-supportsRP-26"
@@ -37,10 +40,25 @@ const hotspotInstance = "08:87:c7:2a:8a:db@fe80::a87:c7ff:fe2a:8adb-supportsRP-2
 func (n *fakeHotspot) Services() []mdns.Service {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.silent {
+		return nil
+	}
 	return []mdns.Service{{Instance: hotspotInstance, Type: mobdevService, Addrs: slices.Clone(n.records)}}
 }
 
-func (n *fakeHotspot) Err() error   { return nil }
+func (n *fakeHotspot) Err() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.err
+}
+
+// quiet has the phone's records never come, and the search say err.
+func (n *fakeHotspot) quiet(err error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.silent, n.err = true, err
+}
+
 func (n *fakeHotspot) Close() error { return nil }
 
 func (n *fakeHotspot) addrs() []netip.Addr {
@@ -113,6 +131,14 @@ func newHotspotTest(t *testing.T) *hotspotTest {
 		h.net.mu.Lock()
 		defer h.net.mu.Unlock()
 		return a == hotspotPhone && h.net.answers
+	}
+	p.nmux.identifyFn = func(_ context.Context, a netip.Addr) (string, bool) {
+		h.net.mu.Lock()
+		defer h.net.mu.Unlock()
+		if a == hotspotPhone && h.net.answers {
+			return "IPHONE", true
+		}
+		return "", false
 	}
 	p.nmux.localFn = h.net.addrs
 	p.lost.anyOS = true
@@ -292,6 +318,76 @@ func TestHotspotMuxNoAnswer(t *testing.T) {
 	}
 	if got := h.phones(); got != "" {
 		t.Errorf("Pinky's usbmuxd lists %q", got)
+	}
+}
+
+// TestHotspotMuxNoRecords: a phone usbmuxd does not list whose records
+// never come, while this Mac is on a Personal Hotspot (#331: Pinky started
+// on the hotspot), is looked for at 172.20.10.1 by Pinky's own usbmuxd
+// once the search has run notSeenSearch, and is online through it: lockdown
+// there says it is that phone. Off the hotspot nothing starts.
+func TestHotspotMuxNoRecords(t *testing.T) {
+	t.Run("on the hotspot", func(t *testing.T) {
+		h := newHotspotTest(t)
+		h.net.quiet(nil)
+		listed(t, h.Provider)
+		if mux, _ := h.running(); mux != nil {
+			t.Fatal("a usbmuxd of its own before the search had a moment")
+		}
+		h.after(notSeenSearch)
+		listed(t, h.Provider)
+		if mux, searching := h.running(); mux == nil || !searching {
+			t.Fatal("no usbmuxd of its own, or no search")
+		}
+		h.waitPhones(t, "IPHONE@172.20.10.1")
+		if got := listed(t, h.Provider)["IPHONE"]; got.State != driver.StateOnline || got.Connection != "wifi" {
+			t.Fatalf("through Pinky's usbmuxd: %+v; want online over Wi-Fi", got)
+		}
+	})
+	t.Run("records without an IPv4 address", func(t *testing.T) {
+		h := newHotspotTest(t)
+		h.net.advertise("fe80::a87:c7ff:fe2a:8adb")
+		listed(t, h.Provider)
+		h.after(notSeenSearch)
+		listed(t, h.Provider)
+		h.waitPhones(t, "IPHONE@172.20.10.1")
+	})
+	t.Run("off the hotspot", func(t *testing.T) {
+		h := newHotspotTest(t)
+		h.net.quiet(nil)
+		h.net.at("127.0.0.1", "192.168.1.20")
+		listed(t, h.Provider)
+		h.after(lostAfter)
+		if got := listed(t, h.Provider); len(got) != 0 {
+			t.Errorf("lostAfter later: %+v; want none", got)
+		}
+		if mux, _ := h.running(); mux != nil {
+			t.Error("started a usbmuxd of its own off the hotspot")
+		}
+	})
+}
+
+// TestLostSearchNotAllowed: when macOS does not let Pinky use the local
+// network, the search says so (mdns.ErrNotAllowed), and the iPhone
+// provider's host check asks to allow Pinky under Local Network until the
+// search gets answers again.
+func TestLostSearchNotAllowed(t *testing.T) {
+	h := newHotspotTest(t)
+	h.net.at("127.0.0.1", "192.168.1.20")
+	h.net.quiet(fmt.Errorf("%w: sendto: no route to host", mdns.ErrNotAllowed))
+	listed(t, h.Provider)
+	if c := h.CheckHost(); c.Missing != "" {
+		t.Fatalf("before the search had a moment: %+v", c)
+	}
+	h.after(notSeenSearch)
+	listed(t, h.Provider)
+	if c := h.CheckHost(); c.Missing != driver.FixLocalNetwork {
+		t.Fatalf("not allowed: %+v; want %q", c, driver.FixLocalNetwork)
+	}
+	h.net.quiet(nil)
+	listed(t, h.Provider)
+	if c := h.CheckHost(); c.Missing != "" {
+		t.Fatalf("allowed again: %+v", c)
 	}
 }
 

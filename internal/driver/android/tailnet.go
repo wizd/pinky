@@ -86,7 +86,9 @@ func (p *Provider) ConnectTailnet(ctx context.Context, addr string) (driver.Info
 	serial := net.JoinHostPort(host, strconv.Itoa(port))
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	if err := p.connectAddr(ctx, serial); err != nil {
+	// waitConnected waits for a phone that asks the person to allow this
+	// computer.
+	if err := p.connectAddr(ctx, serial); err != nil && !errors.Is(err, adb.ErrUnauthorized) {
 		return driver.Info{}, connectErr(serial, err)
 	}
 	info, err := p.waitConnected(ctx, serial, true) // the person typed the address

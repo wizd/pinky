@@ -99,6 +99,36 @@ func TestReconnectKeptAddressAfterRestart(t *testing.T) {
 	}
 }
 
+// TestReconnectTypedAddressAfterRestart: a paired phone that Pinky cannot
+// find on the network, connected at the address the person read off it,
+// comes back there after Pinky and the adb server restarted: no search
+// will find it.
+func TestReconnectTypedAddressAfterRestart(t *testing.T) {
+	f := startFakeADB(t)
+	path := filepath.Join(t.TempDir(), "network-phones.json")
+	ctx := context.Background()
+	p := newReconnectProvider(t, f, path)
+	f.set(func(f *fakeADB) {
+		f.known = []string{"adb-OTHER9876-abcdef", guidPixel}
+		f.props = map[string]string{keptAddr: propsPixel}
+	})
+	p.wifi.next = time.Now().Add(time.Hour) // no pass of its own meanwhile
+	if info, err := p.ConnectWiFi(ctx, keptAddr); err != nil || info.ID != "R5CN20ABC" {
+		t.Fatalf("ConnectWiFi = %+v, %v", info, err)
+	}
+	f.set(func(f *fakeADB) { f.devices, f.connects = nil, nil })
+	p2 := newReconnectProvider(t, f, path)
+	if _, connected := p2.wifi.reconnect(ctx, entries(t, p2)); !connected {
+		t.Error("not connected")
+	}
+	if _, connects := f.counts(); !slices.Equal(connects, []string{keptAddr}) {
+		t.Errorf("connects %q", connects)
+	}
+	if got := keptFile(t, path); len(got) != 1 || got[guidPixel] != keptAddr {
+		t.Errorf("kept %q", got)
+	}
+}
+
 // TestReconnectKeptAddressUnreachable: a kept address where nothing
 // answers gets a TCP probe only, never an adb connect (which would wait
 // for the system's TCP timeout and hold up the server), and is not held

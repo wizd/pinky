@@ -1,7 +1,9 @@
 package local
 
 import (
+	"context"
 	"errors"
+	"net"
 	"slices"
 	"testing"
 
@@ -72,4 +74,56 @@ func TestOwnUIRefusalIsNotDone(t *testing.T) {
 	if !errors.Is(err, ErrOwnUI) || !errors.Is(err, driver.ErrUnsupported) {
 		t.Fatalf("own_ui became %v; want ErrOwnUI, which the gateway reports as not done", err)
 	}
+}
+
+// A phone without a lock screen, or one that locks a while after its
+// screen went off, shows nothing and no keyguard once the screen is off.
+// The agent must not read that as an empty screen: it counts as locked
+// until the person turns the screen on.
+func TestDarkScreenCountsAsLocked(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	dark := &companion.Tree{Display: companion.Display{Width: 1080, Height: 2400, DensityDPI: 420, Off: true}}
+	p := &treePhone{ln: ln, tree: dark}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go p.handle(c)
+		}
+	}()
+	c := companion.New(p)
+	t.Cleanup(func() { c.Close() })
+	d := &Device{c: c}
+	ctx := context.Background()
+	check := func(when string, want bool) {
+		t.Helper()
+		s, err := d.Observe(ctx, driver.ObserveOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Locked != want {
+			t.Errorf("%s: the screen reads locked %v, want %v", when, s.Locked, want)
+		}
+		locked, err := d.Locked(ctx)
+		if err != nil || locked != want {
+			t.Errorf("%s: Locked = %v, %v, want %v", when, locked, err, want)
+		}
+	}
+	check("screen off", true)
+
+	// A background display is not the phone's screen: the person has
+	// nothing to unlock there.
+	b := &Background{d: d, display: 7, w: 1080, h: 2400}
+	if s, err := b.Observe(ctx, driver.ObserveOptions{}); err != nil || s.Locked {
+		t.Errorf("a dark background display reads locked (%+v, %v)", s, err)
+	}
+
+	p.set(settings())
+	check("screen on again", false)
 }

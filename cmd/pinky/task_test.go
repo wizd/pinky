@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"io"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -111,8 +114,10 @@ func taskStates(end, wait string) []mcp.Task {
 	}
 	states := []mcp.Task{base, step(1, "")}
 	if wait != "" {
+		// The step the person is asked about counts already, and is in the
+		// log once it is done.
 		w := step(1, "")
-		w.Waiting = wait
+		w.Steps, w.Waiting = 2, wait
 		states = append(states, w)
 	}
 	last := step(2, "Turn on Airplane mode")
@@ -339,6 +344,24 @@ func TestTaskInterruptSteer(t *testing.T) {
 	}
 }
 
+// TestTaskSteerWaiting: a message to a task that waits for the person
+// leaves out no step: the one they are asked about is written once done.
+func TestTaskSteerWaiting(t *testing.T) {
+	saved := taskPoll
+	taskPoll = 10 * time.Millisecond
+	t.Cleanup(func() { taskPoll = saved })
+	tasks := &fakeTasks{states: taskStates("done", "approval"), at: 2}
+	var buf taskBuffer
+	log := &stepLog{w: &buf}
+	cs := taskConnect(t, taskHarness(t, tasks), taskAgentName, log)
+	if err := task(context.Background(), cs, taskOptions{sub: "steer", id: "t0123456789ab", text: "Then tell me"}, &bytes.Buffer{}, log); err != nil {
+		t.Fatal(err)
+	}
+	if l := buf.String(); strings.Count(l, "2. phone_tap settled — Turn on Airplane mode") != 1 {
+		t.Errorf("steps on stderr:\n%s", l)
+	}
+}
+
 // TestStepLog: each step is written once, also when an answer lists an
 // earlier step after a later one was notified.
 func TestStepLog(t *testing.T) {
@@ -401,4 +424,46 @@ func TestTaskMessage(t *testing.T) {
 			t.Errorf("%s: %q, want %q", name, got, summary)
 		}
 	}
+}
+
+// TestTaskWord: a command line that names no command `pinky task` knows
+// says which word it does not know, and ends with 2, as `pinky companion`
+// names a word it does not take. It printed the usage alone before, so a
+// typo such as `pinky task statu` read as a plain dump of the commands,
+// with nothing saying what was wrong, while the pieces a command lacks
+// there (run needs the task) say it.
+func TestTaskWord(t *testing.T) {
+	for _, word := range []string{"statu", "--bogus", "Task"} {
+		out, code := captureStderr(t, func() int { return exitCode(runTask([]string{word})) })
+		if code != exitTaskError {
+			t.Errorf("%q exits %d, want %d", word, code, exitTaskError)
+		}
+		if want := "pinky task: it has no command " + strconv.Quote(word); !strings.Contains(out, want) {
+			t.Errorf("%q said %q, want %q", word, firstLine(out), want)
+		}
+		if !strings.Contains(out, "pinkyctl task status") {
+			t.Errorf("%q said %q, want the usage too", word, firstLine(out))
+		}
+	}
+}
+
+// captureStderr runs f with Pinky's stderr going into a pipe, and returns
+// what it said and the exit status f ended with.
+func captureStderr(t *testing.T, f func() int) (string, int) {
+	t.Helper()
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	code := f()
+	w.Close()
+	os.Stderr = old
+	b, err := io.ReadAll(r)
+	r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b), code
 }

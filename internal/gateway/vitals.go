@@ -186,7 +186,7 @@ func StorageText(n int64) string {
 	const gb, tb = 1e9, 1e12
 	trim := func(f float64) string { return strings.TrimSuffix(strconv.FormatFloat(f, 'f', 1, 64), ".0") }
 	switch {
-	case n >= tb:
+	case n >= tb-gb/2: // what would round to 1000 GB
 		return trim(float64(n)/tb) + " TB"
 	case n >= 100*gb:
 		return strconv.FormatInt((n+gb/2)/gb, 10) + " GB"

@@ -265,3 +265,76 @@ func TestUnplacedElementsSwipedPast(t *testing.T) {
 		t.Fatalf("observe: %q", res.Message)
 	}
 }
+
+// An iPhone read without its accessibility service lists the rows scrolled
+// out of view too, without a position. A swipe with until swipes to such a
+// row, which the next step could not act on where it is, instead of taking
+// it as on the screen.
+func TestSwipeUntilRowOutOfView(t *testing.T) {
+	ctx := context.Background()
+	_, s, dev, _ := settingsGateway(t)
+	row := func(label string, y int) screen.Element {
+		e := screen.Element{Role: screen.RoleButton, Label: label, Path: "list", Source: screen.SourceTree}
+		if y > 0 {
+			e.Bounds = screen.Rect{X: 40, Y: y, W: 1000, H: 100}
+		}
+		return e
+	}
+	var n atomic.Int32
+	dev.OnInput(func(in demo.Input) {
+		if in.Kind != "swipe" {
+			return
+		}
+		switch n.Add(1) {
+		case 1:
+			dev.SetOverlay([]screen.Element{row("Display", 1700), row("Battery", 0), row("Privacy", 0)})
+		case 2:
+			dev.SetOverlay([]screen.Element{row("Display", 1500), row("Battery", 1700), row("Privacy", 0)})
+		}
+	})
+	dev.SetOverlay([]screen.Element{row("Display", 0), row("Battery", 0), row("Privacy", 0)})
+	res := s.Batch(ctx, BatchRequest{Steps: []Action{
+		{Tool: "swipe", Direction: "up", Until: "Battery"},
+		{Tool: "tap", Find: "Battery"},
+	}})
+	mustStatus(t, res, StatusSettled)
+	if st := res.Steps[0]; n.Load() != 2 || st.Matched == nil || !*st.Matched ||
+		!strings.HasPrefix(st.Message, "Swiped up 2 times; “Battery” is on the screen now.") {
+		t.Fatalf("%d swipes: %q", n.Load(), st.Message)
+	}
+	if len(res.Steps) != 2 || countInputs(dev, "tap") != 1 {
+		t.Fatalf("%d steps, inputs %+v", len(res.Steps), dev.Inputs())
+	}
+}
+
+// An icon has no position in such a read though it is in view: a swipe
+// with until does not find it, and says that the read lists it. A read that
+// places nothing cannot tell what is in view, and the text counts.
+func TestSwipeUntilWithoutPosition(t *testing.T) {
+	ctx := context.Background()
+	_, s, dev, _ := settingsGateway(t)
+	share := screen.Element{Role: screen.RoleButton, Label: "Share", Path: "bar", Source: screen.SourceTree}
+	title := screen.Element{Role: screen.RoleText, Label: "Photo", Path: "bar", Source: screen.SourceTree,
+		Bounds: screen.Rect{X: 40, Y: 300, W: 400, H: 80}}
+	until := BatchRequest{Steps: []Action{{Tool: "swipe", Direction: "up", Until: "Share"}}}
+
+	dev.SetOverlay([]screen.Element{title, share})
+	st := s.Batch(ctx, until).Steps[0]
+	if st.Matched == nil || *st.Matched || countInputs(dev, "swipe") == 0 ||
+		!strings.Contains(st.Message, "“Share” has not appeared. The read lists it without a position") {
+		t.Fatalf("an icon: %q", st.Message)
+	}
+
+	for _, c := range []struct {
+		els  []screen.Element
+		want bool
+	}{
+		{[]screen.Element{title, share}, false},
+		{[]screen.Element{{Role: screen.RoleText, Label: "Photo", Source: screen.SourceTree}, share}, true},
+		{[]screen.Element{title, share, {Role: screen.RoleText, Label: "Share", Source: screen.SourceOCR}}, true},
+	} {
+		if got, _ := untilShows(&screen.Screen{Elements: c.els}, "Share"); got != c.want {
+			t.Errorf("%+v: %v", c.els, got)
+		}
+	}
+}

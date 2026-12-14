@@ -122,6 +122,10 @@ func (s *fakeServer) handle(c net.Conn) {
 			writeStr(c, "failed to connect to "+addr+": No route to host")
 			return
 		}
+		if addr == "192.168.1.43:5555" { // as platform-tools 37
+			writeStr(c, "failed to authenticate to "+addr)
+			return
+		}
 		s.mu.Lock()
 		s.connected = append(s.connected, addr)
 		s.mu.Unlock()
@@ -774,6 +778,11 @@ func TestMDNSPairConnect(t *testing.T) {
 	}
 	if err := c.Connect(ctx, "10.0.0.1:5555"); err == nil {
 		t.Error("a failed connect returned nil")
+	} else if errors.Is(err, ErrUnauthorized) {
+		t.Errorf("a failed connect = %v, want no ErrUnauthorized", err)
+	}
+	if err := c.Connect(ctx, "192.168.1.43:5555"); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("Connect to a phone that asks to allow this computer = %v", err)
 	}
 
 	// Disconnect drops a connection made by address; a name the server's

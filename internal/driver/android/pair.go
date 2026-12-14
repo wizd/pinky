@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -134,7 +136,8 @@ func (p *Provider) pair(ctx context.Context, addr, code string) (string, error) 
 
 // ConnectWiFi implements driver.WiFiConnector: it connects to a phone
 // paired with this computer at the address Wireless debugging shows (IP
-// address & Port), and returns it once it is online.
+// address & Port), or to one whose adb listens on the network already, and
+// returns it once it is online.
 func (p *Provider) ConnectWiFi(ctx context.Context, addr string) (driver.Info, error) {
 	addr = strings.TrimSpace(addr)
 	if _, err := splitAddr(addr); err != nil {
@@ -143,7 +146,9 @@ func (p *Provider) ConnectWiFi(ctx context.Context, addr string) (driver.Info, e
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	if err := p.connectAddr(ctx, addr); err != nil {
+	// A phone that asks the person to allow this computer is connected
+	// too, and waited for below.
+	if err := p.connectAddr(ctx, addr); err != nil && !errors.Is(err, adb.ErrUnauthorized) {
 		return driver.Info{}, wrapErr(err)
 	}
 	offline := func() error {
@@ -161,13 +166,53 @@ func (p *Provider) ConnectWiFi(ctx context.Context, addr string) (driver.Info, e
 			if e.Serial == addr && e.State == adb.StateDevice {
 				p.allowConn(e.Serial)
 				p.trustConn(ctx, e) // the person typed the address
-				return p.infoFor(ctx, e.Serial)
+				info, err := p.infoFor(ctx, e.Serial)
+				if err == nil {
+					p.keepTyped(info, addr)
+				}
+				return info, err
 			}
 		}
 		if err := sleepCtx(ctx, pairPoll); err != nil {
 			return driver.Info{}, offline()
 		}
 	}
+}
+
+// keepTyped keeps the address the person typed, so that Pinky connects to
+// the phone again by itself: the adb server forgets the address when it
+// stops. At AwayPort the phone's adb listens on the computer's network
+// (network.go), and it is kept as one Pinky moved to Wi-Fi. Any other port
+// is Wireless debugging's, and the address of a phone paired with this
+// computer is kept as a pairing keeps it (pairedAddr): the person types it
+// where Pinky cannot find the phone, and no search will later. A Tailscale
+// address is for use away from home (SetAwayAt), and one on this computer
+// is a forward, which may lead to another phone later.
+func (p *Provider) keepTyped(info driver.Info, addr string) {
+	host, err := netip.ParseAddr(serialHost(addr))
+	if err != nil || host.IsLoopback() || viaTailnet(addr) || info.ID == addr {
+		return
+	}
+	if serialPort(addr) != AwayPort {
+		guids, err := p.cfg.KnownHosts()
+		if err != nil {
+			p.cfg.logf("android: reading the paired phones: %v", err)
+		}
+		if i := slices.IndexFunc(guids, func(g string) bool { return guidSerial(g) == info.ID }); i >= 0 {
+			p.keepPairedAddr(guids[i], addr)
+		}
+		return
+	}
+	if err := p.net.update(info.ID, func(n *netPhone) {
+		if n.LAN == "" && n.Tailnet == "" {
+			n.Elsewhere = true
+		}
+		n.Name, n.Port, n.LAN = info.Name, AwayPort, host.String()
+	}); err != nil {
+		p.cfg.logf("android: keeping %s's address: %v", info.ID, err)
+		return
+	}
+	p.link.forgive(addr)
 }
 
 // waitRanOut reports whether wait, a wait for a phone made from parent

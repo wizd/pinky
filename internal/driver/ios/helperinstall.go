@@ -837,8 +837,13 @@ func needsProvisioning(out string) bool {
 	l := strings.ToLower(out)
 	return containsAny(l, "no profiles for", "requires a provisioning profile",
 		"doesn't include the currently selected device", "does not include the currently selected device",
-		"no provisioning profile", "provisioning profile doesn't include", "to register the device")
+		"no provisioning profile", "to register the device") || profileLacks.MatchString(l)
 }
+
+// profileLacks matches Xcode's word that a profile lacks something, such as
+// a paid team's wildcard profile the Network Extensions capability: Xcode
+// names the profile in quotes before "doesn't include" (#334).
+var profileLacks = regexp.MustCompile(`provisioning profile (?:"[^"]*" )?doesn't include`)
 
 // helperFix is what the person can do about a failure that Xcode's output
 // shows, as a driver.HelperFix* code, or "".

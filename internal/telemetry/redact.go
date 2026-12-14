@@ -13,8 +13,9 @@ import (
 // Redactor takes out of logs and crash reports what could identify the
 // person: their home folder and user name, phone ids and the names they
 // gave their phones, e-mail and IP addresses, long hex strings such as
-// tokens, and the values of log fields that may name apps, tasks or files.
-// What it leaves is shown to the person before anything is sent.
+// tokens, and the values of log fields that may name apps, tasks or files
+// or hold a Tailscale login. What it leaves is shown to the person before
+// anything is sent.
 type Redactor struct {
 	literal []pair
 	phones  map[string]string // id → placeholder
@@ -101,8 +102,9 @@ func (r *Redactor) add(old, new string, word bool) {
 var (
 	reEmail = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	// Log fields whose values may name an app, a task, a file or what a
-	// screen showed.
-	reField  = regexp.MustCompile(`\b(app|apps|task|title|name|path|file|files|dir|text|label|query|url|note|intent|summary)=("(?:[^"\\]|\\.)*"|[^\s]+)`)
+	// screen showed, or hold a Tailscale login, which need not look like an
+	// e-mail address ("ada@github").
+	reField  = regexp.MustCompile(`\b(app|apps|task|title|name|path|file|files|dir|text|label|query|url|note|intent|summary|login|tailscale_user)=("(?:[^"\\]|\\.)*"|[^\s]+)`)
 	reDevice = regexp.MustCompile(`\b(?:device|serial|udid)=("(?:[^"\\]|\\.)*"|[^\s]+)`)
 	reIPv4   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 	reIPv6   = regexp.MustCompile(`\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}\b`)

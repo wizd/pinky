@@ -423,9 +423,15 @@ func (g *Gateway) Decide(needID string, d Decision, note string) error {
 		// an agent that ended its turn, as one in a chat does, may come
 		// back after the answer was kept for it (approval.Options.Keep),
 		// and is then let in without asking again. A scope the client set
-		// right before (SetAgentScope) stays.
+		// right before (SetAgentScope) stays. The cards its other sessions
+		// opened ask the same question, so they are answered too.
 		if dec.Allows() {
 			g.allowAgent(AgentInfo{Name: info.Agent})
+			for _, o := range g.approvals.List(false) {
+				if o.Kind == approval.KindAgent && o.Agent == info.Agent {
+					_ = g.decide(o.ID, dec, note) // gone if its session just closed
+				}
+			}
 		}
 		return nil
 	}

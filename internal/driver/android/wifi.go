@@ -117,7 +117,9 @@ func (p *Provider) SetPhoneWiFi(ctx context.Context, id string, on bool) (driver
 		}
 		return driver.WiFiState{}, fmt.Errorf("android: %s: connecting over Wi-Fi at %s (is it on the same Wi-Fi network as this computer?): %w", id, serial, err)
 	}
-	if err := p.net.update(id, func(n *netPhone) { n.Name, n.Port, n.LAN = name, AwayPort, wifi.String() }); err != nil {
+	if err := p.net.update(id, func(n *netPhone) {
+		n.Name, n.Port, n.LAN, n.Elsewhere = name, AwayPort, wifi.String(), false
+	}); err != nil {
 		return driver.WiFiState{}, err
 	}
 	p.link.forgive(serial)

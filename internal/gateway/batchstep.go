@@ -327,13 +327,39 @@ func (g *Gateway) stepGate(l *lease, a Action, cur *screen.Screen) *Result {
 			return g.attachScreen(l, &Result{Status: StatusSettled, Skipped: true, Message: "Skipped: " + why}, cur)
 		}
 	}
-	if a.Until != "" && screenShows(view, nil, []string{a.Until}, nil) != "" {
+	if shown, _ := untilShows(view, a.Until); shown {
 		g.keepAfter(l, cur)
 		matched := true
 		return g.attachScreen(l, &Result{Status: StatusSettled, Matched: &matched,
 			Message: fmt.Sprintf("“%s” is on the screen already, so it did not swipe.", a.Until)}, cur)
 	}
 	return nil
+}
+
+// untilShows reports whether s shows text to a swipe with until. An
+// element without a position does not count while the read places others:
+// an iPhone's read through the accessibility inspector lists the rows
+// scrolled out of view too, and places those whose text OCR finds on the
+// screen (unplacedAppleNote). listed is set when only such an element has
+// the text. A read that places none tells nothing of what is in view, and
+// the text counts wherever it is.
+func untilShows(s *screen.Screen, text string) (shown, listed bool) {
+	places := false
+	for _, e := range s.Elements {
+		ocr := e.Source == screen.SourceOCR
+		places = places || (!ocr && !e.Bounds.Empty())
+		if !containsText(e.Label, text) {
+			continue
+		}
+		if ocr || !e.Bounds.Empty() {
+			return true, false
+		}
+		listed = true
+	}
+	if !places {
+		return listed, false
+	}
+	return false, listed
 }
 
 // keepAfter lets the next phone_batch step start from cur, which a step
@@ -398,7 +424,7 @@ func (g *Gateway) swipeUntil(ctx context.Context, l *lease, c Call, a Action, lo
 	var r *Result
 	var unplaced string // the note on elements without a position of a read the step does not show
 	swipes := 0
-	found, moved, cut := false, true, false
+	found, listed, moved, cut := false, false, true, false
 	for swipes < limit {
 		if left, ok := budgetLeft(ctx); swipes > 0 && ok && left < max(*longest, minBatchStep) {
 			cut = true
@@ -435,8 +461,7 @@ func (g *Gateway) swipeUntil(ctx context.Context, l *lease, c Call, a Action, lo
 			break
 		}
 		evs = append(evs, r.Screen.Events...)
-		if screenShows(r.Screen, nil, []string{until}, nil) != "" {
-			found = true
+		if found, listed = untilShows(r.Screen, until); found {
 			break
 		}
 		if sameContent(before, r.Screen) {
@@ -455,6 +480,9 @@ func (g *Gateway) swipeUntil(ctx context.Context, l *lease, c Call, a Action, lo
 			swipedTimes(a, swipes), until)
 	default:
 		msg = fmt.Sprintf("%s, the most this step allows; “%s” has not appeared.", swipedTimes(a, swipes), until)
+	}
+	if listed {
+		msg += " The read lists it without a position: it is out of view, or shows without its text, as an icon does."
 	}
 	r.Message = strings.TrimSpace(msg + " " + r.Message)
 	r.Matched = &found

@@ -49,6 +49,9 @@ func (p *Provider) CheckHost() driver.HostCheck {
 		_, err = goios.ListDevices()
 	}
 	if err == nil {
+		if blocked := p.localNetworkBlocked(); blocked != nil {
+			return driver.HostCheck{Missing: driver.FixLocalNetwork, Detail: "macOS does not let Pinky look for iPhones on the local network, so it cannot find one usbmuxd does not list over Wi-Fi: turn Pinky on under System Settings › Privacy & Security › Local Network (" + blocked.Error() + ")"}
+		}
 		return driver.HostCheck{}
 	}
 	return hostCheck(runtime.GOOS, usbmuxdInstalled(), err)

@@ -51,8 +51,9 @@ type Task struct {
 	// Continues counts the times it was continued after it ended; the
 	// limits count anew from the last.
 	Continues int
-	// Pending counts the messages it has not read yet.
-	Pending        int
+	// Unread counts the agent's messages it has not read yet; the person's
+	// are theirs to see in Pinky.
+	Unread         int
 	Cost, MaxCost  float64 // US dollars, when Priced
 	Tokens, MaxTok int64   // when not Priced
 	Priced         bool
@@ -174,7 +175,7 @@ func (s *Server) addTaskTools(srv *sdk.Server, remote bool) {
 		Description: "Return how a task you handed Pinky is going: running, waiting for the person, or how it ended with its summary; and its latest steps.",
 		InputSchema: schema[taskStatusIn](nil), Annotations: readOnly},
 		func(ctx context.Context, req *sdk.CallToolRequest, in taskStatusIn) (*sdk.CallToolResult, any, error) {
-			t, res := s.taskFind(req, remote, in.TaskID)
+			_, _, t, res := s.taskFind(req, remote, in.TaskID)
 			if res != nil {
 				return res, nil, nil
 			}
@@ -249,16 +250,20 @@ func (s *Server) taskAgent(req *sdk.CallToolRequest, remote bool) (Tasks, gatewa
 	return tr, agent, nil
 }
 
-func (s *Server) taskFind(req *sdk.CallToolRequest, remote bool, id string) (Task, *sdk.CallToolResult) {
+// taskFind returns the task the agent asked for, with the tasks and the agent
+// it was found through. A caller that goes on to use them must use these, and
+// not call taskAgent again: Pinky's window may close in between (SetTasks(nil)),
+// and the second call would find no tasks.
+func (s *Server) taskFind(req *sdk.CallToolRequest, remote bool, id string) (Tasks, gateway.AgentInfo, Task, *sdk.CallToolResult) {
 	tr, agent, res := s.taskAgent(req, remote)
 	if res != nil {
-		return Task{}, res
+		return nil, agent, Task{}, res
 	}
 	t, ok := tr.Task(agent.Name, strings.TrimSpace(id))
 	if !ok {
-		return Task{}, taskNotFound(id)
+		return nil, agent, Task{}, taskNotFound(id)
 	}
-	return t, nil
+	return tr, agent, t, nil
 }
 
 func taskNotFound(id string) *sdk.CallToolResult {
@@ -267,14 +272,13 @@ func taskNotFound(id string) *sdk.CallToolResult {
 }
 
 func (s *Server) taskSteer(req *sdk.CallToolRequest, remote bool, in taskSteerIn) *sdk.CallToolResult {
-	t, res := s.taskFind(req, remote, in.TaskID)
+	tr, agent, t, res := s.taskFind(req, remote, in.TaskID)
 	if res != nil {
 		return res
 	}
 	if strings.TrimSpace(in.Message) == "" {
 		return render(&gateway.Result{Error: gateway.ErrInvalidArgument, Message: "message is required: what Pinky's agent should do, in words."})
 	}
-	tr, agent, _ := s.taskAgent(req, remote)
 	running := t.Running()
 	t, err := tr.Steer(agent.Name, t.ID, in.Message)
 	if err != nil {
@@ -392,11 +396,10 @@ func (s *Server) phoneName(id string) string {
 }
 
 func (s *Server) taskWait(ctx context.Context, req *sdk.CallToolRequest, remote bool, in taskWaitIn) *sdk.CallToolResult {
-	t, res := s.taskFind(req, remote, in.TaskID)
+	tr, agent, t, res := s.taskFind(req, remote, in.TaskID)
 	if res != nil {
 		return res
 	}
-	tr, agent, _ := s.taskAgent(req, remote)
 	timeout := taskWaitDefault
 	if in.TimeoutMS > 0 {
 		timeout = min(max(time.Duration(in.TimeoutMS)*time.Millisecond, time.Second), taskWaitMax)
@@ -459,7 +462,9 @@ func (s *Server) taskResult(t Task, since int, lead string) *sdk.CallToolResult 
 	}
 	parts = append(parts, fmt.Sprintf("steps: %d", t.Steps))
 	b.WriteString(strings.Join(parts, " · ") + "\n")
-	if lead != "" {
+	if n := taskUnread(t); n != "" {
+		b.WriteString(n + "\n")
+	} else if lead != "" {
 		b.WriteString(lead + "\n")
 	}
 	b.WriteString(taskMessage(t) + "\n")
@@ -512,6 +517,26 @@ func taskMessage(t Task) string {
 		return "The model's API did not accept Pinky's key: " + nonEmpty(sum, "no reason given") + ". Ask the person to fix it in Pinky's Settings › Agents › Ask Pinky."
 	}
 	return "The task failed: " + nonEmpty(sum, "no reason given") + "."
+}
+
+// taskUnread says that a task ended before it read the agent's messages:
+// they came while the model wrote its last answer. "" when it read them,
+// and for an end phone_task_steer does not carry on.
+func taskUnread(t Task) string {
+	if t.Running() || t.Unread == 0 {
+		return ""
+	}
+	switch t.End {
+	case "done", "failed", "steps", "time", "cost", "cancelled":
+	default:
+		return ""
+	}
+	what, it := "message", "it"
+	if t.Unread > 1 {
+		what, it = fmt.Sprintf("%d messages", t.Unread), "them"
+	}
+	return "The task ended before it read your last " + what + ". To have " + it + " read, carry the task on with phone_task_steer: " +
+		"Pinky's agent then reads " + it + " with your new message."
 }
 
 // taskUsage is how far a task went against its limits.

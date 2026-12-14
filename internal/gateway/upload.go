@@ -299,9 +299,11 @@ func SizeText(n int64) string {
 	switch {
 	case n < 1000:
 		return fmt.Sprintf("%d B", n)
-	case n < 1000*1000:
+	// Each unit ends where its rounded number would reach 1000, so 999,600
+	// bytes are 1 MB rather than 1000 KB.
+	case n < 1000*1000-500:
 		return fmt.Sprintf("%d KB", (n+500)/1000)
-	case n < 1000*1000*1000:
+	case n < 1000*1000*1000-50*1000:
 		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1e6), ".0") + " MB"
 	}
 	return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1e9), ".0") + " GB"

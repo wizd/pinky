@@ -3,6 +3,7 @@ package policy
 import (
 	_ "embed"
 	"fmt"
+	"slices"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -106,16 +107,19 @@ func knownAction(a string) bool {
 // paths. A missing rules file is created with the bundled defaults, and a
 // missing app file with a commented template, so the person can edit both.
 // Empty paths use the bundled defaults without touching the disk. The
-// engine takes in later edits of the files (see Refresh).
+// engine takes in later edits of the files (see Refresh). A file with
+// fields Pinky does not know is no reason not to start: the rest of it is in
+// force, and Problems and the next Refresh say so.
 func Load(rulesPath, appsPath string) (*Engine, error) {
 	e := New(DefaultFile(), nil)
 	e.rulesDisk.path, e.appsDisk.path = rulesPath, appsPath
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.refreshLocked(true)
-	e.changes, e.version = nil, 0
+	e.changes = slices.DeleteFunc(e.changes, func(c FileChange) bool { return c.Err == nil })
+	e.version = 0
 	for _, d := range []*diskFile{&e.rulesDisk, &e.appsDisk} {
-		if d.err != nil {
+		if _, ok := d.err.(unknownFields); d.err != nil && !ok {
 			return nil, fmt.Errorf("%s: %w", d.path, d.err)
 		}
 	}

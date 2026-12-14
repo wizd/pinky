@@ -17,13 +17,13 @@ class SteeringTest {
 
     @Test
     fun continuesWithTextOrWaitingMessages() {
-        assertTrue(Steering.canContinue("now set an alarm", pending = 0, sending = false, computer = false))
+        assertTrue(Steering.canContinue("now set an alarm", pending = 0, sending = false, others = false))
         // Empty text sends the messages the task did not read.
-        assertTrue(Steering.canContinue("", pending = 2, sending = false, computer = false))
-        assertFalse(Steering.canContinue(" ", pending = 0, sending = false, computer = false))
-        assertFalse(Steering.canContinue("go on", pending = 1, sending = true, computer = false))
-        // Pinky on a computer holds the phone.
-        assertFalse(Steering.canContinue("go on", pending = 1, sending = false, computer = true))
+        assertTrue(Steering.canContinue("", pending = 2, sending = false, others = false))
+        assertFalse(Steering.canContinue(" ", pending = 0, sending = false, others = false))
+        assertFalse(Steering.canContinue("go on", pending = 1, sending = true, others = false))
+        // An agent on the phone or Pinky on a computer has it.
+        assertFalse(Steering.canContinue("go on", pending = 1, sending = false, others = true))
     }
 
     @Test

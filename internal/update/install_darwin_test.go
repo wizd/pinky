@@ -236,9 +236,15 @@ done
 	return []string{"/usr/bin/env", env, "/bin/sh", "-c", script, "fake-open"}
 }
 
-func waitUntil(t *testing.T, what string, d time.Duration, cond func() bool) {
+// swapWait is how long a test waits for the swap helper to do a part of its
+// work. The helper is a shell script that starts a process or two every
+// 100 ms, which on a busy computer took over 10 s for what takes 2 s; the
+// tests go on as soon as it is done.
+const swapWait = time.Minute
+
+func waitUntil(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(d); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(swapWait); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		if cond() {
 			return
 		}
@@ -274,7 +280,7 @@ func TestSwap(t *testing.T) {
 	}
 	running.Process.Kill()
 	running.Wait()
-	waitUntil(t, "the swap", 10*time.Second, func() bool {
+	waitUntil(t, "the swap", func() bool {
 		_, err := os.Stat(work)
 		return os.IsNotExist(err)
 	})
@@ -312,11 +318,11 @@ func TestSwapPutsTheOldVersionBack(t *testing.T) {
 	}
 	running.Process.Kill()
 	running.Wait()
-	waitUntil(t, "the old version to come back", 10*time.Second, func() bool {
+	waitUntil(t, "the old version to come back", func() bool {
 		_, err := os.Stat(filepath.Join(work, "rolled-back"))
 		return err == nil
 	})
-	waitUntil(t, "the old version to start again", 5*time.Second, func() bool {
+	waitUntil(t, "the old version to start again", func() bool {
 		data, _ := os.ReadFile(starts)
 		return strings.Count(string(data), "\n") == 2
 	})
@@ -360,7 +366,7 @@ func TestSwapWhenTheNewVersionNeverLaunches(t *testing.T) {
 	}
 	running.Process.Kill()
 	running.Wait()
-	waitUntil(t, "the old version to come back", 10*time.Second, func() bool {
+	waitUntil(t, "the old version to come back", func() bool {
 		data, _ := os.ReadFile(starts)
 		return strings.Count(string(data), "\n") == 2
 	})
@@ -464,7 +470,7 @@ func TestSwapAfterAZombie(t *testing.T) {
 	}
 	// The helper removes the work folder last: until then it still writes
 	// to the folders the test's cleanup removes.
-	waitUntil(t, "the swap after the zombie", 10*time.Second, func() bool {
+	waitUntil(t, "the swap after the zombie", func() bool {
 		_, err := os.Stat(work)
 		return os.IsNotExist(err)
 	})
@@ -494,7 +500,7 @@ func swapThatFails(t *testing.T, prepare func(in *BundleInstaller, installed str
 	}
 	running.Process.Kill()
 	running.Wait()
-	waitUntil(t, "the old version to start again", 10*time.Second, func() bool {
+	waitUntil(t, "the old version to start again", func() bool {
 		data, _ := os.ReadFile(starts)
 		return strings.HasPrefix(string(data), "2026.1107.1")
 	})

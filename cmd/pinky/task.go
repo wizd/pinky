@@ -92,6 +92,17 @@ func (l *stepLog) step(n int, line string) {
 	fmt.Fprintf(l.w, "%d. %s\n", n, line)
 }
 
+// through returns the last step up to which every step after since is
+// written.
+func (l *stepLog) through(since int) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for l.printed[since+1] {
+		since++
+	}
+	return since
+}
+
 // steps writes the steps an answer lists ("Steps:", then "4. …").
 func (l *stepLog) steps(text string) {
 	_, list, ok := strings.Cut(text, "\nSteps:\n")
@@ -140,8 +151,7 @@ func runTask(args []string) error {
 		taskUsage(os.Stdout)
 		return nil
 	default:
-		taskUsage(os.Stderr)
-		return &exitError{code: exitTaskError}
+		return taskWordError(sub)
 	}
 	fs.Usage = func() { taskUsage(fs.Output()) }
 	if err := fs.Parse(args); err != nil {
@@ -191,6 +201,18 @@ func runTask(args []string) error {
 func taskUsageError(fs *flag.FlagSet, msg string) error {
 	fmt.Fprintf(fs.Output(), "pinky task: %s\n\n", msg)
 	taskUsage(fs.Output())
+	return &exitError{code: exitTaskError}
+}
+
+// taskWordError ends a `pinky task` that named no command it knows with
+// 2, after saying which word it does not know and printing the usage, as
+// `pinky companion` names a word it does not take. It named none before:
+// a typo such as `pinky task statu` printed the usage alone, with nothing
+// saying what was wrong, while the pieces a command lacks there (run
+// needs the task) say it.
+func taskWordError(word string) error {
+	fmt.Fprintf(os.Stderr, "pinky task: it has no command %q: run, status, steer, cancel and list are the ones\n\n", word)
+	taskUsage(os.Stderr)
 	return &exitError{code: exitTaskError}
 }
 
@@ -332,7 +354,12 @@ func task(ctx context.Context, cs *sdk.ClientSession, o taskOptions, out io.Writ
 		fmt.Fprintln(out, id)
 		return nil
 	}
-	return taskWait(ctx, cs, id, stepsOf(text), out, log)
+	since := 0
+	if o.sub == "steer" {
+		// The steps before are not news, but the last may still run.
+		since = max(stepsOf(text)-1, 0)
+	}
+	return taskWait(ctx, cs, id, since, out, log)
 }
 
 // taskOnce makes one call and prints its answer.
@@ -364,7 +391,9 @@ func taskWait(ctx context.Context, cs *sdk.ClientSession, id string, since int, 
 			return err
 		}
 		log.steps(text)
-		since = max(since, stepsOf(text))
+		// Not the answer's count of steps: it has the one that runs or waits
+		// for the person, which is listed only once it is done.
+		since = log.through(since)
 		switch status := statusOf(text); status {
 		case "running":
 			waiting = ""

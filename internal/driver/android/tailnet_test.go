@@ -285,6 +285,22 @@ func TestTailnetList(t *testing.T) {
 	}
 }
 
+// TestConnectTailnetWaitsForAllow: as TestConnectWiFiWaitsForAllow, at a
+// Tailscale address.
+func TestConnectTailnetWaitsForAllow(t *testing.T) {
+	f, _, _, p := newNetFake(t)
+	f.set(func(f *fakeADB) { f.connectOK[tailSerial], f.asksAllow = true, true })
+	tap := time.AfterFunc(500*time.Millisecond, func() { f.allow(tailSerial) })
+	defer tap.Stop()
+	info, err := p.ConnectTailnet(context.Background(), tailAddr)
+	if err != nil || info.ID != piHW || info.State != driver.StateOnline {
+		t.Fatalf("ConnectTailnet = %+v, %v", info, err)
+	}
+	if n, kept := p.net.get(piHW); !kept || n.tailSerial() != tailSerial {
+		t.Errorf("kept %+v, %v", n, kept)
+	}
+}
+
 func TestConnectTailnet(t *testing.T) {
 	f, _, ts, p := newNetFake(t)
 	ctx := context.Background()
@@ -792,6 +808,132 @@ func TestRemoveNetworkPhone(t *testing.T) {
 	}
 	if r := ph.restarted(); r[len(r)-1] != "usb:"+localWiFi {
 		t.Fatalf("restarts %q", r)
+	}
+}
+
+// endPass has the test wait for a reconnect pass List started, which logs
+// to it.
+func endPass(t *testing.T, p *Provider) {
+	t.Cleanup(func() {
+		for {
+			p.link.mu.Lock()
+			running := p.link.running
+			p.link.mu.Unlock()
+			if !running {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+}
+
+// TestConnectByAddressComesBack: a phone connected at the address the
+// person typed, whose adb another computer had listen on the network, is
+// connected again by a Pinky that starts after the adb server forgot it,
+// and listed offline while it is away.
+func TestConnectByAddressComesBack(t *testing.T) {
+	f, ph, _, p := newNetFake(t)
+	endPass(t, p)
+	ctx := context.Background()
+	ph.port = AwayPort
+	f.set(func(f *fakeADB) { f.connectOK[lanSerial] = true })
+	if info, err := p.ConnectWiFi(ctx, lanSerial); err != nil || info.ID != piHW {
+		t.Fatalf("ConnectWiFi = %+v, %v", info, err)
+	}
+	// The adb server restarted, and so did Pinky.
+	f.set(func(f *fakeADB) { f.devices = nil })
+	probe := p.link.probe
+	p = NewProvider(p.cfg)
+	p.link.probe = probe
+	endPass(t, p)
+	infos, err := p.List(ctx)
+	if err != nil || len(infos) != 1 || infos[0].ID != piHW || infos[0].Name != "Pixel 9" || infos[0].State != driver.StateOffline {
+		t.Fatalf("after a restart: %+v, %v", infos, err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if infos, _ = p.List(ctx); len(infos) == 1 && infos[0].ID == piHW && infos[0].State == driver.StateOnline {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("did not come back: %+v, connects %q", infos, f.connected())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if r := ph.restarted(); len(r) != 0 {
+		t.Fatalf("restarted the phone's adb: %q", r)
+	}
+}
+
+// TestRemoveConnectedByAddress: removing a phone connected at the address
+// the person typed leaves its adb listening, as Pinky did not turn that
+// on: the computer that did still uses it, and the same address adds the
+// phone back here.
+func TestRemoveConnectedByAddress(t *testing.T) {
+	f, ph, _, p := newNetFake(t)
+	endPass(t, p)
+	ctx := context.Background()
+	ph.port = AwayPort
+	f.set(func(f *fakeADB) { f.connectOK[lanSerial] = true })
+	if _, err := p.ConnectWiFi(ctx, lanSerial); err != nil {
+		t.Fatal(err)
+	}
+	p.Forget(piHW)
+	if err := p.Disconnect(ctx, piHW); err != nil {
+		t.Fatal(err)
+	}
+	if r := ph.restarted(); len(r) != 0 {
+		t.Fatalf("restarted the phone's adb: %q", r)
+	}
+	if _, kept := p.net.get(piHW); kept {
+		t.Fatal("still kept")
+	}
+	if es := entries(t, p); len(es) != 0 {
+		t.Fatalf("still connected: %+v", es)
+	}
+	p.Remember(piHW)
+	if info, err := p.ConnectWiFi(ctx, lanSerial); err != nil || info.ID != piHW {
+		t.Fatalf("added back: %+v, %v", info, err)
+	}
+	// Use Wi-Fi instead… here makes it this Pinky's: removing it then has
+	// its adb stop listening, as before.
+	if _, err := p.SetPhoneWiFi(ctx, piHW, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Disconnect(ctx, piHW); err != nil {
+		t.Fatal(err)
+	}
+	if r := ph.restarted(); !slices.Equal(r, []string{"usb:" + lanSerial}) {
+		t.Fatalf("restarts = %q", r)
+	}
+}
+
+// TestConnectByAddressNotKept: only an address on the computer's network
+// at adb tcpip's port is kept for a phone not paired here: any other port
+// is Wireless debugging's, a Tailscale address is Use away from home's, and
+// something on this computer may forward any phone.
+func TestConnectByAddressNotKept(t *testing.T) {
+	for _, addr := range []string{wifiAddr + ":41000", tailSerial, "127.0.0.1:5555"} {
+		f, _, _, p := newNetFake(t)
+		endPass(t, p)
+		f.set(func(f *fakeADB) { f.connectOK[addr], f.props[addr] = true, phoneProps })
+		if _, err := p.ConnectWiFi(context.Background(), addr); err != nil {
+			t.Fatalf("%s: %v", addr, err)
+		}
+		if n, kept := p.net.get(piHW); kept {
+			t.Errorf("%s: kept %+v", addr, n)
+		}
+	}
+	// A phone moved to Wi-Fi here stays this Pinky's, at the new address.
+	f, _, _, p := newNetFake(t)
+	endPass(t, p)
+	f.set(func(f *fakeADB) { f.connectOK[lanSerial] = true })
+	p.net.update(piHW, func(n *netPhone) { n.Name, n.LAN = "Pixel 9", "192.168.1.9" })
+	if _, err := p.ConnectWiFi(context.Background(), lanSerial); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := p.net.get(piHW); n.LAN != wifiAddr || n.Elsewhere {
+		t.Errorf("kept %+v", n)
 	}
 }
 

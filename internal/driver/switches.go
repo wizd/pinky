@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -112,7 +113,8 @@ func ParseLocation(s string) (lat, lon float64, err error) {
 	if lat, err = strconv.ParseFloat(strings.TrimSpace(a), 64); err == nil {
 		lon, err = strconv.ParseFloat(strings.TrimSpace(b), 64)
 	}
-	if err != nil || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+	// NaN passes every comparison below, so it is refused on its own.
+	if err != nil || math.IsNaN(lat) || math.IsNaN(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
 		return 0, 0, fmt.Errorf("location %q is not latitude,longitude", s)
 	}
 	return lat, lon, nil

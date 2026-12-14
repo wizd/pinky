@@ -38,10 +38,10 @@ object Steering {
     /**
      * Whether Continue may go on: with a message, or without one when
      * messages wait to be sent; not while a continue is on its way or
-     * Pinky on a computer uses the phone.
+     * others use the phone (LocalAgents.othersWork).
      */
-    fun canContinue(text: CharSequence, pending: Int, sending: Boolean, computer: Boolean): Boolean =
-        (text.isNotBlank() || pending > 0) && !sending && !computer
+    fun canContinue(text: CharSequence, pending: Int, sending: Boolean, others: Boolean): Boolean =
+        (text.isNotBlank() || pending > 0) && !sending && !others
 
     /** What the screen does with the core's refusal of steer or withdraw. */
     enum class Refusal {

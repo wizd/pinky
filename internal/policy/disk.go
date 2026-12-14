@@ -1,12 +1,14 @@
 package policy
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -21,8 +23,11 @@ import (
 // from Settings is made on top of it. An edit that does not parse changes
 // nothing: the rules in force stay, and changes from Settings to that file
 // are refused until the person fixes it, so that writing the file never
-// loses their edit. A file that is gone starts again from the bundled
-// one, as at start.
+// loses their edit. A field Pinky does not know ("id" for "ids") counts as
+// one that does not parse: passed over, it would leave an app open that the
+// person meant to block. At start, where there are no rules to keep, the
+// rest of such a file is in force. A file that is gone starts again from
+// the bundled one, as at start.
 
 // FileError is a rules file that changed on disk but cannot be used: it
 // does not parse, or cannot be read. The engine keeps the rules it had,
@@ -37,6 +42,33 @@ func (e *FileError) Error() string {
 }
 
 func (e *FileError) Unwrap() error { return e.Err }
+
+// unknownFields are the fields of a rules file that Pinky does not know,
+// each with its line.
+type unknownFields []string
+
+func (u unknownFields) Error() string { return strings.Join(u, "; ") }
+
+// checkFields returns the fields of data, a file that parses as a T, that T
+// does not have, as unknownFields.
+func checkFields[T any](data []byte) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	var te *yaml.TypeError
+	if !errors.As(dec.Decode(new(T)), &te) {
+		return nil
+	}
+	var out unknownFields
+	for _, s := range te.Errors {
+		// "line 3: field id not found in type policy.CategoryEntries"
+		line, rest, _ := strings.Cut(s, ": field ")
+		if name, _, ok := strings.Cut(rest, " not found in type "); ok {
+			s = fmt.Sprintf("%s: unknown field %q", line, name)
+		}
+		out = append(out, s)
+	}
+	return out
+}
 
 // FileChange is what the engine found in a rules file that changed on
 // disk.
@@ -228,7 +260,7 @@ func (e *Engine) refreshRulesLocked(force bool) {
 			return nil, err
 		}
 		migrateLegacy(&f)
-		return func() { e.file = f }, nil
+		return func() { e.file = f }, checkFields[File](data)
 	})
 }
 
@@ -246,7 +278,7 @@ func (e *Engine) refreshAppsLocked(force bool) {
 		if err := yaml.Unmarshal(data, &o); err != nil {
 			return nil, err
 		}
-		return func() { e.setOverridesLocked(o) }, nil
+		return func() { e.setOverridesLocked(o) }, checkFields[AppOverrides](data)
 	})
 }
 
@@ -263,7 +295,8 @@ func (e *Engine) recreateLocked(d *diskFile, l *look, data []byte) bool {
 }
 
 // settleLocked records a look at a file, and puts the version it read in
-// force when parse takes it. parse returns what puts it in force.
+// force when parse takes it. parse returns what puts it in force, also with
+// unknownFields, which only a forced look (Load, Reload) puts in force.
 func (e *Engine) settleLocked(d *diskFile, l look, force bool, parse func([]byte) (func(), error)) {
 	if l.info != nil {
 		d.seen = l.info
@@ -285,6 +318,12 @@ func (e *Engine) settleLocked(d *diskFile, l look, force bool, parse func([]byte
 			d.sum, d.err = sum, nil
 			e.noteLocked(FileChange{Path: d.path})
 			return
+		}
+		if apply != nil && force {
+			// In force but for those fields, so no version is in force as
+			// it is: the one before, put back, takes effect again.
+			apply()
+			d.sum = [sha256.Size]byte{}
 		}
 	}
 	if d.err == nil || d.err.Error() != err.Error() {
