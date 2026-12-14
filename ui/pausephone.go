@@ -99,7 +99,11 @@ func (a *app) pauseMenuItem(c *mg.Context, d gateway.DeviceView, close func()) {
 		b.Background(p.bg3)
 	}
 	fillFade(b)
-	b.Children(func() { menuText(c, icPause, locales.PausePhoneMenu(), locales.PausePhoneMenuDesc(), p.ink) })
+	desc := locales.PausePhoneMenuDesc()
+	if d.Info.Backend == "coredevice" {
+		desc = locales.PauseCameraDesc()
+	}
+	b.Children(func() { menuText(c, icPause, locales.PausePhoneMenu(), desc, p.ink) })
 	if b.Clicked() {
 		close()
 		a.setPaused(d, true)

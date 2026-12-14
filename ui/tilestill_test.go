@@ -8,6 +8,7 @@ import (
 
 	mg "github.com/egoist/mygo/ui"
 
+	"github.com/DIYgod/pinky/cmd/pinky/locales"
 	"github.com/DIYgod/pinky/internal/driver"
 	"github.com/DIYgod/pinky/internal/gateway"
 	"github.com/DIYgod/pinky/internal/video"
@@ -157,5 +158,40 @@ func TestStillKeepsItsPicture(t *testing.T) {
 		if tc.want == "still" && m.bitmap != pic {
 			t.Errorf("%s: the picture went", tc.name)
 		}
+	}
+}
+
+func TestIdleCoreDeviceWaitsForMirror(t *testing.T) {
+	ta := newTestApp(t, fakeapi.ThreePhones)
+	const id = "iphone-17"
+	if err := ta.api.Stop(id); err != nil {
+		t.Fatal(err)
+	}
+	ta.sync()
+	t.Cleanup(ta.closeMirrors)
+	ta.sel = id // auto-selected, as on startup
+	tt := mg.NewTester(ta.view, 1280, 820)
+	tt.Frame()
+	if ta.mirrors[id] != nil || !hasText(tt, locales.MirrorStart()) {
+		t.Fatalf("idle page: %v", tt.Texts())
+	}
+	ta.selectPhone(allPhones)
+	tt.Frame()
+	if ta.mirrors[id] != nil {
+		t.Fatal("opened a stream just for the tile")
+	}
+	ta.sel = id
+	tt.Frame()
+	if err := tt.Click(locales.MirrorStart()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if ta.mirrors[id] == nil {
+		t.Fatal("explicit mirror did not open")
+	}
+	ta.device(id).Status = gateway.DeviceOffline
+	ta.afterRefresh(false)
+	if ta.livePhone != "" {
+		t.Fatal("reconnect would reopen the mirror")
 	}
 }

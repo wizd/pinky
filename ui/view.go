@@ -58,6 +58,9 @@ func (a *app) view(c *mg.Context) {
 	a.phoneWiFiDialog(c)
 	a.schedDialog(c)
 	a.liteDialog(c)
+	if a.page != pagePhones || a.sel != a.livePhone || a.unseen {
+		a.livePhone = ""
+	}
 	a.sweepMirrors()
 	// A QR pairing lasts while its step shows, and a recording plays while
 	// Activity does.

@@ -486,10 +486,20 @@ func withNote(res *Result, note string) *Result {
 // The task's app list moves nothing by itself: the person may still refuse
 // the app, so the launch moves the task once it runs.
 func (g *Gateway) taskConnection(ctx context.Context, l *lease, way string) (*Result, string) {
+	var need helperNeed
 	if way == "" {
-		return nil, ""
+		g.mu.Lock()
+		move := !l.readOnly && l.dev.info.Backend == wayCoreDevice && l.dev.info.Platform == driver.IOS && cameraTask(l.task.title)
+		g.mu.Unlock()
+		if !move {
+			return nil, ""
+		}
+		way, need = wayHelper, helperNeed{app: camera}
 	}
-	res, note := g.useConnection(ctx, l, way, helperNeed{})
+	res, note := g.useConnection(ctx, l, way, need)
+	if res == nil && need.app == camera && g.onCoreDevice(l) {
+		note = joinNote(note, cameraFallback)
+	}
 	if res != nil {
 		g.mu.Lock()
 		res.Task = l.task.id
@@ -515,6 +525,9 @@ func (g *Gateway) launchConnection(ctx context.Context, l *lease, a Action, p *p
 		return nil, ""
 	}
 	res, note := g.useConnection(ctx, l, wayHelper, helperNeed{app: app})
+	if res == nil && app == camera && g.onCoreDevice(l) {
+		return cameraUnavailable(note), ""
+	}
 	if res != nil && res.Status == StatusNeedsSetup {
 		res.Message += fmt.Sprintf(" Once the phone is ready, call phone_launch again to open %s.", app.name)
 	}

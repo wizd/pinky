@@ -2010,6 +2010,13 @@ func (g *Gateway) preflight(ctx context.Context, l *lease, use windowUse) *Resul
 // before picture is the kept one when it shows cur, and the after picture
 // is taken in the background (see shots.go).
 func (g *Gateway) execute(ctx context.Context, l *lease, c Call, a Action, p *prep, cur *screen.Screen, step int) *Result {
+	if a.Tool == "tap" && cameraTarget(cur, p.target) {
+		start := time.Now()
+		if res := g.cameraTap(ctx, l); res != nil {
+			g.recordStep(l, step, a, c, p, res, start, "", "", "")
+			return res
+		}
+	}
 	if a.Tool != "launch" {
 		return g.executeOn(ctx, l, c, a, p, cur, step)
 	}

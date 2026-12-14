@@ -259,6 +259,22 @@ func (a *app) phoneCenter(c *mg.Context, d gateway.DeviceView) {
 	}
 
 	t := a.taskOf(d.Info.ID)
+	if a.waitForMirror(d, t) {
+		mg.Column(c).Center().Gap(sp3).MaxWidth(380).Children(func() {
+			mg.Icon(c, icVideo).FontSize(iconHero).TextColor(p.ink3)
+			stateDetail(c, locales.MirrorCameraNotice())
+			if button(c, locales.MirrorStart(), btnOpt{kind: btnPrimary, icon: icPlay}).Clicked() {
+				a.livePhone = d.Info.ID
+			}
+			if _, ok := a.api.(connectionChooser); ok && linkButton(c, locales.CameraMode()).Clicked() {
+				a.chooseConnection()
+			}
+			if d.Streaming {
+				a.pauseMenuItem(c, d, func() {})
+			}
+		})
+		return
+	}
 	want, inControl := a.controlFor(d, t)
 
 	// While an agent works on its own display in the background, the
@@ -538,6 +554,10 @@ func (a *app) moreControls(c *mg.Context, d gateway.DeviceView, m *mirror) {
 		if a.canPause() || a.canRemove() {
 			mg.Box(c).Height(1).Background(p.line).Margin(6, 4)
 		}
+		if _, ok := a.api.(connectionChooser); ok && d.Info.Platform == driver.IOS && d.Info.Backend == "coredevice" && menuItem(c, icCamera, locales.CameraMode(), mg.Color{}).Clicked() {
+			open = false
+			a.chooseConnection()
+		}
 		a.pauseMenuItem(c, d, func() { open = false })
 		if a.canRemove() {
 			if menuItem(c, icDelete, locales.RemovePhoneMenu(), p.red).Clicked() {
@@ -664,14 +684,18 @@ func (a *app) phoneTiles(c *mg.Context, cols []mg.Track, width float32) {
 					kind := bezelOf(d)
 					slotW := max(168, width-28) // the tile's padding
 					slot := mg.Box(c).Size(slotW, tileSlotHeight).Margin(0, mg.Auto).Shrink(0).Center()
+					cached := a.mirrors[d.Info.ID]
+					placeholder := a.waitForMirror(d, t) && (cached == nil || cached.bitmap == nil)
 					switch {
-					case offline, setup:
+					case offline, setup, placeholder:
 						pw, ph, sw, sh := fitBezel(kind.defaultAspect(), slotW, tileSlotHeight, 2)
 						radius, _ := bezelRadius(kind, sw, sh, 2)
 						slot.Children(func() {
 							mini := mg.Box(c).Size(pw, ph).Shrink(0).Radius(radius).Border(2, p.line2).Background(p.bg3).Center()
 							if offline {
 								mini.Children(func() { mg.Icon(c, offlineIcon(d)).FontSize(iconBig).TextColor(p.ink3) })
+							} else if !setup {
+								mini.Children(func() { mg.Icon(c, icPlay).FontSize(iconBig).TextColor(p.ink2) })
 							} else {
 								mini.Children(func() { mg.Icon(c, icAlert).FontSize(iconBig).TextColor(p.amberDot) })
 							}
@@ -734,6 +758,12 @@ func (a *app) phoneTiles(c *mg.Context, cols []mg.Track, width float32) {
 			})
 		}
 	})
+}
+
+// Automatic selection on startup or reconnect is not a request to share
+// the screen. A task, takeover or separate window still needs live video.
+func (a *app) waitForMirror(d gateway.DeviceView, t *gateway.TaskView) bool {
+	return d.Info.Platform == driver.IOS && d.Info.Backend == "coredevice" && a.livePhone != d.Info.ID && a.tileStill(d, t)
 }
 
 // tileStill reports whether a phone's tile in All phones shows the

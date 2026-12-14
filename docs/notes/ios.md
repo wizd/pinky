@@ -1283,6 +1283,12 @@ Reported by oceandull: iPhone 12, iOS 27.2, USB, Device Hub, Pinky 2026.1110.5 t
 - In Calculator, which has no text field, `Type` returned the "no field has focus" error (`Checked` "unfocused") in about 5 s.
 - Not checked: Xianyu itself, and USB.
 
+## Leaving the camera free on connection
+
+An idle CoreDevice iPhone selected at startup waits for Start mirroring. All phones uses a saved picture or a placeholder. Selecting a phone, opening its window, starting a task or taking control can still start a stream. For immediate manual use, Pause connection ends the task and closes the session. For continued control choose camera compatibility mode (WebDriverAgent) under Settings › Phones, then choose Automatic to go back.
+
+On Automatic, camera tasks and recognized in-app taps can use the same temporary helper connection as Camera launches (see docs/mcp.md). A connection change invalidates tap coordinates. TestIdleCoreDeviceWaitsForMirror, TestCameraTask and TestCameraTap cover this with simulated phones. Real-device verification of camera preview and scanning is pending.
+
 ## An app using the camera or microphone (iOS 27, 2026-11-11)
 
 While an app on the iPhone uses the camera or microphone (a call or FaceTime, Camera, Voice Memos, a screen recording with the microphone, dictation, a Mac using it as Continuity Camera), the display service refuses the media stream with CoreDeviceError 9022, "The device microphone or camera is currently in use." (`errMediaInUse`; in the owner's log, from a new iPhone 15 Plus on iOS 27 on a cable). No other display helps (`otherDisplayMayStart`). Before, `Open` failed with that error, which was no `driver.SetupError`, so the gateway kept the phone as the provider listed it, online, and opened it again about every 2 s: a new tunnel and a warning in the log each time, and nothing that told the person why or what to do.

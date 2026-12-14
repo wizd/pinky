@@ -4132,7 +4132,19 @@
   "@connectionTitle": {
     "description": "Settings › Phones: the heading of an iPhone's choice of how Pinky connects to it."
   },
-  "connectionWDA": "Pinky on the iPhone (WebDriverAgent)",
+  "mirrorStart": "Start mirroring",
+  "@mirrorStart": {
+    "description": "Button to start the live CoreDevice mirror of an idle iPhone."
+  },
+  "cameraMode": "Camera compatibility settings",
+  "@cameraMode": {
+    "description": "Link to Settings > Phones where the person can choose WebDriverAgent."
+  },
+  "mirrorCameraNotice": "Mirroring with CoreDevice prevents apps from using the camera and microphone. For scanning or photos, choose camera compatibility mode under Phones.",
+  "@mirrorCameraNotice": {
+    "description": "Shown before starting an idle iPhone mirror."
+  },
+  "connectionWDA": "Camera compatibility mode · Pinky on the iPhone (WebDriverAgent)",
   "@connectionWDA": {
     "description": "Settings › Phones, an iPhone's connection choice: the way through Pinky on the iPhone. WebDriverAgent is a name. Pinky on the iPhone is what the computer calls Pinky's iPhone app, named just Pinky on the iPhone itself (Pinky on the phone names the Android app the same way), which hosts WebDriverAgent; older installs are the app Pinky Helper, which works the same."
   },
@@ -8131,6 +8143,10 @@
   "pausePhoneMenu": "Pause connection",
   "@pausePhoneMenu": {
     "description": "A menu item in a phone's ⋯ menu under its mirror and its right-click menus: Pinky stops its screen stream and input connection until the person resumes it. The phone stays in Pinky."
+  },
+  "pauseCameraDesc": "To use the camera on the phone now, pause the connection. This ends the task and stops mirroring until you resume or reconnect the cable.",
+  "@pauseCameraDesc": {
+    "description": "Pause connection on an iPhone using CoreDevice. Explain that it ends the task and releases the camera."
   },
   "pausePhoneMenuDesc": "Stops the screen stream and agents until you resume. Plugging it in resumes it too.",
   "@pausePhoneMenuDesc": {
