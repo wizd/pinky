@@ -95,6 +95,8 @@ func TestPersonEvents(t *testing.T) {
 /dev/input/event5: 0003 0039 ffffffff
 /dev/input/event5: 0001 014a 00000000
 /dev/input/event5: 0000 0000 00000000
+/dev/input/event5: 0001 01c7 00000001
+/dev/input/event5: 0001 01c7 00000000
 /dev/input/event4: 0001 0073 00000001
 /dev/input/event4: 0000 0000 00000000
 /dev/input/event4: 0001 0073 00000000
@@ -110,7 +112,9 @@ func TestPersonEvents(t *testing.T) {
 			person = append(person, line)
 		}
 	}
-	// Seven touch events (EV_SYN excluded) and one key press.
+	// Seven touch events (EV_SYN excluded) and one key press; the
+	// touchscreen's other key (0x1c7, a Galaxy Z Flip4's at wake-up) is not
+	// a touch.
 	if len(person) != 7 || person[6] != "/dev/input/event4: 0001 0073 00000001" {
 		t.Errorf("person events:\n%s", strings.Join(person, "\n"))
 	}
