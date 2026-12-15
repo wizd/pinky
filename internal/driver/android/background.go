@@ -943,6 +943,11 @@ func (b *Background) MoveAppsToMain(ctx context.Context) (int, error) {
 // Apps implements driver.Device.
 func (b *Background) Apps(ctx context.Context) ([]driver.App, error) { return b.d.Apps(ctx) }
 
+// AppsNow implements driver.AppsNower.
+func (b *Background) AppsNow(ctx context.Context) ([]driver.App, error) { return b.d.AppsNow(ctx) }
+
+var _ driver.AppsNower = (*Background)(nil)
+
 // Stream implements driver.Device. The display's video size is fixed when
 // it is created, so opt is ignored.
 func (b *Background) Stream(ctx context.Context, _ driver.StreamOptions) (driver.Stream, error) {

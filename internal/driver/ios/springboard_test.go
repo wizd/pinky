@@ -2,6 +2,7 @@ package ios
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -169,14 +170,14 @@ func TestNewOverlayRects(t *testing.T) {
 	hud := sbOverlay{key: [2]uint64{37, 700}, els: []raxElement{
 		sbEl(700, -1, xcStaticText, traitStaticText, "Silent Mode", axpRect{100, 10, 175, 36})}}
 	p := &sbProbe{overlays: []sbOverlay{timerAlert(), banner(), hud}, at: time.Now()}
-	got := newOverlayRects(p, map[[2]uint64]bool{timerAlert().key: true}, 3, 1125, 2436)
+	got := newOverlayRects(p, map[[2]uint64]bool{timerAlert().key: true}, 3, 0, 1125, 2436)
 	if len(got) != 1 || got[0] != (screen.Rect{X: 24, Y: 30, W: 1077, H: 240}) {
 		t.Errorf("new overlays %v; want the banner alone", got)
 	}
-	if got := newOverlayRects(p, nil, 3, 1125, 2436); len(got) != 2 {
+	if got := newOverlayRects(p, nil, 3, 0, 1125, 2436); len(got) != 2 {
 		t.Errorf("after a read that showed none: %v", got)
 	}
-	if got := newOverlayRects(&sbProbe{front: true, overlays: p.overlays}, nil, 3, 1125, 2436); len(got) != 0 {
+	if got := newOverlayRects(&sbProbe{front: true, overlays: p.overlays}, nil, 3, 0, 1125, 2436); len(got) != 0 {
 		t.Errorf("with SpringBoard in front: %v", got)
 	}
 }
@@ -185,11 +186,31 @@ func TestNewOverlayRects(t *testing.T) {
 // to look with, NewOverlays says it cannot tell, and the tap goes ahead.
 func TestNewOverlaysNoSession(t *testing.T) {
 	d := &Device{}
-	d.noteReadOverlays(3, 1125, 2436, []sbOverlay{banner()})
+	d.noteReadOverlays(3, 0, 1125, 2436, []sbOverlay{banner()})
 	if !d.sb.read[banner().key] || d.sb.scale != 3 || d.sb.width != 1125 || d.sb.height != 2436 {
 		t.Fatalf("noted read %v, scale %v, size %dx%d", d.sb.read, d.sb.scale, d.sb.width, d.sb.height)
 	}
-	if _, err := d.NewOverlays(context.Background()); err == nil {
-		t.Fatal("a look without a session")
+	if _, err := d.NewOverlays(context.Background()); !errors.Is(err, driver.ErrNoOverlayLook) {
+		t.Fatalf("a look without a session: %v, want ErrNoOverlayLook", err)
+	}
+}
+
+// Within sbRecheck of a failed look, a read starts none; a tap's check
+// (force) waits for the look in flight like a read does.
+func TestKickSpringBoardAfterFailure(t *testing.T) {
+	d := &Device{}
+	d.sb.failedAt = time.Now()
+	select {
+	case <-d.kickSpringBoard(nil, false):
+	default:
+		t.Fatal("a read's kick after a failure started a look")
+	}
+	if d.sb.running != nil {
+		t.Fatal("a look runs")
+	}
+	running := make(chan struct{})
+	d.sb.running = running
+	if got := d.kickSpringBoard(nil, true); got != running {
+		t.Fatal("a forced kick did not wait for the look in flight")
 	}
 }

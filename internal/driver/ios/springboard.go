@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DIYgod/pinky/internal/driver"
 	"github.com/DIYgod/pinky/internal/screen"
 )
 
@@ -77,10 +78,12 @@ type springBoardWatch struct {
 	// posted is the bundle id of the app that posted each notification
 	// overlay still shown ("" when not found), found when it came.
 	posted map[[2]uint64]string
-	// scale, width and height are the last read's pixels per point and
-	// screen size, and read the overlays it showed: what NewOverlays
-	// places overlays with, and leaves out.
+	// scale, turn, width and height are the last read's pixels per point,
+	// turn for SpringBoard's frames (sbTurn) and screen size, and read the
+	// overlays it showed: what NewOverlays places overlays with, and leaves
+	// out.
 	scale         float64
+	turn          quarter
 	width, height int
 	read          map[[2]uint64]bool
 }
@@ -94,15 +97,17 @@ const sbWait = time.Second
 // kickSpringBoard starts a look at SpringBoard's overlays, unless one is
 // under way, and returns a channel closed when the look in flight ends.
 // The look runs on its own deadline: a request cut short would spoil the
-// session.
-func (d *Device) kickSpringBoard(rax *raxSession) <-chan struct{} {
+// session. Within sbRecheck of a failed look it starts none, unless force
+// is set: a tap's check (NewOverlays) looks again, as it has nothing else
+// to go by (GitHub issue #330).
+func (d *Device) kickSpringBoard(rax *raxSession, force bool) <-chan struct{} {
 	w := &d.sb
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.running != nil {
 		return w.running
 	}
-	if !w.failedAt.IsZero() && time.Since(w.failedAt) < sbRecheck {
+	if !force && !w.failedAt.IsZero() && time.Since(w.failedAt) < sbRecheck {
 		done := make(chan struct{})
 		close(done)
 		return done
@@ -117,7 +122,7 @@ func (d *Device) kickSpringBoard(rax *raxSession) <-chan struct{} {
 		if err != nil {
 			w.failedAt = time.Now()
 		} else {
-			w.last = p
+			w.last, w.failedAt = p, time.Time{}
 		}
 		w.running = nil
 		w.mu.Unlock()
@@ -145,20 +150,21 @@ func (d *Device) springBoardOverlays(done <-chan struct{}, wait time.Duration) (
 	return w.last.overlays, true
 }
 
-// noteReadOverlays keeps a read's pixels per point and screen size, and
-// the overlays it showed, for NewOverlays.
-func (d *Device) noteReadOverlays(scale float64, w, h int, over []sbOverlay) {
+// noteReadOverlays keeps a read's pixels per point, turn for SpringBoard's
+// frames and screen size, and the overlays it showed, for NewOverlays.
+func (d *Device) noteReadOverlays(scale float64, q quarter, w, h int, over []sbOverlay) {
 	read := make(map[[2]uint64]bool, len(over))
 	for _, o := range over {
 		read[o.key] = true
 	}
 	d.sb.mu.Lock()
-	d.sb.scale, d.sb.width, d.sb.height, d.sb.read = scale, w, h, read
+	d.sb.scale, d.sb.turn, d.sb.width, d.sb.height, d.sb.read = scale, q, w, h, read
 	d.sb.mu.Unlock()
 }
 
-// errNoOverlayLook says that NewOverlays could not look at SpringBoard.
-var errNoOverlayLook = errors.New("no look at SpringBoard's overlays")
+// errOverlayLookFailed says that NewOverlays's looks at SpringBoard
+// failed: it could not tell, though it had a way to look.
+var errOverlayLookFailed = errors.New("the look at SpringBoard's overlays failed")
 
 // NewOverlays returns where SpringBoard's notifications and alerts that
 // the last read did not show lie over the app in front now, from a look
@@ -169,21 +175,21 @@ var errNoOverlayLook = errors.New("no look at SpringBoard's overlays")
 func (d *Device) NewOverlays(ctx context.Context) ([]screen.Rect, error) {
 	rax, err, ok := d.raxHeld(d.tunnelOnly())
 	if !ok || err != nil || rax == nil {
-		return nil, errNoOverlayLook // no session to look with: dialing one takes too long
+		return nil, driver.ErrNoOverlayLook // no session to look with: dialing one takes too long
 	}
 	w := &d.sb
 	w.mu.Lock()
-	scale, sw, sh, read := w.scale, w.width, w.height, w.read
+	scale, q, sw, sh, read := w.scale, w.turn, w.width, w.height, w.read
 	w.mu.Unlock()
 	if scale <= 0 || sw <= 0 || sh <= 0 {
-		return nil, errNoOverlayLook
+		return nil, driver.ErrNoOverlayLook // no read yet to place overlays with
 	}
 	begun := time.Now()
 	// A look in flight may have begun before the banner came: wait for it
 	// to end, then begin one.
 	for range 2 {
 		select {
-		case <-d.kickSpringBoard(rax):
+		case <-d.kickSpringBoard(rax, true):
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -193,14 +199,15 @@ func (d *Device) NewOverlays(ctx context.Context) ([]screen.Rect, error) {
 		if p == nil || p.at.Before(begun) {
 			continue
 		}
-		return newOverlayRects(p, read, scale, sw, sh), nil
+		return newOverlayRects(p, read, scale, q, sw, sh), nil
 	}
-	return nil, errNoOverlayLook // the look failed
+	return nil, errOverlayLookFailed
 }
 
 // newOverlayRects returns the places of the overlays p found that read
-// does not hold and that take touches.
-func newOverlayRects(p *sbProbe, read map[[2]uint64]bool, scale float64, w, h int) []screen.Rect {
+// does not hold and that take touches, their frames turned q as
+// turnOverlay says.
+func newOverlayRects(p *sbProbe, read map[[2]uint64]bool, scale float64, q quarter, w, h int) []screen.Rect {
 	if p.front {
 		return nil
 	}
@@ -209,7 +216,7 @@ func newOverlayRects(p *sbProbe, read map[[2]uint64]bool, scale float64, w, h in
 		if read[o.key] || overlayKind(o.els) == screen.EventToast {
 			continue
 		}
-		if r := overlayRect(o, scale, w, h); !r.Empty() {
+		if r := overlayRect(turnOverlay(o, q, scale, w, h), scale, w, h); !r.Empty() {
 			out = append(out, r)
 		}
 	}

@@ -6678,6 +6678,10 @@
   "@gwSwitchLocation": {
     "description": "Names a phone setting inside a step: the place the phone reports. Shown only in other languages; in English the gateway's own words show."
   },
+  "gwSwitchFold": "the fold",
+  "@gwSwitchFold": {
+    "description": "Names a phone setting inside a step, such as “Set the fold to closed”: how far a foldable phone is open, which an agent sets as if the person folded it. Shown only in other languages; in English the gateway's own words show."
+  },
   "gwSwitchRotation": "the screen's rotation",
   "@gwSwitchRotation": {
     "description": "Names a phone setting inside a step, such as “Set the screen's rotation to landscape”. Shown only in other languages; in English the gateway's own words show."
@@ -6781,6 +6785,18 @@
   "gwValueNoLocation": "none",
   "@gwValueNoLocation": {
     "description": "A value of the phone's location: no simulated place, the phone reports where it is. Shown only in other languages; in English the gateway's own words show."
+  },
+  "gwValueFoldClosed": "closed",
+  "@gwValueFoldClosed": {
+    "description": "A value of a foldable phone's fold: folded shut, its outer screen in use. Shown only in other languages; in English the gateway's own words show."
+  },
+  "gwValueFoldHalf": "half open",
+  "@gwValueFoldHalf": {
+    "description": "A value of a foldable phone's fold: half open, as a laptop or a stand, its inner screen in use. Shown only in other languages; in English the gateway's own words show."
+  },
+  "gwValueFoldOpen": "open",
+  "@gwValueFoldOpen": {
+    "description": "A value of a foldable phone's fold: opened flat, its inner screen in use. Shown only in other languages; in English the gateway's own words show."
   },
   "gwValuePlace": "{place}",
   "@gwValuePlace": {

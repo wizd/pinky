@@ -125,6 +125,7 @@ func newFallbackPhone() *fallbackPhone {
 		pidApps: map[uint64]driver.App{950: bankApp, 951: notesApp,
 			954: {ID: springBoard, Name: "Home Screen", System: true}},
 		pidMiss:  map[uint64]time.Time{952: now, 953: now},
+		stuck:    &axStuck{},
 		web:      webCache{m: map[int]webEntry{952: {web: true, at: now}, 953: {at: now}}},
 		scr:      screenInfo{Width: 375, Height: 812, Scale: 1},
 		inspect:  p.insp,

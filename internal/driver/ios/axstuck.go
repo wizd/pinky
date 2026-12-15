@@ -78,6 +78,26 @@ type axStuck struct {
 	shotAt time.Time // when a read last took a screenshot to see
 }
 
+// stuckRuns holds each phone's axStuck by UDID while Pinky runs. A new
+// connection of a phone talks to the same daemon (GitHub issue #340: an
+// iPhone 17 Pro Max on iOS 27.2.1 stayed silent for over 25 minutes, and
+// each of its connections began the count anew, none lasting stuckFor),
+// so it goes on with the reads of the one before. Whether they found the
+// daemon stuck it forgets: the person may have restarted the iPhone, and
+// the next read that finds it silent finds it stuck again.
+var stuckRuns sync.Map
+
+// stuckRunOf is the axStuck of the phone with UDID id, for a new
+// connection of it.
+func stuckRunOf(id string) *axStuck {
+	v, _ := stuckRuns.LoadOrStore(id, new(axStuck))
+	s := v.(*axStuck)
+	s.mu.Lock()
+	s.since = time.Time{}
+	s.mu.Unlock()
+	return s
+}
+
 // answered ends a run: the daemon answered a read. It reports whether the
 // run was found stuck, and for how long reads found it silent.
 func (s *axStuck) answered() (was bool, lasted time.Duration) {

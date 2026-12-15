@@ -1262,3 +1262,299 @@ func TestAnUpdateErrorKeepsWholeCharacters(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateCardMultiVersionNotes(t *testing.T) {
+	changelog := []byte(`{"entries":[
+		{"version":"2026.1107.3","date":"2026-11-07","notes":"- Third release","localized_notes":{"zh-Hans":"- 第三版"}},
+		{"version":"2026.1107.2","date":"2026-11-06","notes":"- Second release"},
+		{"version":"2026.1107.1","date":"2026-11-05","notes":"- First release"},
+		{"version":"2026.1106.1","date":"2026-11-04","notes":"- Older release"}
+	]}`)
+	clHash := sha256.Sum256(changelog)
+	asset := []byte("zip of Pinky 2026.1107.3")
+	assetHash := sha256.Sum256(asset)
+	var clHits int
+	var mu sync.Mutex
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			fmt.Fprintf(w, `{"version":"2026.1107.3","tag":"v2026.1107.3","date":%q,"notes":"- Third release","localized_notes":{"zh-Hans":"- 第三版"},"changelog":{"url":%q,"sha256":%q,"size":%d},"assets":{%q:{"url":%q,"sha256":%q,"size":%d}}}`,
+				feedDate, srv.URL+"/changelog.json", hexenc.EncodeToString(clHash[:]), len(changelog),
+				update.Platform(), srv.URL+"/Pinky.zip", hexenc.EncodeToString(assetHash[:]), len(asset))
+		case "/changelog.json":
+			mu.Lock()
+			clHits++
+			mu.Unlock()
+			w.Write(changelog)
+		case "/Pinky.zip":
+			w.Write(asset)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	ut := newUpdateTest(t, fakeapi.Companion)
+	ut.u.Feed = srv.URL + "/latest.json"
+	ut.u.Version, ut.opt.Version = "2026.1107.1", "2026.1107.1"
+	ut.check(t)
+
+	tt := mg.NewTester(ut.view, 1280, 820)
+	if err := tt.Click("What's new in Pinky 2026.1107.3"); err != nil {
+		t.Fatal(err)
+	}
+	ut.waitFor(t, "release notes changelog", func() bool { return !ut.upd.notesLoading && ut.upd.notesVer == "2026.1107.3" })
+	tt.Frame()
+	if !hasText(tt, "What's new in Pinky 2026.1107.3") || !hasText(tt, "Third release") || !hasText(tt, "Second release") {
+		t.Errorf("multi-version notes missing expected releases: %q", tt.Texts())
+	}
+	if hasText(tt, "First release") || hasText(tt, "Older release") {
+		t.Errorf("multi-version notes include current or older release: %q", tt.Texts())
+	}
+	if !hasText(tt, "Update now") {
+		t.Errorf("multi-version dialog lacks Update now button: %q", tt.Texts())
+	}
+
+	// Switching language renders from the cached entries without another fetch,
+	// falling back to English for releases lacking a translation.
+	inLanguage(t, "zh-Hans", tt)
+	tt.Frame()
+	if !hasText(tt, "第三版") || !hasText(tt, "Second release") || hasText(tt, "Third release") {
+		t.Errorf("localized multi-version notes: %q", tt.Texts())
+	}
+	inLanguage(t, "en", tt)
+	tt.Frame()
+	mu.Lock()
+	hits := clHits
+	mu.Unlock()
+	if hits != 1 {
+		t.Errorf("changelog.json fetched %d times, want 1", hits)
+	}
+
+	// Only one release newer than running: keeps the single-version layout.
+	ut.u.Version, ut.opt.Version = "2026.1107.2", "2026.1107.2"
+	tt.Frame()
+	if !hasText(tt, "Pinky 2026.1107.3") || !hasText(tt, feedDay) || !hasText(tt, "Third release") || hasText(tt, "Second release") {
+		t.Errorf("single-version layout: %q", tt.Texts())
+	}
+}
+
+func TestUpdateCardMultiVersionNotesFallback(t *testing.T) {
+	changelog := []byte(`{"entries":[
+		{"version":"2026.1107.3","date":"2026-11-07","notes":"- Third release"},
+		{"version":"2026.1107.2","date":"2026-11-06","notes":"- Second release"}
+	]}`)
+	clHash := sha256.Sum256(changelog)
+	asset := []byte("zip of Pinky 2026.1107.3")
+	assetHash := sha256.Sum256(asset)
+	var mu sync.Mutex
+	fail := true
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			fmt.Fprintf(w, `{"version":"2026.1107.3","tag":"v2026.1107.3","date":%q,"notes":"- Third release","changelog":{"url":%q,"sha256":%q,"size":%d},"assets":{%q:{"url":%q,"sha256":%q,"size":%d}}}`,
+				feedDate, srv.URL+"/changelog.json", hexenc.EncodeToString(clHash[:]), len(changelog),
+				update.Platform(), srv.URL+"/Pinky.zip", hexenc.EncodeToString(assetHash[:]), len(asset))
+		case "/changelog.json":
+			mu.Lock()
+			f := fail
+			mu.Unlock()
+			if f {
+				http.Error(w, "unavailable", http.StatusInternalServerError)
+				return
+			}
+			w.Write(changelog)
+		case "/Pinky.zip":
+			w.Write(asset)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	ut := newUpdateTest(t, fakeapi.Companion)
+	ut.u.Feed = srv.URL + "/latest.json"
+	ut.u.Version, ut.opt.Version = "2026.1107.1", "2026.1107.1"
+	ut.check(t)
+
+	tt := mg.NewTester(ut.view, 1280, 820)
+	if err := tt.Click("What's new in Pinky 2026.1107.3"); err != nil {
+		t.Fatal(err)
+	}
+	ut.waitFor(t, "failed changelog fetch", func() bool { return !ut.upd.notesLoading && ut.upd.notesFailed == "2026.1107.3" })
+	tt.Frame()
+	if !hasText(tt, "Third release") || hasText(tt, "Second release") {
+		t.Errorf("fallback notes: %q", tt.Texts())
+	}
+
+	// Closing and reopening retries once the asset is reachable again.
+	if err := tt.Click("Close"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	mu.Lock()
+	fail = false
+	mu.Unlock()
+	if err := tt.Click("What's new in Pinky 2026.1107.3"); err != nil {
+		t.Fatal(err)
+	}
+	ut.waitFor(t, "retried changelog fetch", func() bool { return !ut.upd.notesLoading && ut.upd.notesVer == "2026.1107.3" })
+	tt.Frame()
+	if !hasText(tt, "Third release") || !hasText(tt, "Second release") {
+		t.Errorf("retried multi-version notes: %q", tt.Texts())
+	}
+}
+
+func TestUpdateCardNotesCloseWhileLoadingAndStaleRefresh(t *testing.T) {
+	clOld := []byte(`{"entries":[
+		{"version":"2026.1107.3","date":"2026-11-07","notes":"- Old third release"},
+		{"version":"2026.1107.2","date":"2026-11-06","notes":"- Old second release"}
+	]}`)
+	clNew := []byte(`{"entries":[
+		{"version":"2026.1107.3","date":"2026-11-07","notes":"- Fresh third release"},
+		{"version":"2026.1107.2","date":"2026-11-06","notes":"- Fresh second release"}
+	]}`)
+	asset := []byte("zip of Pinky 2026.1107.3")
+	assetHash := sha256.Sum256(asset)
+
+	var mu sync.Mutex
+	feedMode := "v3-old" // "v3-old", "none", "v3-new"
+	firstFail := true
+	holdFirst := make(chan struct{})
+	firstStarted := make(chan struct{}, 1)
+	holdSecond := make(chan struct{})
+	secondStarted := make(chan struct{}, 1)
+	clHits := 0
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			mu.Lock()
+			mode := feedMode
+			mu.Unlock()
+			switch mode {
+			case "none":
+				fmt.Fprintf(w, `{"version":"2026.1107.1","tag":"v2026.1107.1","date":%q,"notes":"- Current","assets":{%q:{"url":%q,"sha256":%q,"size":%d}}}`,
+					feedDate, update.Platform(), srv.URL+"/Pinky.zip", hexenc.EncodeToString(assetHash[:]), len(asset))
+			case "v3-new":
+				h := sha256.Sum256(clNew)
+				fmt.Fprintf(w, `{"version":"2026.1107.3","tag":"v2026.1107.3","date":%q,"notes":"- Fresh third release","changelog":{"url":%q,"sha256":%q,"size":%d},"assets":{%q:{"url":%q,"sha256":%q,"size":%d}}}`,
+					feedDate, srv.URL+"/changelog-new.json", hexenc.EncodeToString(h[:]), len(clNew),
+					update.Platform(), srv.URL+"/Pinky.zip", hexenc.EncodeToString(assetHash[:]), len(asset))
+			default:
+				h := sha256.Sum256(clOld)
+				fmt.Fprintf(w, `{"version":"2026.1107.3","tag":"v2026.1107.3","date":%q,"notes":"- Old third release","changelog":{"url":%q,"sha256":%q,"size":%d},"assets":{%q:{"url":%q,"sha256":%q,"size":%d}}}`,
+					feedDate, srv.URL+"/changelog-old.json", hexenc.EncodeToString(h[:]), len(clOld),
+					update.Platform(), srv.URL+"/Pinky.zip", hexenc.EncodeToString(assetHash[:]), len(asset))
+			}
+		case "/changelog-old.json":
+			mu.Lock()
+			clHits++
+			hit := clHits
+			failNow := firstFail
+			mu.Unlock()
+			if hit == 1 {
+				select {
+				case firstStarted <- struct{}{}:
+				default:
+				}
+				<-holdFirst
+				if failNow {
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				w.Write(clOld)
+				return
+			}
+			select {
+			case secondStarted <- struct{}{}:
+			default:
+			}
+			<-holdSecond
+			w.Write(clOld)
+		case "/changelog-new.json":
+			w.Write(clNew)
+		case "/Pinky.zip":
+			w.Write(asset)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(func() {
+		select {
+		case <-holdFirst:
+		default:
+			close(holdFirst)
+		}
+		select {
+		case <-holdSecond:
+		default:
+			close(holdSecond)
+		}
+		srv.Close()
+	})
+
+	ut := newUpdateTest(t, fakeapi.Companion)
+	ut.u.Feed = srv.URL + "/latest.json"
+	ut.u.Version, ut.opt.Version = "2026.1107.1", "2026.1107.1"
+	ut.check(t)
+
+	// 1) Close while loading and reopen before the late 503 arrives: the
+	// old session's failure must trigger a fresh fetch for the new session
+	// instead of locking it into single-version fallback.
+	tt := mg.NewTester(ut.view, 1280, 820)
+	if err := tt.Click("What's new in Pinky 2026.1107.3"); err != nil {
+		t.Fatal(err)
+	}
+	<-firstStarted
+	tt.Frame()
+	if err := tt.Click("Close"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("What's new in Pinky 2026.1107.3"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	close(holdFirst)
+	ut.waitFor(t, "retry started", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return clHits >= 2
+	})
+	<-secondStarted
+
+	// 2) While request #2 is in flight, close, refresh feed to none then back
+	// to the same version with a replaced changelog asset; late success of
+	// request #2 must not overwrite the new release's notes.
+	tt.Frame()
+	if err := tt.Click("Close"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	mu.Lock()
+	feedMode = "none"
+	mu.Unlock()
+	ut.check(t)
+	mu.Lock()
+	feedMode = "v3-new"
+	mu.Unlock()
+	ut.check(t)
+	close(holdSecond)
+	ut.sync()
+
+	if err := tt.Click("What's new in Pinky 2026.1107.3"); err != nil {
+		t.Fatal(err)
+	}
+	ut.waitFor(t, "fresh changelog loaded", func() bool { return !ut.upd.notesLoading && ut.upd.notesVer == "2026.1107.3" })
+	tt.Frame()
+	if !hasText(tt, "Fresh third release") || !hasText(tt, "Fresh second release") {
+		t.Errorf("expected fresh notes, got: %q", tt.Texts())
+	}
+	if hasText(tt, "Old third release") || hasText(tt, "Old second release") {
+		t.Errorf("stale request overwrote notes: %q", tt.Texts())
+	}
+}

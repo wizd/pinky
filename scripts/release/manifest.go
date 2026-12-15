@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -27,7 +28,12 @@ type Manifest struct {
 	// translation of the changelog that has one. Versions of the app before
 	// it read only Notes.
 	LocalizedNotes map[string]string `json:"localized_notes,omitempty"`
-	Assets         map[string]Asset  `json:"assets"` // by platform, as darwin-arm64
+	// Changelog is the release's changelog.json asset: entries of CHANGELOG.md
+	// (and its translations) up to this release, newest first, so an older app
+	// can show every release's notes since its own version before updating.
+	// Versions of the app before it ignore the field and show Notes.
+	Changelog *Asset           `json:"changelog,omitempty"`
+	Assets    map[string]Asset `json:"assets"` // by platform, as darwin-arm64
 }
 
 // Asset is the archive of one platform that the updater installs.
@@ -186,6 +192,19 @@ func writeJSON(path string, v any) error {
 	return os.WriteFile(path, append(data, '\n'), 0o644)
 }
 
+// writeManifest writes latest.json after checking it stays within maxManifestSize.
+func writeManifest(path string, m *Manifest) error {
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if len(data) > maxManifestSize {
+		return fmt.Errorf("latest.json is %d bytes, exceeds %d", len(data), maxManifestSize)
+	}
+	return os.WriteFile(path, data, 0o644)
+}
+
 // readManifest reads a latest.json.
 func readManifest(path string) (*Manifest, error) {
 	data, err := os.ReadFile(path)
@@ -202,8 +221,134 @@ func readManifest(path string) (*Manifest, error) {
 	return &m, nil
 }
 
-// checksumsName is the file of every published file's SHA-256.
-const checksumsName = "SHA256SUMS"
+const (
+	// changelogAssetName is the bounded multi-version changelog asset
+	// published alongside latest.json.
+	changelogAssetName = "changelog.json"
+	// maxChangelogAssetSize caps changelog.json so the asset stays fast to
+	// fetch even after hundreds of releases.
+	maxChangelogAssetSize = 512 << 10
+	// maxManifestSize matches the 1 MiB feed cap enforced by desktop and
+	// Android clients so latest.json never grows past what older builds read.
+	maxManifestSize = 1 << 20
+	// checksumsName is the file of every published file's SHA-256.
+	checksumsName = "SHA256SUMS"
+)
+
+// ChangelogEntry is one release's notes in changelog.json.
+type ChangelogEntry struct {
+	Version        string            `json:"version"`
+	Date           string            `json:"date,omitempty"`
+	Notes          string            `json:"notes"`
+	LocalizedNotes map[string]string `json:"localized_notes,omitempty"`
+}
+
+// BuildChangelog builds changelog.json for version from CHANGELOG.md and its
+// translations, newest first, keeping entries up to version within maxBytes
+// (always keeping at least the newest entry). When version is not yet
+// stamped in enText (such as a dry run with -unreleased), versionNotes and
+// versionLocalized supply its entry at the top.
+func BuildChangelog(version, enText string, localizedTexts map[string]string, versionNotes string, versionLocalized map[string]string, maxBytes int) ([]byte, error) {
+	target, err := ParseVersion(version)
+	if err != nil {
+		return nil, err
+	}
+	byLang := make(map[string]map[string]string, len(localizedTexts))
+	for lang, text := range localizedTexts {
+		m := map[string]string{}
+		for _, s := range sections(text) {
+			if s.notes == "" {
+				continue
+			}
+			if sv, err := ParseVersion(s.version); err == nil {
+				m[sv.String()] = s.notes
+			}
+		}
+		if len(m) > 0 {
+			byLang[lang] = m
+		}
+	}
+
+	var entries []ChangelogEntry
+	hasTarget := false
+	for _, s := range sections(enText) {
+		if s.notes == "" {
+			continue
+		}
+		sv, err := ParseVersion(s.version)
+		if err != nil || Compare(sv, target) > 0 {
+			continue
+		}
+		ver := sv.String()
+		if ver == target.String() {
+			hasTarget = true
+		}
+		var loc map[string]string
+		for _, tr := range translations {
+			if n := byLang[tr.lang][ver]; n != "" {
+				if loc == nil {
+					loc = map[string]string{}
+				}
+				loc[tr.lang] = n
+			}
+		}
+		entries = append(entries, ChangelogEntry{
+			Version:        ver,
+			Date:           sv.Date(),
+			Notes:          s.notes,
+			LocalizedNotes: loc,
+		})
+	}
+	if !hasTarget && strings.TrimSpace(versionNotes) != "" {
+		var loc map[string]string
+		for _, tr := range translations {
+			if n := strings.TrimSpace(versionLocalized[tr.lang]); n != "" {
+				if loc == nil {
+					loc = map[string]string{}
+				}
+				loc[tr.lang] = n
+			}
+		}
+		entries = append([]ChangelogEntry{{
+			Version:        target.String(),
+			Date:           target.Date(),
+			Notes:          strings.TrimSpace(versionNotes),
+			LocalizedNotes: loc,
+		}}, entries...)
+	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("changelog has no entries up to %s", target)
+	}
+
+	const prefix = `{"entries":[`
+	const suffix = "]}\n"
+	var buf bytes.Buffer
+	buf.WriteString(prefix)
+	total := len(prefix) + len(suffix)
+	for i, e := range entries {
+		eb, err := json.Marshal(e)
+		if err != nil {
+			return nil, err
+		}
+		extra := len(eb)
+		if i > 0 {
+			extra++ // comma
+		}
+		if maxBytes > 0 && total+extra > maxBytes {
+			if i == 0 {
+				return nil, fmt.Errorf("changelog entry for %s is %d bytes, exceeds %d", e.Version, total+extra, maxBytes)
+			}
+			break
+		}
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		buf.Write(eb)
+		total += extra
+	}
+	buf.WriteString(suffix)
+	return buf.Bytes(), nil
+}
 
 // WriteChecksums writes SHA256SUMS in dir, in the format of sha256sum, for
 // the other files there.

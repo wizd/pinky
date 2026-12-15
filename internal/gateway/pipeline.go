@@ -2054,7 +2054,7 @@ func (g *Gateway) executeOn(ctx context.Context, l *lease, c Call, a Action, p *
 	}
 	// A notification may have come over the tap's target since the read
 	// (overlay.go).
-	if res := g.coveredTap(ctx, l, a, p); res != nil {
+	if res := g.coveredTap(ctx, l, a, p, cur); res != nil {
 		g.recordStep(l, step, a, c, p, res, start, before, "", "")
 		return res
 	}

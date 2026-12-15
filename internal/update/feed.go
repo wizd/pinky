@@ -65,7 +65,11 @@ type Feed struct {
 	// of the app's catalogs (zh-Hans); a release without a translation has
 	// none.
 	LocalizedNotes map[string]string `json:"localized_notes"`
-	Assets         map[string]Asset  `json:"assets"`
+	// Changelog is the release's changelog.json asset, when present: the
+	// notes of earlier releases too, so the update card can show every
+	// change since the running version before updating.
+	Changelog *Asset           `json:"changelog,omitempty"`
+	Assets    map[string]Asset `json:"assets"`
 
 	// apiAssets are the API's URLs of the release's files by name, when
 	// the feed came through GitHub's API (fetchFeedAPI).
@@ -124,7 +128,8 @@ const (
 func ParseFeed(data []byte) (Feed, error) {
 	var raw struct {
 		Feed
-		Date string `json:"date"`
+		Date      string          `json:"date"`
+		Changelog json.RawMessage `json:"changelog"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return Feed{}, fmt.Errorf("update feed: %w", err)
@@ -145,6 +150,15 @@ func ParseFeed(data []byte) (Feed, error) {
 		}
 	}
 	f.Assets = assets
+	if len(raw.Changelog) > 0 {
+		var c Asset
+		if json.Unmarshal(raw.Changelog, &c) == nil {
+			c.SHA256 = strings.ToLower(strings.TrimSpace(c.SHA256))
+			if checkAsset(c) == nil {
+				f.Changelog = &c
+			}
+		}
+	}
 	return f, nil
 }
 

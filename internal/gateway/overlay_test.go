@@ -121,10 +121,56 @@ func TestTapBesideBannerAndNoLook(t *testing.T) {
 
 	res = s.Observe(context.Background(), ObserveRequest{})
 	back := ref(t, res, "Back")
-	dev.set([]screen.Rect{{X: 0, Y: 0, W: res.Screen.Width, H: res.Screen.Height}}, errors.New("no look"))
+	dev.set([]screen.Rect{{X: 0, Y: 0, W: res.Screen.Width, H: res.Screen.Height}}, driver.ErrNoOverlayLook)
 	looks := dev.lookCount()
 	mustStatus(t, tap(s, back), StatusSettled)
 	if dev.Current() != "dinely" || dev.lookCount() == looks {
 		t.Fatalf("on %q, looks %d then %d", dev.Current(), looks, dev.lookCount())
+	}
+}
+
+// A look that was tried and could not tell stops a tap at the top of the
+// screen, where banners come, once: it returns stale with the screen now
+// and sends nothing, and the same tap again goes ahead (GitHub issue #330,
+// on 2026.1214.5). Lower down the tap goes ahead at once.
+func TestTapUncheckedAtTopIsStaleOnce(t *testing.T) {
+	g, dev := newOverlayGateway(t)
+	s := inDinely(t, g)
+	res := s.Observe(context.Background(), ObserveRequest{})
+	account := ref(t, res, "Account")
+	if b := boundsOf(t, res, "Account"); b.Y+b.H/2 >= res.Screen.Height/4 {
+		t.Fatalf("Account at %+v is not in the top quarter of %dx%d", b, res.Screen.Width, res.Screen.Height)
+	}
+	dev.set(nil, errors.New("the look failed"))
+	before := len(dev.Inputs())
+
+	res = tap(s, account)
+	mustStatus(t, res, StatusStale)
+	if !strings.Contains(res.Message, "could not check in time") || !strings.Contains(res.Message, "tap again") {
+		t.Fatalf("message %q", res.Message)
+	}
+	if res.Screen == nil {
+		t.Fatalf("no screen with the stale result")
+	}
+	if n := len(dev.Inputs()); n != before || dev.Current() != "dinely" {
+		t.Fatalf("on %q, input sent: %+v", dev.Current(), dev.Inputs()[before:])
+	}
+
+	mustStatus(t, tap(s, account), StatusSettled)
+	if dev.Current() != "account" {
+		t.Fatalf("on %q", dev.Current())
+	}
+
+	g2, dev2 := newOverlayGateway(t)
+	s2 := inDinely(t, g2)
+	res = s2.Observe(context.Background(), ObserveRequest{})
+	orders := ref(t, res, "Orders")
+	if b := boundsOf(t, res, "Orders"); b.Y < res.Screen.Height/4 {
+		t.Fatalf("Orders at %+v is in the top quarter", b)
+	}
+	dev2.set(nil, errors.New("the look failed"))
+	mustStatus(t, tap(s2, orders), StatusSettled)
+	if dev2.Current() != "orders" {
+		t.Fatalf("on %q", dev2.Current())
 	}
 }

@@ -77,6 +77,9 @@ type Device struct {
 	appsMu      sync.Mutex
 	apps        []driver.App
 	appsAt      time.Time
+	appsFrom    time.Time
+	appsGen     uint64
+	appsReading *appsRead
 	appsLoading atomic.Bool
 	clones      map[string]clone // how to start the app clones in apps, by id
 	cloneUsers  string           // the clone spaces last logged

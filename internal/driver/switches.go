@@ -24,6 +24,10 @@ const (
 	// SwitchLocation is a simulated location every app on the phone sees,
 	// as FormatLocation writes it, or "" when none is simulated.
 	SwitchLocation = "location"
+	// SwitchFold is how far a foldable phone is open: FoldClosed,
+	// FoldHalf or FoldOpen. A Folder sets it, not a Switcher, and it is
+	// not in Switches: only a phone that folds has it.
+	SwitchFold = "fold"
 )
 
 // Switches lists the switch names in the order they are set.
@@ -37,6 +41,15 @@ const (
 	RotationUpsideDown       = "upside_down"
 	RotationReverseLandscape = "reverse_landscape"
 	RotationAuto             = "auto"
+)
+
+// Fold values. A foldable phone shows its outer screen closed, and its
+// inner one half open and open; half open is the posture apps lay out for
+// as a laptop or a stand (the Camera keeps its picture above the hinge).
+const (
+	FoldClosed = "closed"
+	FoldHalf   = "half"
+	FoldOpen   = "open"
 )
 
 // Appearance values. AppearanceAuto is only read (Android's automatic
@@ -57,6 +70,26 @@ type Switcher interface {
 	// Switch returned, which puts it back as it was. A location of ""
 	// stops simulating one.
 	SetSwitch(ctx context.Context, name, value string) error
+}
+
+// Folder is a Device that sets how far a foldable phone is open, as if
+// the person folded it (SwitchFold). It is apart from Switcher because a
+// phone may fold without having the other switches: an iPhone over
+// CoreDevice folds, but turns only through the helper.
+type Folder interface {
+	// Foldable reports whether this phone folds. A Device that implements
+	// Folder for every phone of its kind answers false for those that
+	// do not, and the rest of Folder is not called.
+	Foldable() bool
+	// Fold reads how far the phone is open: FoldClosed, FoldHalf or
+	// FoldOpen.
+	Fold(ctx context.Context) (string, error)
+	// SetFold opens or closes the phone to one of those, and returns once
+	// the phone says it is so, and shows the screen of that posture where
+	// the driver can tell. An error may come after the phone folded; the
+	// gateway reads it back then. The person folding the phone afterwards
+	// wins over it.
+	SetFold(ctx context.Context, value string) error
 }
 
 // Locale is the language and region an app opens in.

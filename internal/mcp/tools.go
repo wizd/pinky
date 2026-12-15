@@ -290,7 +290,8 @@ type deviceIn struct {
 	Rotation   string    `json:"rotation,omitempty" jsonschema:"Turn the screen: portrait, landscape (turned to the left, the top on the left), upside_down, reverse_landscape, or auto (Android: turn with how the phone is held)."`
 	Appearance string    `json:"appearance,omitempty" jsonschema:"light or dark."`
 	Location   *location `json:"location,omitempty" jsonschema:"Make the phone report this place, until reset or the end of the task."`
-	Reset      []string  `json:"reset,omitempty" jsonschema:"Put back what this task changed, before the task ends: rotation, appearance, location, language (the apps opened in another language), or all."`
+	Fold       string    `json:"fold,omitempty" jsonschema:"A foldable phone only: fold it closed (its outer screen), half (half open, the laptop or stand posture apps lay out for) or open (its inner screen), as if the person folded it."`
+	Reset      []string  `json:"reset,omitempty" jsonschema:"Put back what this task changed, before the task ends: rotation, appearance, location, fold, language (the apps opened in another language), or all."`
 	Intent     string    `json:"intent,omitempty" jsonschema:"One sentence on why, shown to the person on the approval panel and in history."`
 	ApprovalID string    `json:"approval_id,omitempty" jsonschema:"From an approval_pending result: repeat the same call with the same arguments and this id to keep waiting."`
 }
@@ -728,15 +729,17 @@ func (s *Server) addTools(srv *sdk.Server, remote bool) {
 		})
 
 	sdk.AddTool(srv, &sdk.Tool{Name: "phone_device", Title: "Phone settings for testing",
-		Description: "Turn the screen, switch light or dark appearance, or simulate a location, as developers do to test an app; without arguments, read them, with the phone's model, system, battery and storage. " +
+		Description: "Turn the screen, switch light or dark appearance, simulate a location, or fold a foldable phone, as developers do to test an app; without arguments, read them, with the phone's model, system, battery and storage. " +
 			"Pinky puts back everything a task changed when it ends, and reset puts it back sooner. These change the phone's settings: on a real phone they always ask the person " +
 			"(rule Phone settings; up to 45 s, then approval_pending with an approval_id to repeat the call with), on emulators and Simulators only when the person chose to approve more. " +
 			"Read-only and watch-only agents may only read. What a phone cannot do returns unsupported with why: location works on Android emulators, iOS Simulators and iPhones with Pinky on the iPhone, not on Android phones. " +
-			"An iPhone or iPad on CoreDevice moves the task to Pinky on the iPhone for a change, when it is installed.",
+			"An iPhone or iPad on CoreDevice moves the task to Pinky on the iPhone for a change, when it is installed; folding a foldable iPhone does not need it. " +
+			"A fold returns once the phone shows the screen of that posture; the person folding the phone afterwards wins over it.",
 		InputSchema: schema[deviceIn](func(p map[string]*jsonschema.Schema) {
 			enum(p["rotation"], "portrait", "landscape", "upside_down", "reverse_landscape", "auto")
 			enum(p["appearance"], "light", "dark")
-			enum(p["reset"].Items, "rotation", "appearance", "location", "language", "all")
+			enum(p["fold"], "closed", "half", "open")
+			enum(p["reset"].Items, "rotation", "appearance", "location", "fold", "language", "all")
 			nonNull(p, "location")
 			ll := p["location"].Properties
 			bounds(ll["latitude"], -90, 90)
@@ -748,7 +751,7 @@ func (s *Server) addTools(srv *sdk.Server, remote bool) {
 				Call: gateway.Call{Device: strings.TrimSpace(in.Device), Intent: strings.TrimSpace(in.Intent),
 					ApprovalID: strings.TrimSpace(in.ApprovalID), Progress: progress(ctx, req)},
 				Rotation: strings.ToLower(strings.TrimSpace(in.Rotation)), Appearance: strings.ToLower(strings.TrimSpace(in.Appearance)),
-				Reset: in.Reset}
+				Fold: strings.ToLower(strings.TrimSpace(in.Fold)), Reset: in.Reset}
 			if in.Location != nil {
 				dr.Location = &gateway.Location{Latitude: in.Location.Latitude, Longitude: in.Location.Longitude}
 			}

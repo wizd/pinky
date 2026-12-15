@@ -45,8 +45,10 @@ type WDADevice struct {
 
 	scale float64
 	// width and height are the screen's size in pixels when the phone was
-	// opened, in the orientation it had then; size gives it the right way
-	// up for the orientation last seen.
+	// opened, in the orientation it had then, and again after it folded
+	// (another screen); size gives it the right way up for the orientation
+	// last seen. Under geomMu once the device is open.
+	geomMu        sync.Mutex
 	width, height int
 	landscape     atomic.Int32 // orientation as last seen: 0 not yet, 1 portrait, 2 landscape
 	ui            atomic.Int32 // the interface's turn from GET /rotation, plus one; 0 not read yet
@@ -75,7 +77,20 @@ type WDADevice struct {
 	lang *ocr.Phone
 
 	closeOnce sync.Once
-	idle      wdaIdle // rest_wda.go
+
+	// The hinge of a foldable (fold_device.go): foldOnce asks the phone
+	// whether it has one, the first time, and foldable keeps the answer.
+	// foldL is a tunnel of the hinge's own, when the device has none (l:
+	// WDA was running already); foldAsked is when Foldable last asked.
+	hinge      hinge
+	foldMu     sync.Mutex
+	foldKnown  bool
+	foldable   bool
+	foldAsked  time.Time
+	foldL      *link
+	foldLMu    sync.Mutex
+	foldClosed bool    // under foldLMu: Close ended the hinge's tunnel
+	idle       wdaIdle // rest_wda.go
 
 	logs    appLogs // the apps whose logs a task reads (logs.go)
 	procMu  sync.Mutex
@@ -511,12 +526,20 @@ func (d *WDADevice) seeOrientation(w, h float64) {
 // size returns the screen's size in pixels the right way up, for the
 // orientation last seen.
 func (d *WDADevice) size() (int, int) {
+	w, h := d.dims()
 	switch d.landscape.Load() {
 	case wdaLandscape:
-		return max(d.width, d.height), min(d.width, d.height)
+		return max(w, h), min(w, h)
 	case wdaPortrait:
-		return min(d.width, d.height), max(d.width, d.height)
+		return min(w, h), max(w, h)
 	}
+	return w, h
+}
+
+// dims returns width and height as they were read.
+func (d *WDADevice) dims() (int, int) {
+	d.geomMu.Lock()
+	defer d.geomMu.Unlock()
 	return d.width, d.height
 }
 
@@ -1238,6 +1261,7 @@ func (d *WDADevice) Stream(ctx context.Context, opt driver.StreamOptions) (drive
 		return nil, err
 	}
 	d.interfaceTurn(ctx) // the first frames' turn
+	w0, h0 := d.dims()
 	s, err := startFrameStreamLog(ctx, d.log, func(ctx context.Context) (frameSource, error) {
 		src, err := openMJPEG(ctx, d.c.long, d.c.mjpeg)
 		if r, ok := src.(*mjpegReader); ok {
@@ -1245,7 +1269,7 @@ func (d *WDADevice) Stream(ctx context.Context, opt driver.StreamOptions) (drive
 			r.upside = d.cachedPictureTurn
 		}
 		return src, err
-	}, d.width, d.height)
+	}, w0, h0)
 	if err != nil {
 		return nil, err
 	}
@@ -1379,6 +1403,7 @@ func (d *WDADevice) Close() error {
 				d.leftoverEnded()
 			}
 		}
+		d.closeFoldLink()
 		if d.l != nil {
 			d.l.Close()
 		}

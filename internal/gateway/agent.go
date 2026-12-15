@@ -1247,7 +1247,16 @@ func (g *Gateway) firstScreen(ctx context.Context, l *lease) *Result {
 		})
 	}
 	if err != nil {
-		return g.finish(l, g.readError(l, err))
+		// The task keeps the phone: a read that finds the iPhone's
+		// accessibility service stuck tells the agent to hand the phone
+		// over for a restart, which needs the lease. Say so, or the agent
+		// takes the error for a failed connect and leaves the phone held
+		// (GitHub issue #340).
+		res := g.readError(l, err)
+		res.Task = l.task.id
+		res.Message = fmt.Sprintf("Connected to %s for “%s”, and the phone stays with this task, but its first screen read did not work. %s "+
+			"If you give up, end the task with phone_release.", l.dev.name(), l.task.title, res.Message)
+		return g.finish(l, res)
 	}
 	res := g.screenResult(l, cur, true)
 	g.startShot(l.dev, cur)

@@ -462,3 +462,96 @@ func TestDownloadStalls(t *testing.T) {
 		t.Errorf("took %v to notice", d)
 	}
 }
+
+func TestParseFeedChangelog(t *testing.T) {
+	s := strings.Repeat("cd", 32)
+	good := fmt.Sprintf(`{"version": "2026.1107.2", "tag": "v2026.1107.2", "notes": "- One", "changelog": {"url": "https://github.com/DIYgod/pinky/releases/download/v2026.1107.2/changelog.json", "sha256": %q, "size": 123}, "assets": {}}`, strings.ToUpper(s))
+	f, err := ParseFeed([]byte(good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Changelog == nil || f.Changelog.SHA256 != s || f.Changelog.Size != 123 {
+		t.Fatalf("Changelog = %+v", f.Changelog)
+	}
+	// A malformed changelog asset is dropped without failing the feed.
+	for _, bad := range []string{
+		`{"version": "2026.1107.2", "changelog": {"url": "http://example.com/changelog.json", "sha256": "` + s + `", "size": 10}, "assets": {}}`,
+		`{"version": "2026.1107.2", "changelog": {"url": "https://example.com/changelog.json", "sha256": "short", "size": 10}, "assets": {}}`,
+		`{"version": "2026.1107.2", "changelog": {"url": "https://example.com/changelog.json", "sha256": "` + s + `", "size": 0}, "assets": {}}`,
+		`{"version": "2026.1107.2", "changelog": {"url": "https://example.com/changelog.json", "sha256": "` + s + `", "size": "10"}, "assets": {}}`,
+		`{"version": "2026.1107.2", "changelog": "changelog.json", "assets": {}}`,
+	} {
+		f, err := ParseFeed([]byte(bad))
+		if err != nil {
+			t.Fatalf("ParseFeed(%s) failed: %v", bad, err)
+		}
+		if f.Changelog != nil {
+			t.Errorf("bad changelog kept: %+v", f.Changelog)
+		}
+	}
+}
+
+func TestParseChangelogFeedAndEntriesIn(t *testing.T) {
+	raw := []byte(`{"entries": [
+		{"version": "v2026.1107.3", "date": "2026-11-07", "notes": "- Three", "localized_notes": {"zh-Hans": "- 三"}},
+		{"version": "0.0.0-dev", "notes": "- Skip me"},
+		{"version": "2026.1107.2", "date": "2026-11-06", "notes": "- Two"}
+	]}`)
+	got, err := ParseChangelogFeed(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Version != "2026.1107.3" || got[1].Version != "2026.1107.2" {
+		t.Fatalf("entries = %+v", got)
+	}
+	zh := ChangelogEntriesIn(got, "zh-Hans")
+	if zh[0].Body != "- 三" || zh[1].Body != "- Two" || zh[0].Date.Format("2006-01-02") != "2026-11-07" {
+		t.Errorf("zh entries = %+v", zh)
+	}
+	en := ChangelogEntriesIn(got, "en")
+	if en[0].Body != "- Three" || en[1].Body != "- Two" {
+		t.Errorf("en entries = %+v", en)
+	}
+	if _, err := ParseChangelogFeed([]byte("{bad")); err == nil {
+		t.Error("broken JSON did not fail")
+	}
+}
+
+func TestUpdaterChangelog(t *testing.T) {
+	body := []byte(`{"entries":[{"version":"2026.1107.3","date":"2026-11-07","notes":"- Three"},{"version":"2026.1107.2","date":"2026-11-06","notes":"- Two"}]}`)
+	var serve []byte
+	serve = body
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(serve)
+	}))
+	defer srv.Close()
+
+	u := &Updater{Version: "2026.1107.1", Feed: srv.URL + "/latest.json"}
+	// No changelog asset on the feed: returns nil, nil.
+	if got, err := u.Changelog(context.Background(), Release{Feed: Feed{Version: "2026.1107.3"}}); err != nil || got != nil {
+		t.Fatalf("without asset: %v, %v", got, err)
+	}
+
+	rel := Release{Feed: Feed{
+		Version:   "2026.1107.3",
+		Changelog: &Asset{URL: srv.URL + "/changelog.json", SHA256: sum(body), Size: int64(len(body))},
+	}}
+	got, err := u.Changelog(context.Background(), rel)
+	if err != nil || len(got) != 2 || got[0].Version != "2026.1107.3" {
+		t.Fatalf("Changelog = %+v, %v", got, err)
+	}
+
+	// Checksum mismatch fails with ErrChecksum.
+	serve = append([]byte(nil), body...)
+	serve[len(serve)-2] = '!'
+	if _, err := u.Changelog(context.Background(), rel); !errors.Is(err, ErrChecksum) {
+		t.Errorf("damaged changelog = %v, want ErrChecksum", err)
+	}
+
+	// An asset larger than maxChangelogSize is refused before downloading.
+	huge := rel
+	huge.Changelog = &Asset{URL: srv.URL + "/changelog.json", SHA256: sum(body), Size: maxChangelogSize + 1}
+	if _, err := u.Changelog(context.Background(), huge); err == nil {
+		t.Error("oversized changelog asset was not refused")
+	}
+}

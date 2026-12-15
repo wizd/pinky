@@ -44,12 +44,29 @@ func TestRedactURL(t *testing.T) {
 		"https://api.example.com/v1/items?page=2&access_token=abc&q=shoes": "https://api.example.com/v1/items?page=2&access_token=" + Redacted + "&q=shoes",
 		"https://u:hunter2@example.com/x":                                  "https://u:" + Redacted + "@example.com/x",
 		"https://example.com/cb?code=4242&state=s":                         "https://example.com/cb?code=" + Redacted + "&state=s",
+		"https://example.com/cb#access_token=secret123&state=ok":           "https://example.com/cb#access_token=" + Redacted + "&state=ok",
+		"https://example.com/app#/cb?state=a+b%20c&access_token=secret123": "https://example.com/app#/cb?state=a+b%20c&access_token=" + Redacted,
+		"https://example.com/docs#section-2":                               "https://example.com/docs#section-2",
 		"https://example.com/plain":                                        "https://example.com/plain",
 		"https://example.com/t/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln":  "https://example.com/t/" + Redacted,
 	}
 	for in, want := range cases {
 		if got := RedactURL(in); got != want {
 			t.Errorf("RedactURL(%s) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestRedactTextWhitespace(t *testing.T) {
+	cases := map[string]string{
+		"Bearer\tsecret_token_1234":        "Bearer " + Redacted,
+		"Basic\nYWJjZGVmZ2hpamts":          "Basic " + Redacted,
+		"token\r\nsecret_token_1234":       "token " + Redacted,
+		"Authorization: Bearer   12345678": "Authorization: Bearer " + Redacted,
+	}
+	for in, want := range cases {
+		if got := RedactText(in); got != want {
+			t.Errorf("RedactText(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

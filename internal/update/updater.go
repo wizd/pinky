@@ -253,6 +253,29 @@ func (u *Updater) Prepare(ctx context.Context, r Release, progress func(done, to
 	return p, nil
 }
 
+// Changelog downloads and verifies the release's changelog.json asset,
+// trying GitHub's API on a retryable failure as Prepare does. It returns
+// (nil, nil) when the release carries no changelog asset.
+func (u *Updater) Changelog(ctx context.Context, r Release) ([]ChangelogEntry, error) {
+	if r.Changelog == nil {
+		return nil, nil
+	}
+	log := u.logger()
+	var alt opener
+	if api := u.api(); api != "" {
+		name := assetName(r.Changelog.URL)
+		alt = func(ctx context.Context) (*http.Response, error) {
+			log.Warn("update: the changelog failed, trying GitHub's API", "version", r.Version)
+			return openAssetAPI(ctx, u.client(), api, u.Version, r.Feed, name)
+		}
+	}
+	data, err := fetchAsset(ctx, u.client(), *r.Changelog, u.Version, maxChangelogSize, alt)
+	if err != nil {
+		return nil, err
+	}
+	return ParseChangelogFeed(data)
+}
+
 // Failed records that a version could not be installed, so Pinky does not
 // try it again by itself.
 func (u *Updater) Failed(version string, err error) {

@@ -18,50 +18,115 @@ var systemNames = map[string]string{
 	"com.android.systemui": "System UI",
 }
 
-const appsMaxAge = 5 * time.Minute
+const (
+	appsMaxAge      = 5 * time.Minute
+	appsTTL         = 30 * time.Second
+	appsRecheck     = 10 * time.Second
+	appsReadTimeout = 30 * time.Second
+)
+
+// appsRead is one in-flight read of the launcher apps and app clones.
+// Callers share it without holding appsMu across I/O; a read begun before
+// appsChanged is not kept.
+type appsRead struct {
+	gen   uint64
+	began time.Time
+	done  chan struct{}
+	err   error
+	kept  bool
+}
+
+// startAppsReadLocked returns the read in flight if it matches the current
+// generation and began within ttl, or starts a new one. d.appsMu is held.
+func (d *Device) startAppsReadLocked(ttl time.Duration) *appsRead {
+	if r := d.appsReading; r != nil && r.gen == d.appsGen && time.Since(r.began) < ttl {
+		return r
+	}
+	r := &appsRead{gen: d.appsGen, began: time.Now(), done: make(chan struct{})}
+	d.appsReading = r
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), appsReadTimeout)
+		defer cancel()
+		scanned := make(chan cloneScan, 1)
+		go func() { scanned <- d.scanClones(ctx) }()
+		list, err := d.mainApps(ctx)
+		scan := <-scanned
+
+		d.appsMu.Lock()
+		if err != nil {
+			r.err = wrapErr(err)
+		} else if r.gen == d.appsGen && !r.began.Before(d.appsFrom) {
+			apps := make([]driver.App, len(list))
+			for i, a := range list {
+				apps[i] = driver.App{ID: a.Package, Name: a.Name, System: a.System}
+			}
+			if scan.err != nil {
+				d.cfg.logf("android: %s: looking for app clones: %v", d.info.ID, scan.err)
+				for _, a := range d.apps {
+					if a.CloneOf != nil {
+						apps = append(apps, a)
+					}
+				}
+			} else {
+				clones, starts := cloneApps(apps, scan)
+				apps = append(apps, clones...)
+				d.clones = starts
+				d.logClones(starts)
+			}
+			d.apps, d.appsAt, d.appsFrom = apps, time.Now(), r.began
+			r.kept = true
+		}
+		if d.appsReading == r {
+			d.appsReading = nil
+		}
+		d.appsMu.Unlock()
+		close(r.done)
+	}()
+	return r
+}
 
 // cachedApps returns the launcher apps and the app clones (clones.go),
 // listing them again when the cached list is older than maxAge (0 means
-// appsMaxAge). On a failed refresh it keeps the old list, and the old
-// clones when only finding those failed.
+// appsMaxAge). On a failed refresh it keeps the old list (unless dropped by
+// appsChanged), and the old clones when only finding those failed.
 func (d *Device) cachedApps(ctx context.Context, maxAge time.Duration) ([]driver.App, error) {
 	if maxAge <= 0 {
 		maxAge = appsMaxAge
 	}
-	d.appsMu.Lock()
-	defer d.appsMu.Unlock()
-	if d.apps != nil && time.Since(d.appsAt) < maxAge {
-		return d.apps, nil
-	}
-	scanned := make(chan cloneScan, 1)
-	go func() { scanned <- d.scanClones(ctx) }()
-	list, err := d.mainApps(ctx)
-	scan := <-scanned
-	if err != nil {
-		if d.apps != nil {
-			return d.apps, nil
+	for {
+		d.appsMu.Lock()
+		if d.apps != nil && !d.appsAt.IsZero() && time.Since(d.appsAt) < maxAge {
+			apps := d.apps
+			d.appsMu.Unlock()
+			return apps, nil
 		}
-		return nil, wrapErr(err)
-	}
-	apps := make([]driver.App, len(list))
-	for i, a := range list {
-		apps[i] = driver.App{ID: a.Package, Name: a.Name, System: a.System}
-	}
-	if scan.err != nil {
-		d.cfg.logf("android: %s: looking for app clones: %v", d.info.ID, scan.err)
-		for _, a := range d.apps {
-			if a.CloneOf != nil {
-				apps = append(apps, a)
+		if err := ctx.Err(); err != nil {
+			d.appsMu.Unlock()
+			return nil, wrapErr(err)
+		}
+		r := d.startAppsReadLocked(maxAge)
+		d.appsMu.Unlock()
+		select {
+		case <-r.done:
+			if r.err != nil {
+				d.appsMu.Lock()
+				old, dropped := d.apps, d.appsAt.IsZero()
+				d.appsMu.Unlock()
+				if old != nil && !dropped {
+					return old, nil
+				}
+				return nil, r.err
 			}
+			if r.kept {
+				d.appsMu.Lock()
+				apps := d.apps
+				d.appsMu.Unlock()
+				return apps, nil
+			}
+		case <-ctx.Done():
+			return nil, wrapErr(ctx.Err())
 		}
-	} else {
-		clones, starts := cloneApps(apps, scan)
-		apps = append(apps, clones...)
-		d.clones = starts
-		d.logClones(starts)
 	}
-	d.apps, d.appsAt = apps, time.Now()
-	return apps, nil
 }
 
 // mainApps lists the person's own launcher apps with the scrcpy server.
@@ -115,12 +180,31 @@ func (d *Device) appName(pkg string) string {
 // named in the phone's language, as the scrcpy server lists them, and the
 // clones of them that the phone keeps in other users (clones.go).
 func (d *Device) Apps(ctx context.Context) ([]driver.App, error) {
-	apps, err := d.cachedApps(ctx, 30*time.Second)
+	apps, err := d.cachedApps(ctx, appsTTL)
 	if err != nil {
 		return nil, err
 	}
 	return append([]driver.App(nil), apps...), nil
 }
+
+// AppsNow implements driver.AppsNower: the apps from the cached list as it
+// is, reading the list again in the background when it is older than appsTTL.
+// It waits only when no list has been read yet or appsChanged dropped it.
+func (d *Device) AppsNow(ctx context.Context) ([]driver.App, error) {
+	d.appsMu.Lock()
+	if d.apps != nil && !d.appsAt.IsZero() {
+		apps := append([]driver.App(nil), d.apps...)
+		if time.Since(d.appsAt) >= appsTTL {
+			d.startAppsReadLocked(appsTTL)
+		}
+		d.appsMu.Unlock()
+		return apps, nil
+	}
+	d.appsMu.Unlock()
+	return d.Apps(ctx)
+}
+
+var _ driver.AppsNower = (*Device)(nil)
 
 // Launch implements driver.Device. App is a package, an app clone's id
 // (driver.CloneID) or a display name; names are matched without regard to
@@ -196,7 +280,7 @@ func (d *Device) resolveAppID(ctx context.Context, query string) (string, error)
 	if query == "" {
 		return "", fmt.Errorf("android: launch: empty app name: %w", driver.ErrNotFound)
 	}
-	apps, err := d.cachedApps(ctx, 0)
+	apps, err := d.AppsNow(ctx)
 	if err != nil {
 		if looksLikePackage(query) {
 			return query, nil
@@ -210,15 +294,11 @@ func (d *Device) resolveAppID(ctx context.Context, query string) (string, error)
 	if errors.Is(err, errAmbiguous) {
 		return "", err
 	}
-	// The list may predate an install: refresh once.
-	d.appsMu.Lock()
-	stale := time.Since(d.appsAt) > 10*time.Second
-	d.appsMu.Unlock()
-	if stale {
-		if apps, rerr := d.cachedApps(ctx, time.Nanosecond); rerr == nil {
-			if pkg, err2 := matchApp(apps, query); err2 == nil {
-				return pkg, nil
-			}
+	// The list may predate an install: refresh once (joining any background
+	// read already started by AppsNow).
+	if apps, rerr := d.cachedApps(ctx, appsRecheck); rerr == nil {
+		if pkg, err2 := matchApp(apps, query); err2 == nil {
+			return pkg, nil
 		}
 	}
 	if looksLikePackage(query) {

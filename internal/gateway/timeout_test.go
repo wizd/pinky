@@ -126,3 +126,29 @@ func TestTimeoutIsNotCancelled(t *testing.T) {
 		}
 	})
 }
+
+// A phone_connect whose first read fails keeps the phone for the task and
+// says so, with the task's id: the agent may need it to hand the phone
+// over, as for an iPhone whose accessibility service is stuck (GitHub
+// issue #340, where the agent took the error for a failed connect).
+func TestConnectKeepsThePhoneWhenTheFirstReadFails(t *testing.T) {
+	base := demo.NewDevice("pixel", "Pixel 9", driver.Android)
+	dev := &failDev{Device: base, readErr: errors.New("accessibility walk: focus: context deadline exceeded")}
+	g := newDevGateway(t, base, dev)
+	s := g.OpenSession(agent)
+	t.Cleanup(s.Close)
+	res := s.Connect(context.Background(), ConnectRequest{Task: "Check the weather"})
+	mustError(t, res, ErrInternal, "Connected to Pixel 9 for “Check the weather”, and the phone stays with this task",
+		"Reading the screen failed: accessibility walk", "phone_release")
+	if res.Task == "" {
+		t.Fatalf("no task id: %+v", res)
+	}
+	l, held := s.acquire("")
+	if held != nil {
+		t.Fatalf("the task does not hold the phone: %+v", held)
+	}
+	s.done(l)
+	if next := s.Observe(context.Background(), ObserveRequest{}); next.IsError() {
+		t.Fatalf("the next read: %+v", next)
+	}
+}

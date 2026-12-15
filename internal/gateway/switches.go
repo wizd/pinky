@@ -42,6 +42,7 @@ type DeviceRequest struct {
 	Rotation   string    // a driver.Rotation value, "" leaves it
 	Appearance string    // light or dark, "" leaves it
 	Location   *Location // nil leaves it
+	Fold       string    // a driver.Fold value, "" leaves it: a foldable phone only
 	// Reset puts back what this task changed: switch names, "language"
 	// for the apps it opened in another language, or "all".
 	Reset []string
@@ -54,7 +55,7 @@ type Location struct {
 
 // SwitchView is a switch in a phone_device result.
 type SwitchView struct {
-	Name  string // rotation, appearance or location
+	Name  string // rotation, appearance, location or fold
 	Value string // its value now; "" for location when none is simulated
 	// Was is the value before this call changed it, when it did.
 	Was     string
@@ -102,9 +103,9 @@ func (s *Session) Device(ctx context.Context, req DeviceRequest) *Result {
 	if dev == nil {
 		return g.finish(l, errResult(ErrDeviceOffline, "%s is offline.", d.name()))
 	}
-	sw, _ := dev.(driver.Switcher)
+	sw := switcherOf(dev)
 	note := ""
-	if sw == nil && len(want) > 0 {
+	if _, has := dev.(driver.Switcher); !has && needsSwitcher(want) {
 		// An iPhone or iPad over CoreDevice: the helper has the switches
 		// (helperneed.go), once the change may happen at all.
 		if res := g.switchRefusal(l, want, req.args(), time.Now()); res != nil {
@@ -115,7 +116,7 @@ func (s *Session) Device(ctx context.Context, req DeviceRequest) *Result {
 			return g.finish(l, res)
 		}
 		note = n
-		sw, _ = now.(driver.Switcher)
+		sw = switcherOf(now)
 	}
 	if !changing {
 		about := g.about(ctx, d)
@@ -174,11 +175,19 @@ func (req DeviceRequest) check() (want []switchSet, resets []string, res *Result
 		}
 		want = append(want, switchSet{name: driver.SwitchAppearance, value: v})
 	}
+	if v := req.Fold; v != "" {
+		if v != driver.FoldClosed && v != driver.FoldHalf && v != driver.FoldOpen {
+			return nil, nil, bad("fold must be closed, half or open.")
+		}
+	}
 	if loc := req.Location; loc != nil {
 		if math.IsNaN(loc.Latitude) || math.IsNaN(loc.Longitude) || loc.Latitude < -90 || loc.Latitude > 90 || loc.Longitude < -180 || loc.Longitude > 180 {
 			return nil, nil, bad("latitude must be between -90 and 90, and longitude between -180 and 180.")
 		}
 		want = append(want, switchSet{name: driver.SwitchLocation, value: driver.FormatLocation(loc.Latitude, loc.Longitude)})
+	}
+	if v := req.Fold; v != "" {
+		want = append(want, switchSet{name: driver.SwitchFold, value: v})
 	}
 	seen := map[string]bool{}
 	for _, r := range req.Reset {
@@ -186,10 +195,10 @@ func (req DeviceRequest) check() (want []switchSet, resets []string, res *Result
 		names := []string{r}
 		switch r {
 		case "all":
-			names = append(append([]string(nil), driver.Switches...), changeLanguage)
-		case driver.SwitchRotation, driver.SwitchAppearance, driver.SwitchLocation, changeLanguage:
+			names = append(append([]string(nil), driver.Switches...), driver.SwitchFold, changeLanguage)
+		case driver.SwitchRotation, driver.SwitchAppearance, driver.SwitchLocation, driver.SwitchFold, changeLanguage:
 		default:
-			return nil, nil, bad("reset takes rotation, appearance, location, language or all, not %q.", r)
+			return nil, nil, bad("reset takes rotation, appearance, location, fold, language or all, not %q.", r)
 		}
 		for _, n := range names {
 			for _, w := range want {
@@ -214,7 +223,7 @@ func noSwitches(name string) string {
 // readSwitches reads every switch.
 func (g *Gateway) readSwitches(ctx context.Context, l *lease, sw driver.Switcher) *Result {
 	var views []SwitchView
-	for _, name := range driver.Switches {
+	for _, name := range switchNames(sw) {
 		v, err := sw.Switch(ctx, name)
 		switch {
 		case errors.Is(err, driver.ErrUnsupported):
@@ -276,6 +285,7 @@ func (g *Gateway) setSwitches(ctx context.Context, l *lease, req DeviceRequest, 
 	changedScreen := false
 	for _, w := range sets {
 		if err := sw.SetSwitch(ctx, w.name, w.value); err != nil {
+			g.noteMaybeChanged(ctx, l, sw, w, err)
 			res := g.switchError(l, err)
 			if len(done) > 0 {
 				res.Message = fmt.Sprintf("%s Already done: %s.", res.Message, lower(joinSteps(done)))
@@ -599,7 +609,7 @@ func (g *Gateway) putBackLocked(l *lease) {
 		g.mu.Lock()
 		dev := d.dev
 		g.mu.Unlock()
-		sw, _ := dev.(driver.Switcher)
+		sw := switcherOf(dev)
 		for i := len(changes) - 1; i >= 0; i-- {
 			c := changes[i]
 			start := time.Now()
@@ -723,6 +733,8 @@ func switchNoun(name string) string {
 		return "the appearance"
 	case driver.SwitchLocation:
 		return "the location"
+	case driver.SwitchFold:
+		return "the fold"
 	}
 	return name
 }
@@ -739,6 +751,8 @@ func valueWords(name, v string) string {
 		return "auto-rotate"
 	case name == driver.SwitchAppearance && v == driver.AppearanceAuto:
 		return "automatic"
+	case name == driver.SwitchFold && v == driver.FoldHalf:
+		return "half open"
 	}
 	return strings.ReplaceAll(v, "_", " ")
 }
@@ -767,6 +781,9 @@ func (req DeviceRequest) args() string {
 	}
 	if req.Location != nil {
 		m["location"] = map[string]float64{"latitude": req.Location.Latitude, "longitude": req.Location.Longitude}
+	}
+	if req.Fold != "" {
+		m["fold"] = req.Fold
 	}
 	if len(req.Reset) > 0 {
 		m["reset"] = req.Reset

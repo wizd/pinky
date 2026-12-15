@@ -603,14 +603,15 @@ Lists the HTTP and HTTPS requests the phone made during the task, so an agent ca
 
 ### phone_device
 
-The switches developers flip to test an app: the screen's rotation, light or dark appearance, and a simulated location. Without arguments it reads them, and the phone itself: its model and system, its battery and its storage. Read-only and watch-only agents may only read.
+The switches developers flip to test an app: the screen's rotation, light or dark appearance, a simulated location, and a foldable phone's fold. Without arguments it reads them, and the phone itself: its model and system, its battery and its storage. Read-only and watch-only agents may only read.
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
 | `rotation` | `portrait` \| `landscape` \| `upside_down` \| `reverse_landscape` \| `auto` | Turn the screen. `landscape` is turned to the left, the top on the left; `auto` (Android) turns with how the phone is held |
 | `appearance` | `light` \| `dark` | Light or dark appearance (dark mode) |
 | `location` | `{latitude, longitude}` | Make every app on the phone see this place |
-| `reset` | string[] | Put back sooner what this task changed: `rotation`, `appearance`, `location`, `language` (apps opened in another language with `phone_launch`), or `all` |
+| `fold` | `closed` \| `half` \| `open` | A foldable phone only: fold it closed (its outer screen), half open (the laptop or stand posture apps lay out for) or open (its inner screen), as if the person folded it |
+| `reset` | string[] | Put back sooner what this task changed: `rotation`, `appearance`, `location`, `fold`, `language` (apps opened in another language with `phone_launch`), or `all` |
 | `intent` | string | One sentence on why, shown on the approval panel |
 | `approval_id` | string | From `approval_pending`: repeat the same call with it |
 
@@ -618,17 +619,18 @@ The result has one line per switch, after the screen's changes: `rotation: lands
 
 - **Asking.** On a real phone a change asks the person (rule `Phone settings`; up to 45 s, then `approval_pending`), with Allow once, Allow for this task, which covers the task's later changes and language launches, and Always allow, which covers them for that agent on that phone in later tasks too, until the person takes it back in Settings › Safety (not while every action asks). The changes are still put back when each task ends. On an emulator or a Simulator it asks only when the person chose to approve more than payments in Settings › Safety. Read-only agents get `scope_denied`, read-only mode `blocked_by_policy` (rule `Read-only`). `reset` never asks.
 - **Putting back.** When the task ends, however it ends (released, stopped, the session gone), Pinky puts back every change, the last made first, as steps after "Finished" in history: "Put the appearance back to light", "Stopped the simulated location". A switch the person changed meanwhile stays as they set it ("Left the appearance as the person set it"), and a phone offline at the end keeps the change ("Could not put …").
-- **Each change is a step** in history: "Set the screen's rotation to landscape", "Set the location to 35.6812, 139.7671".
+- **Each change is a step** in history: "Set the screen's rotation to landscape", "Set the location to 35.6812, 139.7671", "Set the fold to half open".
+- **Fold** (a foldable iPhone, such as the iPhone Duo, on iOS 27) returns once the phone shows the screen of that posture, so the screen in the result is the new one; the line reads `fold: closed (was open)`. Only a phone that folds lists it. It needs no Pinky on the iPhone, and the person folding the phone afterwards wins over it: the end of the task leaves their fold alone.
 - **Rotation** turns what the app in front allows: an app that only runs upright stays upright, though the phone counts as turned and is turned back. On iOS 27 an iPhone may stay as it was instead, and the call fails with "the app in front does not turn landscape, so the phone stayed portrait". An iPhone's screen never turns upside down: the call sets the device so, but the screen stays as it was.
-- **iPhones and iPads over CoreDevice** (iOS 27, left on Automatic) have no switches. A change moves the task to Pinky on the iPhone (WebDriverAgent) first, when it is installed, and goes on there (see [Task connection](#task-connection)); reading the switches moves nothing. The task then stays on the helper until it ends, so its changes are put back there.
+- **iPhones and iPads over CoreDevice** (iOS 27, left on Automatic) have no switches but a foldable's fold. A change of another moves the task to Pinky on the iPhone (WebDriverAgent) first, when it is installed, and goes on there (see [Task connection](#task-connection)); reading the switches moves nothing. The task then stays on the helper until it ends, so its changes are put back there.
 
-| | Rotation | Appearance | Location |
-| --- | --- | --- | --- |
-| Android emulator | yes | yes | yes, through the emulator's console; it cannot stop a simulated location, so one set on an emulator that had none stays |
-| Android phone | yes | yes | `unsupported` |
-| iOS Simulator, iPhone with Pinky on the iPhone (WebDriverAgent) | yes, but not `auto` | yes | yes |
-| iPhone or iPad over CoreDevice, the helper installed | moves the task to the helper | moves the task to the helper | moves the task to the helper |
-| iPhone without the helper | `unsupported` | `unsupported` | `unsupported` |
+| | Rotation | Appearance | Location | Fold |
+| --- | --- | --- | --- | --- |
+| Android emulator | yes | yes | yes, through the emulator's console; it cannot stop a simulated location, so one set on an emulator that had none stays | not listed |
+| Android phone | yes | yes | `unsupported` | not listed |
+| iOS Simulator, iPhone with Pinky on the iPhone (WebDriverAgent) | yes, but not `auto` | yes | yes | a foldable iPhone on iOS 27: yes; a Simulator: not listed |
+| iPhone or iPad over CoreDevice, the helper installed | moves the task to the helper | moves the task to the helper | moves the task to the helper | a foldable iPhone: yes, without the helper |
+| iPhone without the helper | `unsupported` | `unsupported` | `unsupported` | a foldable iPhone: yes |
 
 ### phone_request_approval
 

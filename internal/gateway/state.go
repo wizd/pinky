@@ -274,6 +274,9 @@ type lease struct {
 	endedBy  string // an Outcome
 	// baseline is the last screen the agent received, for diffs.
 	baseline *screen.Screen
+	// uncheckedAt is when a tap last returned stale because the look for
+	// system windows over its target could not tell (overlay.go).
+	uncheckedAt time.Time
 	// unplaced is set when the last screen the agent received listed
 	// elements without a position, which it was told of
 	// (unplacedNoteLocked): it hears why again only after a screen without.

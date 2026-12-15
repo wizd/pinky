@@ -74,10 +74,7 @@ var (
 
 // RedactText replaces bearer credentials and JWTs in free text.
 func RedactText(s string) string {
-	s = reBearer.ReplaceAllStringFunc(s, func(m string) string {
-		kind, _, _ := strings.Cut(m, " ")
-		return kind + " " + Redacted
-	})
+	s = reBearer.ReplaceAllString(s, "${1} "+Redacted)
 	return reJWT.ReplaceAllString(s, Redacted)
 }
 
@@ -109,9 +106,9 @@ func absoluteURL(s string) bool {
 	return err == nil && u.Scheme != "" && u.Host != ""
 }
 
-// RedactURL replaces the values of secret query parameters, a password in
-// the URL's user info, and tokens anywhere in it. A URL that does not
-// parse is redacted as text.
+// RedactURL replaces the values of secret query and fragment parameters, a
+// password in the URL's user info, and tokens anywhere in it. A URL that does
+// not parse is redacted as text.
 func RedactURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -125,9 +122,31 @@ func RedactURL(raw string) string {
 	if u.RawQuery != "" {
 		u.RawQuery = redactQuery(u.RawQuery)
 	}
-	// url.String escapes the brackets of Redacted in user info.
+	if frag := u.EscapedFragment(); frag != "" {
+		if red := redactFragment(frag); red != frag {
+			escaped := strings.ReplaceAll(red, Redacted, url.QueryEscape(Redacted))
+			if unesc, err := url.PathUnescape(escaped); err == nil {
+				u.Fragment = unesc
+				u.RawFragment = escaped
+			} else {
+				u.Fragment = red
+				u.RawFragment = ""
+			}
+		}
+	}
+	// url.String escapes the brackets of Redacted in user info and fragments.
 	s := strings.ReplaceAll(u.String(), url.QueryEscape(Redacted), Redacted)
 	return RedactText(s)
+}
+
+// redactFragment redacts secret parameters in a URL fragment, whether the
+// fragment holds OAuth parameters directly (#access_token=...) or a hash route
+// with a query (#/callback?access_token=...).
+func redactFragment(frag string) string {
+	if prefix, query, ok := strings.Cut(frag, "?"); ok {
+		return prefix + "?" + redactQuery(query)
+	}
+	return redactQuery(frag)
 }
 
 // redactQuery redacts a query or a form body, keeping the order of its

@@ -62,10 +62,16 @@ type updateState struct {
 	prepared    *update.Prepared
 	file        string // a release downloaded for the person to install
 
-	notesOpen bool // the release notes of rel
-	newsOpen  bool // What's new
-	newsAll   bool // What's new shows this version's notes, from Settings
-	confirm   bool // restart while something runs?
+	notesOpen    bool                    // the release notes of rel
+	notesOpenGen uint64                  // generation of the release notes dialog session
+	notesSeq     uint64                  // generation of the active or cached changelog fetch
+	notesVer     string                  // version notesEntries belongs to
+	notesEntries []update.ChangelogEntry // from rel.Changelog, cached per version
+	notesLoading bool
+	notesFailed  string // version whose changelog fetch failed during this open
+	newsOpen     bool   // What's new
+	newsAll      bool   // What's new shows this version's notes, from Settings
+	confirm      bool   // restart while something runs?
 
 	lastInput time.Time // the person's last input in Pinky's windows
 	comp      map[string]*compAuto
@@ -185,6 +191,10 @@ func (a *app) checked(r *update.Release, err error) {
 			s.prepared, s.phase = nil, updIdle
 		}
 		if s.phase == updIdle || s.phase == updFailed {
+			if r == nil || s.rel == nil || s.rel.Version != r.Version || !sameAsset(s.rel.Changelog, r.Changelog) {
+				s.notesSeq++
+				s.notesVer, s.notesEntries, s.notesLoading, s.notesFailed = "", nil, false, ""
+			}
 			if r != nil && (s.rel == nil || s.rel.Version != r.Version) {
 				s.failures, s.retryAt = 0, time.Time{} // a new release starts afresh
 			}
@@ -583,9 +593,10 @@ func (a *app) updateCard(c *mg.Context) {
 			// The version on a line of its own, under the title, which
 			// would otherwise break inside it in the narrow sidebar.
 			mg.Text(c, locales.UpdateAvailableVersion(v)).FontSize(fsSmall).TextColor(p.ink2).Margin(-2, 0, 0, 22)
-			if s.rel.NotesIn(i18n.Locale()) != "" {
+			if s.rel.NotesIn(i18n.Locale()) != "" || s.rel.Changelog != nil {
 				if linkButton(c, locales.UpdateWhatsNew()).AlignSelf(mg.Start).Label(locales.UpdateWhatsNewIn(v)).Clicked() {
 					s.notesOpen = true
+					a.loadReleaseNotes()
 				}
 			}
 			a.updateActions(c)
@@ -761,16 +772,20 @@ func (a *app) updateDialogs(c *mg.Context) {
 	}
 	if s.notesOpen && s.rel != nil {
 		r := s.rel
-		sheet(c.Key("release-notes"), &s.notesOpen, func() {
-			a.notesDialog(c, "Pinky "+r.Version, releaseDay(r.Version, r.Date), r.NotesIn(i18n.Locale()), func() {
+		a.loadReleaseNotes()
+		title, day, md, loading := a.releaseNotes(r)
+		if sheet(c.Key("release-notes"), &s.notesOpen, func() {
+			a.notesDialog(c, title, day, md, loading, func() {
 				if s.phase == updIdle || s.phase == updFailed {
 					if button(c, locales.UpdateNowButton(), btnOpt{kind: btnPrimary}).Clicked() {
-						s.notesOpen = false
+						a.closeReleaseNotes()
 						a.updateNow()
 					}
 				}
-			}, func() { s.notesOpen = false })
-		})
+			}, a.closeReleaseNotes)
+		}).Dismissed() {
+			a.closeReleaseNotes()
+		}
 	}
 	if s.newsOpen {
 		title, _, md, show := a.news(s.newsAll)
@@ -779,7 +794,7 @@ func (a *app) updateDialogs(c *mg.Context) {
 		} else {
 			all := s.newsAll
 			if sheet(c.Key("whats-new"), &s.newsOpen, func() {
-				a.notesDialog(c, title, time.Time{}, md, nil, func() {
+				a.notesDialog(c, title, time.Time{}, md, false, nil, func() {
 					s.newsOpen = false
 					if !all {
 						a.dismissNews()
@@ -825,10 +840,88 @@ func releaseDay(version string, date time.Time) time.Time {
 	return date.Local()
 }
 
+// loadReleaseNotes fetches the release's changelog.json once per target
+// version so the update card's What's new dialog can show every release
+// since the running version. Failures fall back to the feed's own notes.
+func (a *app) loadReleaseNotes() {
+	u, s := a.opt.Updates, &a.upd
+	if u == nil || s.rel == nil || s.rel.Changelog == nil {
+		return
+	}
+	ver := s.rel.Version
+	if s.notesVer == ver || s.notesLoading || s.notesFailed == ver {
+		return
+	}
+	r := *s.rel
+	s.notesSeq++
+	seq, openGen := s.notesSeq, s.notesOpenGen
+	s.notesLoading = true
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+		defer cancel()
+		entries, err := u.Changelog(ctx, r)
+		a.post(func() {
+			if s.notesSeq != seq || s.rel == nil || s.rel.Version != ver {
+				return
+			}
+			s.notesLoading = false
+			if err != nil {
+				a.logWarn("pinky: release notes changelog failed", "version", ver)
+				if s.notesOpen && s.notesOpenGen == openGen {
+					s.notesFailed = ver
+				} else if s.notesOpen {
+					a.loadReleaseNotes()
+				}
+				return
+			}
+			s.notesVer, s.notesEntries, s.notesFailed = ver, entries, ""
+		})
+	}()
+}
+
+func (a *app) closeReleaseNotes() {
+	a.upd.notesOpen = false
+	a.upd.notesOpenGen++
+	a.upd.notesFailed = ""
+}
+
+func sameAsset(a, b *update.Asset) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// releaseNotes returns the title, date, Markdown and loading state for the
+// update card's What's new dialog: every release since the running version
+// when changelog.json has more than one, else the target release's notes.
+func (a *app) releaseNotes(r *update.Release) (title string, date time.Time, md string, loading bool) {
+	s := &a.upd
+	if s.notesLoading && s.notesVer != r.Version {
+		return "Pinky " + r.Version, releaseDay(r.Version, r.Date), "", true
+	}
+	if s.notesVer == r.Version && len(s.notesEntries) > 0 {
+		from := nonEmpty(a.opt.Version, a.opt.Updates.Version)
+		entries := update.Since(update.ChangelogEntriesIn(s.notesEntries, i18n.Locale()), from, r.Version)
+		if len(entries) > 1 {
+			return locales.UpdateWhatsNewIn(r.Version), time.Time{}, update.Markdown(entries, locales.DayOtherYear), false
+		}
+		if len(entries) == 1 && entries[0].Body != "" {
+			day := entries[0].Date
+			if day.IsZero() {
+				day = releaseDay(r.Version, r.Date)
+			}
+			return "Pinky " + r.Version, day, entries[0].Body, false
+		}
+	}
+	return "Pinky " + r.Version, releaseDay(r.Version, r.Date), r.NotesIn(i18n.Locale()), false
+}
+
 // notesDialog shows release notes: a title, the day (none when date is
 // zero), which it writes as the day date falls on in its own location
-// (releaseDay), the Markdown, and Close with extra's buttons beside it.
-func (a *app) notesDialog(c *mg.Context, title string, date time.Time, md string, extra func(), done func()) {
+// (releaseDay), the Markdown (or a progress bar while loading), and Close
+// with extra's buttons beside it.
+func (a *app) notesDialog(c *mg.Context, title string, date time.Time, md string, loading bool, extra func(), done func()) {
 	p := pal(c)
 	mg.Column(c).Width(520).MaxWidth(640).Gap(sp4).Children(func() {
 		mg.Column(c).Gap(2).Children(func() {
@@ -837,7 +930,11 @@ func (a *app) notesDialog(c *mg.Context, title string, date time.Time, md string
 				mg.Text(c, locales.DayOtherYear(date)).FontSize(fsSmall).TextColor(p.ink2)
 			}
 		})
-		mg.Scroll(c).MaxHeight(420).Children(func() { markdown.View(c, md, nil) })
+		if loading {
+			mg.Progress(c, -1).FillWidth().Label(locales.UpdateWhatsNew())
+		} else {
+			mg.Scroll(c).MaxHeight(420).Children(func() { markdown.View(c, md, nil) })
+		}
 		mg.Row(c).Gap(sp2).Justify(mg.End).AlignItems(mg.Center).Children(func() {
 			if button(c, locales.UpdateClose(), btnOpt{}).Clicked() {
 				done()
@@ -856,7 +953,10 @@ func mb(n int64) string {
 	case n >= 1<<20:
 		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
 	}
-	return fmt.Sprintf("%d KB", (n+1023)>>10)
+	if kb := (n + 1023) >> 10; kb < 1024 {
+		return fmt.Sprintf("%d KB", kb)
+	}
+	return "1.0 MB"
 }
 
 // --- Settings › Advanced ---

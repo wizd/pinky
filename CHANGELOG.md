@@ -2,6 +2,47 @@
 
 What changed for people in each release of Pinky, newest first. A version is the release's date in Asia/Shanghai and that day's count: 2026.1107.2 is the second release of 7 November 2026. Notes wait under "Unreleased" until the next release takes them; see [docs/RELEASING.md](docs/RELEASING.md).
 
+## 2026.1215.6 (2026-12-15)
+
+- On an iPad in landscape, elements on the Home Screen, Dock, App Library and in system alerts now show where they really are, so tapping them by ref, reading their lists and telling whether the screenshot shows them work there too. Thanks @ArietidsZ for the detailed report.
+
+## 2026.1215.5 (2026-12-15)
+
+- Network traffic an agent reads no longer shows a token in the part of a link after #, where some sign-ins put it, nor a credential written after "Bearer" on the next line or after a tab. Thanks @751836594.
+
+## 2026.1215.4 (2026-12-15)
+
+- An agent can now fold a foldable iPhone (the iPhone Duo, on iOS 27) with phone_device: closed, half open or open. As the phone folds, whether the agent or the person folds it, Pinky follows it to the screen in use. Thanks @ljh740.
+
+## 2026.1215.3 (2026-12-15)
+
+- A size just under the next unit now shows in that unit: the update card says 1.0 MB instead of 1024 KB, and an agent reading network traffic sees 1.0 MB or GB instead of 1024.0 KB or MB. Thanks @6moran.
+
+## 2026.1215.2 (2026-12-15)
+
+- When Pinky cannot check in time whether a notification banner has come over a spot near the top of an iPhone's screen, it no longer taps there blindly: the agent is told once and taps again if nothing covers it. Each tap's check is now in the log too. Thanks @bbnotcode for reporting it again.
+
+## 2026.1215.1 (2026-12-15)
+
+- When an iPhone's screen reading stops answering, Pinky now keeps counting across reconnections of the phone, so the advice to restart the iPhone shows up even if the phone was connected again meanwhile. Thanks @pseudoyu, and @hpizaia for reporting it.
+- When an agent connects to a phone and its first look at the screen fails, Pinky now tells it that the phone stays with its task, so it can ask you for help or let the phone go instead of leaving it taken.
+
+## 2026.1214.5 (2026-12-14)
+
+- When an agent copies files from the computer to the phone's Pinky folder, a file that is swapped for a link while it is being copied is now refused, so the file the link points to no longer reaches the phone in its place. Thanks @RubberDuck-OpenSourceTeam.
+
+## 2026.1214.4 (2026-12-14)
+
+- **What's new** on the update card now shows the changes of every release since the version you run, not only the newest one, so you can see everything an update brings before you install it. Thanks @KorenKrita.
+
+## 2026.1214.3 (2026-12-14)
+
+- An approval no longer comes twice on the computer, as the floating approval card and a notification that covered it: the card alone shows it. Unlocking a phone and steps on the phone still come as notifications.
+
+## 2026.1214.2 (2026-12-14)
+
+- On Android phones, opening an app by name and showing app names no longer wait while Pinky reads the phone's app list again: it uses the list it has and refreshes it in the background. Thanks @KorenKrita.
+
 ## 2026.1214.1 (2026-12-14)
 
 - Installing Pinky on an iPhone with a paid Apple developer team now gets the full Pinky with its own VPN instead of the lite version that needs LocalDevVPN. Thanks @pseudoyu, and @bkonia for the report.

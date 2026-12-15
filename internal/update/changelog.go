@@ -1,10 +1,15 @@
 package update
 
 import (
+	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
 )
+
+// maxChangelogSize caps a downloaded changelog.json asset in memory.
+const maxChangelogSize = 2 << 20
 
 // Entry is one version's section of CHANGELOG.md.
 type Entry struct {
@@ -12,6 +17,58 @@ type Entry struct {
 	Date    time.Time // zero when the heading has none
 	// Body is the section's Markdown below its heading: bullets.
 	Body string
+}
+
+// ChangelogFeed is changelog.json, an optional release asset carrying
+// entries up to the release, newest first, with their translations.
+type ChangelogFeed struct {
+	Entries []ChangelogEntry `json:"entries"`
+}
+
+// ChangelogEntry is one release's notes in changelog.json.
+type ChangelogEntry struct {
+	Version        string            `json:"version"`
+	Date           string            `json:"date,omitempty"`
+	Notes          string            `json:"notes"`
+	LocalizedNotes map[string]string `json:"localized_notes,omitempty"`
+}
+
+// ParseChangelogFeed reads changelog.json. Entries without a release
+// version are skipped.
+func ParseChangelogFeed(data []byte) ([]ChangelogEntry, error) {
+	var cf ChangelogFeed
+	if err := json.Unmarshal(data, &cf); err != nil {
+		return nil, fmt.Errorf("update changelog: %w", err)
+	}
+	out := make([]ChangelogEntry, 0, len(cf.Entries))
+	for _, e := range cf.Entries {
+		e.Version = strings.TrimPrefix(strings.TrimSpace(e.Version), "v")
+		if !IsRelease(e.Version) {
+			continue
+		}
+		e.Notes = strings.TrimSpace(e.Notes)
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// ChangelogEntriesIn turns entries from changelog.json into Entries in
+// lang, falling back to each entry's English Notes when it has no
+// translation in lang.
+func ChangelogEntriesIn(entries []ChangelogEntry, lang string) []Entry {
+	out := make([]Entry, len(entries))
+	for i, e := range entries {
+		var day time.Time
+		if e.Date != "" {
+			day, _ = time.Parse("2006-01-02", e.Date)
+		}
+		body := InLanguage(e.LocalizedNotes, lang)
+		if body == "" {
+			body = e.Notes
+		}
+		out[i] = Entry{Version: e.Version, Date: day, Body: body}
+	}
+	return out
 }
 
 var (

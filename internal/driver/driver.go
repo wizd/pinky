@@ -568,8 +568,11 @@ type Notification struct {
 // (GitHub issue #330): the gateway then sends no touch that such a window
 // would take instead of what it was aimed at. A window the last read showed
 // is not new: the read left out the app's elements under it and listed the
-// window's own. An error means the driver could not tell in time, and the
-// tap goes ahead.
+// window's own. An error means the driver could not tell in time:
+// ErrNoOverlayLook when it has no way to look now, and the tap goes ahead;
+// any other error, ctx's deadline among them, when a look was tried and did
+// not answer, and a tap at the top of the screen, where banners come, returns
+// stale once.
 type OverlayChecker interface {
 	// NewOverlays returns the places, in screen pixels as reads give them,
 	// of the system windows over the app that take touches and that the
@@ -578,6 +581,11 @@ type OverlayChecker interface {
 	// deadline.
 	NewOverlays(ctx context.Context) ([]screen.Rect, error)
 }
+
+// ErrNoOverlayLook is the error of OverlayChecker.NewOverlays when the
+// driver has no way to look now, such as no session to look with or no
+// read yet to place what it finds: the tap goes ahead.
+var ErrNoOverlayLook = errors.New("no look at the system's windows")
 
 // Clipboard reads and writes the phone's clipboard.
 type Clipboard interface {

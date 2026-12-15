@@ -34,6 +34,12 @@ type extraDev struct {
 	bgs      []*bgDisplay
 	refuse   map[string]bool // apps that will not run on a background display
 	bgErr    error           // OpenBackground fails with it
+	// foldable makes it a foldable phone (fold_test.go): fold is how far it
+	// is open, folds what SetFold set.
+	foldable bool
+	fold     string
+	folds    []string
+	foldErr  error // SetFold fails with it, after folding
 	// bgOpening, when set, runs while OpenBackground opens a display, as
 	// the person may touch the phone during the seconds that takes.
 	bgOpening func()

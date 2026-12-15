@@ -17987,6 +17987,26 @@ func (msgs Messages) GwSwitchLocation() string {
 	return Catalog.Format(msgs.locale, "gwSwitchLocation", nil)
 }
 
+// GwSwitchFold says "the fold"
+// in the language the app shows.
+//
+// Names a phone setting inside a step, such as “Set the fold to
+// closed”: how far a foldable phone is open, which an agent sets as if
+// the person folded it. Shown only in other languages; in English the
+// gateway's own words show.
+func GwSwitchFold() string { return In(i18n.Locale()).GwSwitchFold() }
+
+// GwSwitchFold says "the fold"
+// in the language of msgs.
+//
+// Names a phone setting inside a step, such as “Set the fold to
+// closed”: how far a foldable phone is open, which an agent sets as if
+// the person folded it. Shown only in other languages; in English the
+// gateway's own words show.
+func (msgs Messages) GwSwitchFold() string {
+	return Catalog.Format(msgs.locale, "gwSwitchFold", nil)
+}
+
 // GwSwitchRotation says "the screen's rotation"
 // in the language the app shows.
 //
@@ -18243,6 +18263,56 @@ func GwValueNoLocation() string { return In(i18n.Locale()).GwValueNoLocation() }
 // words show.
 func (msgs Messages) GwValueNoLocation() string {
 	return Catalog.Format(msgs.locale, "gwValueNoLocation", nil)
+}
+
+// GwValueFoldClosed says "closed"
+// in the language the app shows.
+//
+// A value of a foldable phone's fold: folded shut, its outer screen in use.
+// Shown only in other languages; in English the gateway's own words show.
+func GwValueFoldClosed() string { return In(i18n.Locale()).GwValueFoldClosed() }
+
+// GwValueFoldClosed says "closed"
+// in the language of msgs.
+//
+// A value of a foldable phone's fold: folded shut, its outer screen in use.
+// Shown only in other languages; in English the gateway's own words show.
+func (msgs Messages) GwValueFoldClosed() string {
+	return Catalog.Format(msgs.locale, "gwValueFoldClosed", nil)
+}
+
+// GwValueFoldHalf says "half open"
+// in the language the app shows.
+//
+// A value of a foldable phone's fold: half open, as a laptop or a stand,
+// its inner screen in use. Shown only in other languages; in English the
+// gateway's own words show.
+func GwValueFoldHalf() string { return In(i18n.Locale()).GwValueFoldHalf() }
+
+// GwValueFoldHalf says "half open"
+// in the language of msgs.
+//
+// A value of a foldable phone's fold: half open, as a laptop or a stand,
+// its inner screen in use. Shown only in other languages; in English the
+// gateway's own words show.
+func (msgs Messages) GwValueFoldHalf() string {
+	return Catalog.Format(msgs.locale, "gwValueFoldHalf", nil)
+}
+
+// GwValueFoldOpen says "open"
+// in the language the app shows.
+//
+// A value of a foldable phone's fold: opened flat, its inner screen in use.
+// Shown only in other languages; in English the gateway's own words show.
+func GwValueFoldOpen() string { return In(i18n.Locale()).GwValueFoldOpen() }
+
+// GwValueFoldOpen says "open"
+// in the language of msgs.
+//
+// A value of a foldable phone's fold: opened flat, its inner screen in use.
+// Shown only in other languages; in English the gateway's own words show.
+func (msgs Messages) GwValueFoldOpen() string {
+	return Catalog.Format(msgs.locale, "gwValueFoldOpen", nil)
 }
 
 // GwValuePlace says "{place}"

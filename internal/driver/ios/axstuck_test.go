@@ -23,7 +23,7 @@ func (s *axStuck) count() int {
 // silent, the first three minutes ago and the other a minute ago.
 func (p *fallbackPhone) stuckRun() {
 	now := time.Now()
-	s := &p.d.stuck
+	s := p.d.stuck
 	s.mu.Lock()
 	s.reads, s.first, s.last = 2, now.Add(-3*time.Minute), now.Add(-time.Minute)
 	s.mu.Unlock()
@@ -33,7 +33,7 @@ func (p *fallbackPhone) stuckRun() {
 // that found the daemon stuck.
 func (p *fallbackPhone) stuckFound() {
 	now := time.Now()
-	s := &p.d.stuck
+	s := p.d.stuck
 	s.mu.Lock()
 	s.reads, s.first, s.last, s.cause = 4, now.Add(-4*time.Minute), now.Add(-time.Minute), errSilentWalk
 	s.since = now.Add(-2 * time.Minute)
@@ -371,5 +371,42 @@ func TestSilentDaemonWarnsEarly(t *testing.T) {
 	p.insp.walkErr, p.insp.nodes = nil, []axNode{owned(951, "Shopping list, Heading")}
 	if _, _, err := p.read(t); err != nil || p.d.stuck.count() != 0 {
 		t.Fatalf("an answered read: %v, %d silent reads", err, p.d.stuck.count())
+	}
+}
+
+// TestStuckRunOutlivesTheConnection (GitHub issue #340): an iPhone 17 Pro
+// Max on iOS 27.2.1 stayed silent for over 25 minutes, but each
+// connection of it (phone_connect again, the cable, the tunnel) began the
+// count anew and none lasted the two minutes. A connection of the same
+// phone goes on with the reads of the one before; the checkup of a new
+// connection says nothing stuck until a read finds it so again (the
+// person may have restarted the iPhone meanwhile), and the first that
+// does says so at once. Another phone begins with nothing.
+func TestStuckRunOutlivesTheConnection(t *testing.T) {
+	info := driver.Info{ID: "00008150-0001STUCKAGAIN"}
+	p := newFallbackPhone()
+	p.d.stuck = newDevice(info, fakeLink(), nil).stuck
+	p.stuckFound()
+
+	again := newDevice(info, fakeLink(), nil)
+	if ck := again.checkReading(t.Context()); ck.Status != driver.CheckPass {
+		t.Errorf("the checkup of a new connection, before any read = %+v", ck)
+	}
+	q := newFallbackPhone()
+	q.d.stuck = again.stuck
+	q.insp.walkErr = errSilentWalk
+	q.d.lastShot.Store(time.Now().UnixNano())
+	_, _, err := q.read(t)
+	var se *axStuckError
+	if !errors.As(err, &se) || se.For < 4*time.Minute {
+		t.Fatalf("the first silent read of a new connection: %v", err)
+	}
+	if ck := again.checkReading(t.Context()); ck.Status != driver.CheckFail ||
+		!strings.Contains(ck.Detail, "answered none of 5 screen reads") {
+		t.Errorf("checkup = %+v", ck)
+	}
+
+	if n := newDevice(driver.Info{ID: "00008150-0002OTHERPHONE"}, fakeLink(), nil).stuck.count(); n != 0 {
+		t.Errorf("another phone begins with %d silent reads", n)
 	}
 }

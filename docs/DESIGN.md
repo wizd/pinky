@@ -480,7 +480,7 @@ The client is built with [MyGo](https://github.com/egoist/mygo)'s native UI: Go 
 | Approval panel that never takes focus | Non-activating floating panel; topmost tool window | Kept-above utility window; a layer-shell overlay on Wayland where the compositor allows it, else a notification |
 | Menu bar or tray | Status item; notification area icon | AppIndicator |
 | Emergency stop | Global shortcut | Key grab on X11; the XDG GlobalShortcuts portal on Wayland |
-| Approval alerts | Notifications; a click opens the panel | The same, through the desktop's notification service |
+| Approval alerts | The floating panel itself; notifications only for unlock cards and steps on the phone, a click opens that phone | The same, through the desktop's notification service |
 | Mirror input | Pointer, wheel, keys and input-method compositions in custom elements | The same |
 | Shipping | App bundle and DMG with notarization; signed Windows installer; signed delta updates | .deb, PKGBUILD and an install script |
 | End-to-end tests | The automation plugin and its `mygo-automation` CLI, which an agent can drive | The same |

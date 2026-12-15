@@ -360,10 +360,12 @@ func (d *Device) StopApp(ctx context.Context, id string) error {
 	return nil
 }
 
-// appsChanged makes the next app list read the phone again.
+// appsChanged makes the next app list read the phone again, and drops any
+// read already in flight so it cannot put the old list back.
 func (d *Device) appsChanged() {
 	d.appsMu.Lock()
 	d.appsAt = time.Time{}
+	d.appsGen++
 	d.appsMu.Unlock()
 }
 

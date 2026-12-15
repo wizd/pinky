@@ -1239,9 +1239,14 @@ func (a *app) openNeed(id string) {
 }
 
 // notify sends a system notification for a new need while the main
-// window is not in front.
+// window is not in front. A need the floating panel shows gets none: the
+// panel already shows it over every app, at the top right where banners
+// appear, and a banner for the same need would cover it.
 func (a *app) notify(n gateway.NeedView) {
 	if a.main == nil || a.notified[n.ID] || a.focused || !mygo.NotificationsSupported() {
+		return
+	}
+	if a.panel != nil && inPanel(n) {
 		return
 	}
 	a.notified[n.ID] = true

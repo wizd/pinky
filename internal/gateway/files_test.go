@@ -295,6 +295,47 @@ func TestDemoAndroidFeatures(t *testing.T) {
 	}
 }
 
+// openRegular opens a regular file, and refuses a link to one, a folder
+// and a missing path: what pushOne copies to the phone is never read
+// through a link.
+func TestOpenRegular(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(p, []byte("milk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, fi, err := openRegular(p)
+	if err != nil {
+		t.Fatalf("regular file: %v", err)
+	}
+	f.Close()
+	if fi.Size() != 4 {
+		t.Fatalf("size %d", fi.Size())
+	}
+	if f, _, err := openRegular(dir); !errors.Is(err, errNotRegular) {
+		if f != nil {
+			f.Close()
+		}
+		t.Fatalf("folder: %v", err)
+	}
+	if f, _, err := openRegular(filepath.Join(dir, "missing.txt")); !errors.Is(err, os.ErrNotExist) {
+		if f != nil {
+			f.Close()
+		}
+		t.Fatalf("missing: %v", err)
+	}
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(p, link); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	if f, _, err := openRegular(link); !errors.Is(err, errNotRegular) {
+		if f != nil {
+			f.Close()
+		}
+		t.Fatalf("link: %v", err)
+	}
+}
+
 // A folder link in the local folder is not followed: nothing is written
 // where it leads.
 func TestPhoneFilesFolderLink(t *testing.T) {

@@ -18,12 +18,13 @@ import (
 // gitHub fakes github.com's release links and the REST API for one release
 // with latest.json and one package.
 type gitHub struct {
-	t       *testing.T
-	links   *httptest.Server // github.com/<repo>/releases/download/...
-	api     *httptest.Server // api.github.com
-	files   *httptest.Server // release-assets.githubusercontent.com
-	version string
-	pkg     []byte
+	t         *testing.T
+	links     *httptest.Server // github.com/<repo>/releases/download/...
+	api       *httptest.Server // api.github.com
+	files     *httptest.Server // release-assets.githubusercontent.com
+	version   string
+	pkg       []byte
+	changelog []byte
 
 	mu       sync.Mutex
 	linkCode int      // what the links answer instead of the file; 0 serves it
@@ -41,6 +42,11 @@ func newGitHub(t *testing.T, version string, pkg []byte) *gitHub {
 			pkg := g.pkg
 			g.mu.Unlock()
 			w.Write(pkg)
+		case "/changelog.json":
+			g.mu.Lock()
+			cl := g.changelog
+			g.mu.Unlock()
+			w.Write(cl)
 		default:
 			http.NotFound(w, r)
 		}
@@ -61,8 +67,13 @@ func newGitHub(t *testing.T, version string, pkg []byte) *gitHub {
 }
 
 func (g *gitHub) feed() []byte {
-	return fmt.Appendf(nil, `{"version": %q, "tag": "v%s", "notes": "- New", "assets": {%q: {"url": %q, "sha256": %q, "size": %d}}}`,
-		g.version, g.version, Platform(), g.links.URL+"/DIYgod/pinky/releases/download/v"+g.version+"/Pinky.zip", sum(g.pkg), len(g.pkg))
+	cl := ""
+	if len(g.changelog) > 0 {
+		cl = fmt.Sprintf(`"changelog": {"url": %q, "sha256": %q, "size": %d}, `,
+			g.links.URL+"/DIYgod/pinky/releases/download/v"+g.version+"/changelog.json", sum(g.changelog), len(g.changelog))
+	}
+	return fmt.Appendf(nil, `{"version": %q, "tag": "v%s", "notes": "- New", %s"assets": {%q: {"url": %q, "sha256": %q, "size": %d}}}`,
+		g.version, g.version, cl, Platform(), g.links.URL+"/DIYgod/pinky/releases/download/v"+g.version+"/Pinky.zip", sum(g.pkg), len(g.pkg))
 }
 
 func (g *gitHub) serveAPI(w http.ResponseWriter, r *http.Request) {
@@ -72,22 +83,27 @@ func (g *gitHub) serveAPI(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(r.UserAgent(), "Pinky/") {
 		g.t.Errorf("API request without Pinky's User-Agent: %q", r.UserAgent())
 	}
+	extra := ""
+	if len(g.changelog) > 0 {
+		extra = fmt.Sprintf(`,
+		{"name": "changelog.json", "url": "%s/repos/DIYgod/pinky/releases/assets/3"}`, g.api.URL)
+	}
 	release := fmt.Sprintf(`{"tag_name": "v%s", "assets": [
 		{"name": "latest.json", "url": "%s/repos/DIYgod/pinky/releases/assets/1"},
-		{"name": "Pinky.zip", "url": "%s/repos/DIYgod/pinky/releases/assets/2"}]}`, g.version, g.api.URL, g.api.URL)
+		{"name": "Pinky.zip", "url": "%s/repos/DIYgod/pinky/releases/assets/2"}%s]}`, g.version, g.api.URL, g.api.URL, extra)
 	switch r.URL.Path {
 	case "/repos/DIYgod/pinky/releases/latest", "/repos/DIYgod/pinky/releases/tags/v" + g.version:
 		if r.Header.Get("Accept") != "application/vnd.github+json" {
 			g.t.Errorf("release asked with Accept %q", r.Header.Get("Accept"))
 		}
 		io.WriteString(w, release)
-	case "/repos/DIYgod/pinky/releases/assets/1", "/repos/DIYgod/pinky/releases/assets/2":
+	case "/repos/DIYgod/pinky/releases/assets/1", "/repos/DIYgod/pinky/releases/assets/2", "/repos/DIYgod/pinky/releases/assets/3":
 		if r.Header.Get("Accept") != "application/octet-stream" {
 			// The API describes the asset in JSON instead of serving it.
 			io.WriteString(w, `{"name": "not the file"}`)
 			return
 		}
-		name := map[string]string{"1": "latest.json", "2": "Pinky.zip"}[filepath.Base(r.URL.Path)]
+		name := map[string]string{"1": "latest.json", "2": "Pinky.zip", "3": "changelog.json"}[filepath.Base(r.URL.Path)]
 		http.Redirect(w, r, g.files.URL+"/"+name, http.StatusFound)
 	default:
 		http.NotFound(w, r)
@@ -320,5 +336,43 @@ func TestPackageFallsBackAfterStall(t *testing.T) {
 	g.prepare(t, u, r)
 	if c := g.calls(); len(c) != 2 {
 		t.Errorf("the API was asked for %v", c)
+	}
+}
+
+func TestChangelogFallsBackToAPI(t *testing.T) {
+	cl := []byte(`{"entries":[{"version":"2026.1107.3","date":"2026-11-07","notes":"- Three"},{"version":"2026.1107.2","date":"2026-11-06","notes":"- Two"}]}`)
+	g := newGitHub(t, "2026.1107.3", []byte("a zip of Pinky.app"))
+	g.changelog = cl
+	g.failLinks(http.StatusGatewayTimeout)
+	u := g.updater(t)
+	r, err := u.Check(context.Background())
+	if err != nil || r == nil || r.Changelog == nil {
+		t.Fatalf("Check = %+v, %v", r, err)
+	}
+	g.calls() // clear feed calls
+	// The feed came through the API, so changelog.json needs one request.
+	entries, err := u.Changelog(context.Background(), *r)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("Changelog = %+v, %v", entries, err)
+	}
+	if c := g.calls(); fmt.Sprint(c) != "[/repos/DIYgod/pinky/releases/assets/3]" {
+		t.Errorf("changelog asked the API for %v", c)
+	}
+
+	// When the feed came through the link and only changelog.json fails,
+	// it looks up the release by tag first.
+	g.failLinks(0)
+	r2, err := u.Check(context.Background())
+	if err != nil || r2 == nil {
+		t.Fatalf("Check = %+v, %v", r2, err)
+	}
+	g.failLinks(http.StatusBadGateway)
+	entries, err = u.Changelog(context.Background(), *r2)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("Changelog = %+v, %v", entries, err)
+	}
+	want := []string{"/repos/DIYgod/pinky/releases/tags/v2026.1107.3", "/repos/DIYgod/pinky/releases/assets/3"}
+	if c := g.calls(); fmt.Sprint(c) != fmt.Sprint(want) {
+		t.Errorf("changelog asked the API for %v, want %v", c, want)
 	}
 }
