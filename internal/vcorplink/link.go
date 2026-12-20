@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/DIYgod/pinky/internal/desktop"
+	"github.com/DIYgod/pinky/internal/localmcp"
 	"github.com/DIYgod/pinky/internal/localops"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/net/websocket"
@@ -78,6 +79,7 @@ type Link struct {
 	Host        Host
 	Desktop     *desktop.Service   // optional: auto-created on demand when DesktopOK is enabled
 	LocalOps    *localops.Service  // optional: auto-created on demand when ShellMode/FileMode is enabled
+	LocalMCP    *localmcp.Proxy    // optional: auto-created on demand for local_mcp gateway requests
 	MachineID   string             // optional override for Cfg.MachineID
 	DesktopName string             // display name for this computer's desktop device
 	Version     string             // Pinky's version
@@ -280,6 +282,8 @@ func (l *Link) once(ctx context.Context) error {
 			l.send(map[string]any{"type": "res", "id": m.ID, "ok": true, "data": map[string]any{}})
 		case "cmd":
 			go l.command(ctx, m)
+		case "local_mcp":
+			go l.localMCPCommand(ctx, m)
 		case "job_end":
 			l.endJob(m.JobID)
 		case "revoked":
@@ -382,6 +386,34 @@ func (l *Link) localOpsService() *localops.Service {
 	return l.LocalOps
 }
 
+func (l *Link) localMCPProxy() *localmcp.Proxy {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.LocalMCP != nil {
+		return l.LocalMCP
+	}
+	l.LocalMCP = localmcp.NewProxy(func() []localmcp.ServiceConfig {
+		return append([]localmcp.ServiceConfig(nil), l.runtimeCfg().LocalMCP...)
+	})
+	return l.LocalMCP
+}
+
+func (l *Link) localMCPCommand(ctx context.Context, m inMsg) {
+	var params map[string]any
+	if len(m.Params) > 0 {
+		_ = json.Unmarshal(m.Params, &params)
+	}
+	if params == nil {
+		params = map[string]any{}
+	}
+	data, code := l.localMCPProxy().Execute(ctx, params)
+	if code != "" {
+		_ = l.send(map[string]any{"type": "res", "id": m.ID, "ok": false, "error": map[string]string{"code": code}})
+		return
+	}
+	_ = l.send(map[string]any{"type": "res", "id": m.ID, "ok": true, "data": data})
+}
+
 // SyncConfig updates runtime-toggleable pairing options (phone grants, desktop
 // GUI, localops modes, workspaces) and pushes an updated config frame if live.
 func (l *Link) SyncConfig(c *Config) {
@@ -393,11 +425,16 @@ func (l *Link) SyncConfig(c *Config) {
 	was := l.runtimeCfgLocked()
 	next := *c
 	next.Workspaces = append([]localops.Workspace(nil), c.Workspaces...)
+	next.LocalMCP = append([]localmcp.ServiceConfig(nil), c.LocalMCP...)
 	l.liveCfg = next
 	l.cfgInit = true
 	welcomed := l.welcomed
 	deskSvc := l.Desktop
+	mcpProxy := l.LocalMCP
 	l.mu.Unlock()
+	if mcpProxy != nil {
+		mcpProxy.Clear()
+	}
 	if was.GrantDesk && !next.GrantDesk && deskSvc != nil {
 		deskSvc.DropGrants()
 	}
@@ -414,6 +451,7 @@ func (l *Link) SyncConfig(c *Config) {
 			"devices":   devices,
 			"grantOk":   next.GrantOK,
 			"grantDesk": next.GrantDesk,
+			"localMcp":  1,
 		})
 	}
 }
@@ -465,7 +503,7 @@ func (l *Link) hello(ctx context.Context, nonce string) (bool, error) {
 	msg := map[string]any{
 		"type": "hello", "deviceId": l.Cfg.DeviceID, "sig": sig, "kind": "pinky",
 		"version": l.Version, "name": l.Cfg.Name, "platform": l.Platform, "devices": list,
-		"grantOk": grantOK,
+		"grantOk": grantOK, "localMcp": 1,
 	}
 	if rcfg.DesktopActive() || rcfg.GrantDesk {
 		msg["grantDesk"] = rcfg.GrantDesk

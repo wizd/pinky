@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/DIYgod/pinky/internal/localmcp"
 	"github.com/DIYgod/pinky/internal/localops"
 )
 
@@ -73,6 +74,7 @@ func Supervise(ctx context.Context, file string, mk func(*Config) *Link, log *sl
 			cur.cfg.ShellMode = c.ShellMode
 			cur.cfg.FileMode = c.FileMode
 			cur.cfg.Workspaces = append([]localops.Workspace(nil), c.Workspaces...)
+			cur.cfg.LocalMCP = append([]localmcp.ServiceConfig(nil), c.LocalMCP...)
 			cur.link.SyncConfig(c)
 		}
 		if cur != nil {
@@ -113,12 +115,23 @@ func samePairing(a, b Config) bool {
 func sameRuntimeConfig(a, b Config) bool {
 	if a.DesktopOK != b.DesktopOK || a.DesktopAuto != b.DesktopAuto || a.DesktopFull != b.DesktopFull ||
 		a.GrantDesk != b.GrantDesk || a.ShellMode != b.ShellMode || a.FileMode != b.FileMode ||
-		len(a.Workspaces) != len(b.Workspaces) {
+		len(a.Workspaces) != len(b.Workspaces) || len(a.LocalMCP) != len(b.LocalMCP) {
 		return false
 	}
 	for i := range a.Workspaces {
 		if a.Workspaces[i] != b.Workspaces[i] {
 			return false
+		}
+	}
+	for i := range a.LocalMCP {
+		x, y := a.LocalMCP[i], b.LocalMCP[i]
+		if x.ID != y.ID || x.Name != y.Name || x.URL != y.URL || x.AuthType != y.AuthType || x.APIKey != y.APIKey || len(x.AllowedTools) != len(y.AllowedTools) {
+			return false
+		}
+		for j := range x.AllowedTools {
+			if x.AllowedTools[j] != y.AllowedTools[j] {
+				return false
+			}
 		}
 	}
 	return true

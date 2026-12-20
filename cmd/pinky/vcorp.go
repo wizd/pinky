@@ -23,6 +23,7 @@ import (
 	"github.com/DIYgod/pinky/internal/demo"
 	"github.com/DIYgod/pinky/internal/driver"
 	"github.com/DIYgod/pinky/internal/gateway"
+	"github.com/DIYgod/pinky/internal/localmcp"
 	"github.com/DIYgod/pinky/internal/localops"
 	"github.com/DIYgod/pinky/internal/mcp"
 	"github.com/DIYgod/pinky/internal/policy"
@@ -41,10 +42,11 @@ import (
 //	pinky vcorp desktop [on|off|auto on|auto off|full on|full off|grant on|grant off]
 //	pinky vcorp localops [off|workspace|full]
 //	pinky vcorp workspace add <path> [--name <name>] | list | remove <id-or-name>
+//	pinky vcorp mcp add <id> <url> [--name <name>] [--key <key>] [--header bearer|x-api-key] [--tools t1,t2] | list | remove <id>
 //	pinky vcorp unpair
 func runVcorp(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: pinky vcorp pair <code> --origin <url> | run | status | grant [on|off] | desktop [...] | localops [...] | workspace [...] | unpair")
+		return errors.New("usage: pinky vcorp pair <code> --origin <url> | run | status | grant [on|off] | desktop [...] | localops [...] | workspace [...] | mcp [...] | unpair")
 	}
 	dirs, err := api.DefaultDirs()
 	if err != nil {
@@ -89,6 +91,10 @@ func runVcorp(args []string) error {
 		for _, w := range lo.Workspaces {
 			fmt.Printf("    - %s  %s  (%s)\n", w.ID, w.Name, w.Path)
 		}
+		fmt.Printf("  local MCP services: %d\n", len(c.LocalMCP))
+		for _, s := range c.LocalMCP {
+			fmt.Printf("    - %s  %s  (%s)\n", s.ID, s.Name, s.URL)
+		}
 		return nil
 	case "grant":
 		return vcorpGrant(file, args[1:])
@@ -98,6 +104,8 @@ func runVcorp(args []string) error {
 		return vcorpLocalOps(dirs.Config, file, args[1:])
 	case "workspace":
 		return vcorpWorkspace(dirs.Config, file, args[1:])
+	case "mcp":
+		return vcorpLocalMCP(file, args[1:])
 	case "unpair":
 		if err := vcorplink.Remove(file); err != nil {
 			return err
@@ -307,6 +315,118 @@ func vcorpWorkspace(configDir, file string, args []string) error {
 		return nil
 	default:
 		return errors.New("usage: pinky vcorp workspace add <path> [--name <name>] | list | remove <id-or-name>")
+	}
+}
+
+func vcorpLocalMCP(file string, args []string) error {
+	c, err := vcorplink.Load(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return errors.New("not paired: run pinky vcorp pair first")
+	}
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 || args[0] == "list" {
+		if len(c.LocalMCP) == 0 {
+			fmt.Println("no local MCP services configured (use: pinky vcorp mcp add <id> <url>)")
+			return nil
+		}
+		for _, s := range c.LocalMCP {
+			auth := s.AuthType
+			if auth == "" {
+				auth = "none"
+			}
+			fmt.Printf("%s  %s  %s  auth=%s\n", s.ID, s.Name, s.URL, auth)
+		}
+		return nil
+	}
+	switch args[0] {
+	case "add":
+		fl := flag.NewFlagSet("pinky vcorp mcp add", flag.ContinueOnError)
+		name := fl.String("name", "", "display name")
+		apiKey := fl.String("key", "", "optional API key (kept local)")
+		header := fl.String("header", "", "auth header type: bearer | x-api-key")
+		tools := fl.String("tools", "", "comma-separated tool allowlist (empty = all)")
+		var pos []string
+		rest := args[1:]
+		for len(rest) > 0 && !strings.HasPrefix(rest[0], "-") && len(pos) < 2 {
+			pos = append(pos, rest[0])
+			rest = rest[1:]
+		}
+		if err := fl.Parse(rest); err != nil {
+			return err
+		}
+		pos = append(pos, fl.Args()...)
+		if len(pos) < 2 {
+			return errors.New("usage: pinky vcorp mcp add <id> <url> [--name <name>] [--key <key>] [--header bearer|x-api-key] [--tools t1,t2]")
+		}
+		id, rawURL := strings.TrimSpace(pos[0]), strings.TrimSpace(pos[1])
+		label := strings.TrimSpace(*name)
+		if label == "" {
+			label = id
+		}
+		authType := strings.ToLower(strings.TrimSpace(*header))
+		if *apiKey != "" && authType == "" {
+			authType = "bearer"
+		}
+		var allow []string
+		for _, t := range strings.Split(*tools, ",") {
+			if t = strings.TrimSpace(t); t != "" {
+				allow = append(allow, t)
+			}
+		}
+		svc := localmcp.ServiceConfig{
+			ID:           id,
+			Name:         label,
+			URL:          rawURL,
+			AuthType:     authType,
+			APIKey:       *apiKey,
+			AllowedTools: allow,
+		}
+		if err := svc.Validate(); err != nil {
+			return err
+		}
+		replaced := false
+		for i := range c.LocalMCP {
+			if c.LocalMCP[i].ID == id {
+				c.LocalMCP[i] = svc
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			c.LocalMCP = append(c.LocalMCP, svc)
+		}
+		if err := vcorplink.Save(file, c); err != nil {
+			return err
+		}
+		fmt.Printf("local MCP service saved: %s (%s)\n", svc.ID, svc.URL)
+		return nil
+	case "remove", "rm":
+		if len(args) < 2 {
+			return errors.New("usage: pinky vcorp mcp remove <id>")
+		}
+		target := strings.TrimSpace(args[1])
+		next := make([]localmcp.ServiceConfig, 0, len(c.LocalMCP))
+		removed := false
+		for _, s := range c.LocalMCP {
+			if s.ID == target {
+				removed = true
+				continue
+			}
+			next = append(next, s)
+		}
+		if !removed {
+			return fmt.Errorf("local MCP service not found: %s", target)
+		}
+		c.LocalMCP = next
+		if err := vcorplink.Save(file, c); err != nil {
+			return err
+		}
+		fmt.Printf("removed local MCP service %s\n", target)
+		return nil
+	default:
+		return errors.New("usage: pinky vcorp mcp add <id> <url> [--name <name>] [--key <key>] [--header bearer|x-api-key] [--tools t1,t2] | list | remove <id>")
 	}
 }
 

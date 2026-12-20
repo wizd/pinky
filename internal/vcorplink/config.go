@@ -30,6 +30,7 @@ import (
 	"strings"
 
 	"github.com/DIYgod/pinky/internal/desktop"
+	"github.com/DIYgod/pinky/internal/localmcp"
 	"github.com/DIYgod/pinky/internal/localops"
 )
 
@@ -48,8 +49,9 @@ type Config struct {
 	GrantDesk   bool                 `json:"grantDesk,omitempty"`   // allow organization members to use shared desktop GUI
 	ShellMode   localops.Mode        `json:"shellMode,omitempty"`   // off | workspace | full
 	FileMode    localops.Mode        `json:"fileMode,omitempty"`    // off | workspace | full
-	Workspaces  []localops.Workspace `json:"workspaces,omitempty"`  // authorized workspace directories
-	MachineID   string               `json:"machineId,omitempty"`   // stable m_<16hex> machine id shared with vcorp-chrome when present
+	Workspaces  []localops.Workspace     `json:"workspaces,omitempty"`  // authorized workspace directories
+	LocalMCP    []localmcp.ServiceConfig `json:"localMcp,omitempty"`    // locally registered Streamable HTTP MCP services
+	MachineID   string                   `json:"machineId,omitempty"`   // stable m_<16hex> machine id shared with vcorp-chrome when present
 }
 
 // LocalOpsConfig returns the normalized localops configuration.
