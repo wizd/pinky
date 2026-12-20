@@ -217,3 +217,37 @@ func TestMediaInUseIsNoMissingPicture(t *testing.T) {
 		t.Fatalf("noVideo = %v after a refused start; want none", got)
 	}
 }
+
+func TestCameraReleasesWatchedStream(t *testing.T) {
+	ctx := context.Background()
+	m := &media{done: make(chan struct{})}
+	h := &hidSession{}
+	d := &Device{l: &link{}, m: m, hid: h, watchers: 1}
+	app := axApp{id: "com.example.camera", state: appForeground}
+	d.foreground = func(context.Context) []axApp { return []axApp{app} }
+	if d.releaseForCamera() {
+		t.Fatal("unrelated app stopped the stream")
+	}
+	app.id = "com.apple.Camera"
+	d.inputMu.Lock()
+	stopped := d.releaseForCamera()
+	d.inputMu.Unlock()
+	if stopped {
+		t.Fatal("stopped during a gesture")
+	}
+	if !d.releaseForCamera() || !h.closed || !m.stopped.Load() || d.Capturing() || d.hid != nil {
+		t.Fatal("Camera did not release a watched stream and HID")
+	}
+	starts := 0
+	d.startFn = func(context.Context, *link, int) (*media, error) { starts++; return nil, refusedStart() }
+	_, err := d.Stream(ctx, driver.StreamOptions{})
+	var se *driver.SetupError
+	if !errors.As(err, &se) || se.Setup != driver.SetupMediaInUse || starts != 0 || d.watchers != 1 {
+		t.Fatalf("mirror retry: %v, starts %d, watchers %d", err, starts, d.watchers)
+	}
+	app.state = 0
+	d.Stream(ctx, driver.StreamOptions{})
+	if starts != 1 {
+		t.Fatal("mirror did not retry after Camera left")
+	}
+}

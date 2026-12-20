@@ -696,6 +696,9 @@ func (d *Device) live(ctx context.Context) (*media, *hidSession, error) {
 	if closed {
 		return nil, nil, fmt.Errorf("device closed: %w", driver.ErrOffline)
 	}
+	if d.cameraInFront() {
+		return nil, nil, cameraBusy()
+	}
 	l := d.link() // wakes a resting phone
 	if l.tunnel != nil {
 		select {
@@ -718,6 +721,10 @@ func (d *Device) live(ctx context.Context) (*media, *hidSession, error) {
 	d.mu.Unlock()
 	if closed {
 		return nil, nil, fmt.Errorf("device closed: %w", driver.ErrOffline)
+	}
+	// A mirror may have waited behind releaseForCamera.
+	if d.cameraInFront() {
+		return nil, nil, cameraBusy()
 	}
 	if moved {
 		d.log.Info("iphone: the phone switched displays", "device", d.info.ID, "from", from, "to", to, "toID", toID)

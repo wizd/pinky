@@ -2,6 +2,7 @@ package ios
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -99,8 +100,12 @@ func (d *Device) orientLoop() {
 		select {
 		case <-t.C:
 			d.mu.Lock()
-			watched := d.watchers > 0 && d.m != nil
+			active := d.m != nil
+			watched := d.watchers > 0 && active
 			d.mu.Unlock()
+			if active && d.releaseForCamera() {
+				continue
+			}
 			if watched {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				d.readDisplayNow(ctx)
@@ -113,6 +118,65 @@ func (d *Device) orientLoop() {
 			return
 		}
 	}
+}
+
+func cameraBusy() error {
+	return &driver.SetupError{Setup: driver.SetupMediaInUse, Detail: mediaInUseDetail}
+}
+
+// cameraInFront only reads app-state events already delivered by the
+// inspector. Never wake a resting phone or read its screen to check this.
+func (d *Device) cameraInFront() bool {
+	var apps []axApp
+	if d.foreground != nil {
+		apps = d.foreground(context.Background())
+	} else {
+		a := d.axLive()
+		if a == nil || !a.listening() {
+			return false
+		}
+		apps = a.foregroundApps()
+	}
+	for _, app := range apps {
+		if app.state == appForeground && strings.EqualFold(app.id, "com.apple.camera") {
+			return true
+		}
+	}
+	return false
+}
+
+// A person can open Camera directly, without any gateway action. Release
+// even a watched stream and let the mirror retry once Camera leaves.
+func (d *Device) releaseForCamera() bool {
+	if !d.cameraInFront() || !d.restartMu.TryLock() {
+		return false
+	}
+	defer d.restartMu.Unlock()
+	if !d.inputMu.TryLock() {
+		return false
+	}
+	defer d.inputMu.Unlock()
+	if !d.cameraInFront() {
+		return false
+	}
+	d.mu.Lock()
+	m, h := d.m, d.hid
+	if d.closed || m == nil {
+		d.mu.Unlock()
+		return false
+	}
+	d.m, d.hid = nil, nil
+	d.mu.Unlock()
+	d.logger().Info("iphone: releasing screen sharing for Camera", "device", d.info.ID)
+	if h != nil {
+		h.Close()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := m.stop(ctx); err != nil {
+		d.logger().Warn("iphone: stopping screen sharing for Camera", "err", err)
+	}
+	return true
 }
 
 // stopIfIdle stops the stream and the HID session on it when no view has
