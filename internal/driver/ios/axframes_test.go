@@ -279,7 +279,7 @@ func TestTurnSpringBoardAlert(t *testing.T) {
 			}
 			// As a tap's check places it.
 			p := &sbProbe{overlays: over, at: time.Now()}
-			r := newOverlayRects(p, nil, scale, q, si.Width, si.Height)
+			r, _ := newOverlayRects(p, nil, scale, q, si.Width, si.Height)
 			if len(r) != 1 || r[0].X+r[0].W > si.Width || r[0].Y+r[0].H > si.Height || r[0].W < r[0].H {
 				t.Errorf("%s, %s: the alert's place %v", name, top.what, r)
 			}

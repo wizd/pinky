@@ -395,6 +395,80 @@ func TestStreamEOFAndDeadline(t *testing.T) {
 	}
 }
 
+func TestStreamWriteAfterCloseAndRemoteClose(t *testing.T) {
+	cli, srv := keys(t)
+	addr := fakeAdbd(t, srv, cli, 4096)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := Dial(ctx, addr, cli)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	s, err := c.Open(ctx, "echo:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+	for i := range 2 {
+		if _, err := s.Write([]byte("x")); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("write #%d after Close = %v, want net.ErrClosed", i+1, err)
+		}
+	}
+
+	// Remote close: repeated writes must return io.ErrClosedPipe and never
+	// block even if concurrent OKAY frames arrive on the same stream.
+	s2, err := c.Open(ctx, "echo:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2 := s2.(*stream)
+	c.Close()
+	<-c.Done()
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				st2.okay(st2.remote)
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		for range 100 {
+			if _, err := s2.Write([]byte("x")); !errors.Is(err, io.ErrClosedPipe) {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("write after remote close = %v, want io.ErrClosedPipe", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Write after remote close deadlocked")
+	}
+}
+
 func TestDialUnknownKey(t *testing.T) {
 	cli, srv := keys(t)
 	// adbd trusts only its own key here, not the client's.

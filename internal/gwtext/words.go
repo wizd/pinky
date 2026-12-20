@@ -69,7 +69,7 @@ func joinAnd(s []string) string {
 // becomes "tap “Pay”".
 func imperative(s string) string {
 	for _, v := range [][2]string{
-		{"Long-pressed ", "long-press "}, {"Tapped ", "tap "}, {"Typed ", "type "}, {"Swiped ", "swipe "},
+		{"Long-pressed ", "long-press "}, {"Double-tapped ", "double-tap "}, {"Triple-tapped ", "triple-tap "}, {"Tapped ", "tap "}, {"Typed ", "type "}, {"Swiped ", "swipe "},
 		{"Pressed ", "press "}, {"Opened ", "open "}, {"Zoomed ", "zoom "}, {"Turned ", "turn "},
 		{"Dragged ", "drag "},
 	} {

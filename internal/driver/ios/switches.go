@@ -15,10 +15,13 @@ import (
 
 // The switches agents set with phone_device (docs/notes/device-switches.md).
 // WebDriverAgent has all three, on Simulators and on iPhones with the
-// helper; CoreDevice has none, and opens apps in another language only.
+// helper; CoreDevice turns the screen (turn.go), and opens apps in another
+// language.
 
 var (
 	_ driver.Switcher       = (*WDADevice)(nil)
+	_ driver.Switcher       = (*Device)(nil)
+	_ driver.SwitchHaver    = (*Device)(nil)
 	_ driver.LocaleLauncher = (*WDADevice)(nil)
 	_ driver.LocaleLauncher = (*Device)(nil)
 	_ driver.LocaleLauncher = (*AXDevice)(nil)
@@ -129,7 +132,7 @@ func (d *WDADevice) setOrientation(ctx context.Context, value string) error {
 	o, ok := wdaSetOrientations[value]
 	if !ok {
 		if value == driver.RotationAuto {
-			return fmt.Errorf("an iPhone turns with how it is held unless its rotation lock is on, which only the person can change in Control Center; Pinky turns it to portrait, landscape, upside_down or reverse_landscape: %w", driver.ErrUnsupported)
+			return errNoAutoRotation
 		}
 		return fmt.Errorf("no rotation %q: %w", value, driver.ErrUnsupported)
 	}

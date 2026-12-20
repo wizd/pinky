@@ -16,7 +16,7 @@ Everything below was checked against the service's own documentation on 2026-11-
 - `id`: the service in settings and in usage, and the name its key is saved under (`KeyName`). The two custom entries (`anthropic-compatible`, `openai-compatible`) keep the key names of before there were services, `anthropic` and `openai`, so nobody's saved key is lost.
 - `region`: `china` or `global` for a service with a mainland China address and an international one. Their keys are not interchangeable (Qwen, Kimi, SiliconFlow and Zhipu each say so), so each region is its own entry with its own key.
 - `models`: the suggested models, the default first. Each reads images and calls tools through the API Pinky speaks to it (Responses for OpenAI's GPT-6 models, Chat Completions for the rest), as its service documents. The person may type any other.
-- `key_optional`, `local`: Ollama and LM Studio run on the person's computer and need no key unless they set one up. On a phone their address is the computer's on the network, which Settings says.
+- `key_optional`, `local`: Ollama, LM Studio and Rapid-MLX run on the person's computer and need no key unless they set one up. On a phone their address is the computer's on the network, which Settings says.
 - `priced_models`: the models whose prices Pinky knows on that service (`internal/pilot/price.go`), by the start of their names. With one of them the cost limit and usage are in dollars; otherwise in tokens.
 
 Settings saved before there were services map to one (`ServiceFor`): Anthropic or OpenAI at their own address, or the custom entry for an address the person typed, even a service's own address, so the key saved for it still applies. One change in behaviour: OpenAI with no address used to need a model typed; it is now the OpenAI preset with its default model.
@@ -37,10 +37,11 @@ Settings saved before there were services map to one (`ServiceFor`): Anthropic o
 | `glm-cn` / `glm-intl` | Chat | `https://open.bigmodel.cn/api/paas/v4` / `https://api.z.ai/api/paas/v4` | `glm-5.3-flash` | USD on Z.ai only |
 | `ollama` | Chat | `http://localhost:11434/v1` | none | n/a |
 | `lm-studio` | Chat | `http://localhost:1234/v1` | none | n/a |
+| `rapid-mlx` | Chat | `http://localhost:8000/v1` | none | n/a |
 | `openai-compatible` | Chat | typed | typed | none |
 | `anthropic-compatible` | Messages | typed | typed (default `claude-opus-5-5`) | Anthropic's, for Claude models |
 
-Pinky speaks Chat Completions to every service that has it, even those with an Anthropic-style endpoint too (DeepSeek, Qwen, Kimi, Zhipu, SiliconFlow, OpenRouter, Ollama, LM Studio): the Chat endpoints are the documented, general ones, and the Anthropic ones differ per service in auth (several take only Bearer, which the custom Anthropic entry sends anyway) and in what they accept. A person who wants one of those can still use the Anthropic-compatible entry with its address.
+Pinky speaks Chat Completions to every service that has it, even those with an Anthropic-style endpoint too (DeepSeek, Qwen, Kimi, Zhipu, SiliconFlow, OpenRouter, Ollama, LM Studio, Rapid-MLX): the Chat endpoints are the documented, general ones, and the Anthropic ones differ per service in auth (several take only Bearer, which the custom Anthropic entry sends anyway) and in what they accept. A person who wants one of those can still use the Anthropic-compatible entry with its address.
 
 ### Anthropic
 
@@ -99,10 +100,11 @@ Pinky speaks Chat Completions to every service that has it, even those with an A
 - Z.ai prices (https://docs.z.ai/guides/overview/pricing): GLM-5.3 $1.4 / $0.26 / $4.4, Flash $0.15 / $0.03 / $0.50, FlashX $0.37 / $0.075 / $1.25. BigModel's CNY prices render client-side: not verified.
 - The Coding Plan endpoint is for coding tools only and is not offered.
 
-### Ollama and LM Studio
+### Ollama, LM Studio and Rapid-MLX
 
 - Ollama https://docs.ollama.com/api/openai-compatibility: the local server ignores the key; `tool_choice` is unsupported (Pinky's `auto` is the default anyway); images as base64 only, which is how Pinky sends them.
 - LM Studio https://lmstudio.ai/docs/developer/openai-compat, tools https://lmstudio.ai/docs/developer/openai-compat/tools, auth (off by default) https://lmstudio.ai/docs/developer/core/authentication.
+- Rapid-MLX https://github.com/raullenchai/Rapid-MLX (Apple Silicon only): `rapid-mlx serve <model> --port 8000` serves Chat Completions at `http://localhost:8000/v1`; no key unless the server is started with `--api-key`. It listens on 127.0.0.1 only; for a phone on the network, start it with `--host 0.0.0.0 --api-key <key>` and give Pinky that key. Tools and images need a model that has both (Qwen3.5 does).
 
 ## Check on save
 

@@ -253,6 +253,9 @@ func TestTurnDoubtRefusesGestures(t *testing.T) {
 		{"long press", func(ctx context.Context, d *Device) error {
 			return d.Tap(ctx, screen.Point{X: 2256, Y: 987}, driver.TapOptions{LongPress: true})
 		}},
+		{"double tap", func(ctx context.Context, d *Device) error {
+			return d.Tap(ctx, screen.Point{X: 2256, Y: 987}, driver.TapOptions{Count: 2})
+		}},
 		{"swipe", func(ctx context.Context, d *Device) error { return d.Swipe(ctx, from, to, 300*time.Millisecond) }},
 		{"drag", func(ctx context.Context, d *Device) error {
 			return d.Drag(ctx, driver.Drag{From: from, Stops: []driver.DragStop{{Point: to, Move: 100 * time.Millisecond}}})

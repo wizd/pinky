@@ -171,7 +171,7 @@ Agents see one MCP server, `pinky`, with 21 tools. Every action waits for the sc
 | `phone_connect` | `device?`, `task` | A lease on the device and the first screen; the task name shows in the client |
 | `phone_release` | `outcome?`, `summary?` | Ends the task and frees the device |
 | `phone_observe` | `wait_ms?` (up to 30000), `screenshot?` | The current screen, plus a screenshot on request |
-| `phone_tap` | `ref` or `x,y`; `long_press?` | Result and new screen |
+| `phone_tap` | `ref` or `x,y`; `long_press?`, `count?` | Result and new screen |
 | `phone_type` | `text` (up to 16384 chars); `ref?`; `append?`; `submit?` | Result and new screen |
 | `phone_swipe` | `direction`, a `ref`, or `from` and `to`; `duration_ms` (80 to 1200) | Result and new screen |
 | `phone_pinch` | `scale` (0.25 to 4) and/or `rotation` (-180 to 180); a `ref` or `x,y`; `duration_ms` (200 to 2000) | Result and new screen |

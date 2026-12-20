@@ -212,3 +212,26 @@ func TestAppsQueryMatchesAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestIDMatchesWholeSegmentAfterSubstring(t *testing.T) {
+	// An earlier segment containing "clock" must not stop scanning before the
+	// later exact segment "clock".
+	apps := []driver.App{
+		{ID: "com.clockapp.clock", Name: "时钟"},
+		{ID: "com.other.myclock", Name: "闹钟"},
+	}
+	m := findApp(apps, "clock")
+	if !m.ok || m.app.ID != "com.clockapp.clock" {
+		t.Fatalf("findApp(clock) = (%+v), want com.clockapp.clock", m)
+	}
+
+	// Alongside another exact-segment match, both exact-segment apps must be returned.
+	both := []driver.App{
+		{ID: "com.clockapp.clock", Name: "时钟"},
+		{ID: "com.google.clock", Name: "谷歌时钟"},
+	}
+	matched := idMatches(both, "clock")
+	if len(matched) != 2 {
+		t.Fatalf("idMatches returned %+v, want both exact-segment apps", matched)
+	}
+}

@@ -105,7 +105,7 @@ func (s *Session) Device(ctx context.Context, req DeviceRequest) *Result {
 	}
 	sw := switcherOf(dev)
 	note := ""
-	if _, has := dev.(driver.Switcher); !has && needsSwitcher(want) {
+	if needsHelper(dev, want) {
 		// An iPhone or iPad over CoreDevice: the helper has the switches
 		// (helperneed.go), once the change may happen at all.
 		if res := g.switchRefusal(l, want, req.args(), time.Now()); res != nil {
@@ -911,7 +911,7 @@ func localeWords(a Action) string {
 // DeviceSwitch reads one of a phone's switches for the person, such as
 // the screen's rotation the ⋯ menu under the mirror marks.
 func (g *Gateway) DeviceSwitch(ctx context.Context, deviceID, name string) (string, error) {
-	_, sw, err := g.personSwitcher(deviceID)
+	_, sw, err := g.personSwitcher(deviceID, name)
 	if err != nil || sw == nil {
 		return "", err // sw nil: over CoreDevice, which cannot read it
 	}
@@ -932,7 +932,7 @@ func (g *Gateway) SetDeviceSwitch(ctx context.Context, deviceID, name, value str
 	if err := validSwitch(name, value); err != nil {
 		return err
 	}
-	d, now, err := g.personSwitcher(deviceID)
+	d, now, err := g.personSwitcher(deviceID, name)
 	if err != nil {
 		return err
 	}
@@ -953,9 +953,9 @@ func (g *Gateway) SetDeviceSwitch(ctx context.Context, deviceID, name, value str
 }
 
 // personSwitcher returns a phone's switches, before anything pauses. It
-// returns no switches and no error for an iPhone or iPad that has them
-// once it moves to the helper (helperReadyLocked).
-func (g *Gateway) personSwitcher(deviceID string) (*device, driver.Switcher, error) {
+// returns no switches and no error for an iPhone or iPad that has the
+// switch name once it moves to the helper (helperReadyLocked).
+func (g *Gateway) personSwitcher(deviceID, name string) (*device, driver.Switcher, error) {
 	d, err := g.device(deviceID)
 	if err != nil {
 		return nil, nil, err
@@ -968,10 +968,12 @@ func (g *Gateway) personSwitcher(deviceID string) (*device, driver.Switcher, err
 	}
 	sw, ok := dev.(driver.Switcher)
 	switch {
-	case ok:
+	case ok && hasSwitch(dev, name):
 		return d, sw, nil
 	case ready:
 		return d, nil, nil
+	case ok:
+		return d, sw, nil // it says why it lacks the switch
 	}
 	return nil, nil, fmt.Errorf("%s: %w", noSwitches(d.name()), driver.ErrUnsupported)
 }

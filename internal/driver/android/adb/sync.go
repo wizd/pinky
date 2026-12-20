@@ -315,15 +315,24 @@ func (y *Sync) List(dir string) ([]Entry, error) {
 	var out []Entry
 	buf := make([]byte, 4+hdrLen)
 	for {
-		if _, err := io.ReadFull(y.s.r, buf); err != nil {
+		if _, err := io.ReadFull(y.s.r, buf[:4]); err != nil {
 			return out, fmt.Errorf("adb: list %s: %w", dir, err)
 		}
 		switch string(buf[:4]) {
 		case "DONE":
+			if _, err := io.ReadFull(y.s.r, buf[4:]); err != nil {
+				return out, fmt.Errorf("adb: list %s: %w", dir, err)
+			}
 			return out, nil
 		case "DENT", "DNT2":
+			if _, err := io.ReadFull(y.s.r, buf[4:]); err != nil {
+				return out, fmt.Errorf("adb: list %s: %w", dir, err)
+			}
 		case "FAIL":
-			return out, fmt.Errorf("adb: list %s: %w", dir, y.s.readFail(binary.LittleEndian.Uint32(buf[4:])))
+			if _, err := io.ReadFull(y.s.r, buf[4:8]); err != nil {
+				return out, fmt.Errorf("adb: list %s: %w", dir, err)
+			}
+			return out, fmt.Errorf("adb: list %s: %w", dir, y.s.readFail(binary.LittleEndian.Uint32(buf[4:8])))
 		default:
 			return out, fmt.Errorf("adb: list %s: unexpected reply %q", dir, buf[:4])
 		}

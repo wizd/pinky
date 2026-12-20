@@ -56,15 +56,59 @@ func (a *API) WiFi() bool {
 	return !a.wifiOff
 }
 
+// SetAutoAdd implements the client's switch for new phones (gateway.SetAutoAdd).
+func (a *API) SetAutoAdd(on bool) {
+	a.mu.Lock()
+	a.autoAddOff = !on
+	a.mu.Unlock()
+	a.emit(gateway.Event{Kind: gateway.EventDevices})
+}
+
+// AutoAdd reports whether new phones are added automatically.
+func (a *API) AutoAdd() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.autoAddOff
+}
+
+// PlugInNew plugs in an Android phone Pinky has not used. With adding new
+// phones automatically off it waits for Use or Ignore, as the Android
+// driver lists one (driver.SetupConfirmNew); on, it is online at once. It
+// returns its id.
+func (a *API) PlugInNew(name string) string {
+	a.mu.Lock()
+	a.nextID++
+	id := fmt.Sprintf("new-%d", a.nextID)
+	d := &device{
+		info: driver.Info{ID: id, Platform: driver.Android, Name: name, Model: name, OSVersion: "16",
+			Connection: "usb", Backend: "scrcpy", State: driver.StateOnline},
+		width: 1080, height: 2400, codec: driver.H264, source: "rgbtestsrc", companion: driver.CompanionOn,
+	}
+	if a.autoAddOff {
+		d.info.State, d.info.Setup = driver.StateNeedsSetup, driver.SetupConfirmNew
+		d.info.Detail = "Pinky has not used this phone, and adding new phones automatically is off (Settings › Phones): it leaves the phone alone until the person chooses Use."
+	}
+	a.devices = append(a.devices, d)
+	a.mu.Unlock()
+	a.emit(gateway.Event{Kind: gateway.EventDevices, DeviceID: id})
+	return id
+}
+
 // UseFoundPhone implements the client's Use: the phone is prepared, then
 // online, a step every couple of seconds at Speed (or at once with
-// HoldSetup: then AdvanceIPhone moves it on).
+// HoldSetup: then AdvanceIPhone moves it on). A new phone is online at once.
 func (a *API) UseFoundPhone(deviceID string) error {
 	a.mu.Lock()
 	d := a.device(deviceID)
 	if d == nil {
 		a.mu.Unlock()
 		return fmt.Errorf("fakeapi: no device %q: %w", deviceID, gateway.ErrUnknownDevice)
+	}
+	if d.info.Setup == driver.SetupConfirmNew {
+		setStep(&d.info, driver.Info{State: driver.StateOnline})
+		a.mu.Unlock()
+		a.emit(gateway.Event{Kind: gateway.EventDevices, DeviceID: deviceID})
+		return nil
 	}
 	gen := a.gen
 	setStep(&d.info, iphoneSteps[2]) // preparing
@@ -82,8 +126,17 @@ func (a *API) UseFoundPhone(deviceID string) error {
 }
 
 // IgnoreFoundPhone implements the client's Ignore: the phone leaves the
-// list, as RemoveDevice does.
+// list, as RemoveDevice does (a new phone: only off the list, as the
+// gateway's while it stays plugged in).
 func (a *API) IgnoreFoundPhone(ctx context.Context, deviceID string) error {
+	a.mu.Lock()
+	if d := a.device(deviceID); d != nil && d.info.Setup == driver.SetupConfirmNew {
+		a.devices = slices.DeleteFunc(a.devices, func(x *device) bool { return x == d })
+		a.mu.Unlock()
+		a.emit(gateway.Event{Kind: gateway.EventDevices, DeviceID: deviceID})
+		return nil
+	}
+	a.mu.Unlock()
 	return a.RemoveDevice(ctx, deviceID, gateway.RemoveOptions{})
 }
 

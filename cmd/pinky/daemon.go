@@ -219,8 +219,12 @@ func startGateway(c gatewayConfig) (*runningGateway, error) {
 		}
 	}
 
+	// Whether new phones wait for the person's Use reaches the providers
+	// before the gateway's first discovery (gateway.Options).
+	settings := loadSettings(filepath.Join(dirs.Config, "settings.json"), log)
 	g, err := gateway.New(gateway.Options{
 		Providers: providers, DataDir: dataDir, Policy: pol, Logger: log,
+		HoldNewPhones:   !settings.AutoAddPhones,
 		ApprovalTimeout: c.ApprovalTimeout, IdleTimeout: c.IdleTimeout, NoScreenshots: c.NoScreenshots,
 		// Fake phones cannot hurt anything, so agents need no first approval
 		// and socket clients may answer approvals (for scripted tests).

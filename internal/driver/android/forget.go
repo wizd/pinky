@@ -29,6 +29,8 @@ func (p *Provider) Forget(id string) {
 	}
 	p.forgotten[id] = true
 	p.mu.Unlock()
+	// Added back, it is new again (newphones.go).
+	p.newp.unuse(id)
 }
 
 // Remember implements driver.Forgetter.

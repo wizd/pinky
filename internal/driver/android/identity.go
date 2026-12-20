@@ -453,7 +453,7 @@ func (s *identity) note(serial, msg string) {
 func (s *identity) apply(ctx context.Context, entries []adb.DeviceEntry, infos []driver.Info, props []*deviceProps) {
 	var wg sync.WaitGroup
 	for i, e := range entries {
-		if props[i] != nil && e.State == adb.StateDevice && trusted(e) && s.isKnown(infos[i].ID) {
+		if props[i] != nil && e.State == adb.StateDevice && trusted(e) && s.isKnown(infos[i].ID) && infos[i].Setup != driver.SetupConfirmNew {
 			wg.Go(func() {
 				mctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 				defer cancel()
@@ -752,8 +752,10 @@ func (w *idWatch) update(es []adb.DeviceEntry, first bool) {
 
 // UseOverWiFi implements driver.WiFiUser: the phone is the person's. One
 // on a cable is then marked, and one Pinky has no record of yet is marked
-// at its first check over the network.
+// at its first check over the network; one held as new (newphones.go) is
+// no longer.
 func (p *Provider) UseOverWiFi(id string) {
+	p.newp.use(id)
 	if p.ids != nil {
 		p.ids.use(id)
 	}

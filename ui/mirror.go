@@ -37,6 +37,7 @@ type mirror struct {
 	player  *video.Player
 	bitmap  *mg.Bitmap   // the picture at its own size
 	frame   *video.Frame // the picture the bitmap shows
+	visible video.YUV    // the unpadded view of the frame, sharing its planes and strides
 	state   string       // "connecting", "playing", "failed", "still" (held: no stream, the last picture kept)
 	opening bool         // a try to open the stream is under way
 	err     error
@@ -64,6 +65,8 @@ type mirror struct {
 	// picture was last logged.
 	stalls int
 	lateAt time.Time
+
+	screenW, screenH int // screen size before rotation, zero if unknown
 
 	picW, picH int     // the stream's picture size the right way up: the device's pixels
 	turn       int     // quarter turns clockwise that put the picture upright (driver.Packet.Turn)
@@ -270,7 +273,11 @@ func (m *mirror) open() {
 			s, err = a.api.Stream(ctx, m.id, driver.StreamOptions{})
 		}
 		var p *video.Player
+		var screenW, screenH int
 		if err == nil {
+			if sized, ok := s.(driver.ScreenSizer); ok {
+				screenW, screenH = sized.ScreenSize()
+			}
 			p, err = video.NewPlayer(s, video.PlayerOptions{YUV: true, SkipRepeats: true, OnFrame: m.wake,
 				OnWaiting: m.nudge, StallAfter: mirrorStallAfter, Decoder: video.DecoderOptions{Software: software}})
 			if err != nil {
@@ -311,6 +318,7 @@ func (m *mirror) open() {
 				m.logFailed(err, wait)
 				return
 			}
+			m.screenW, m.screenH = screenW, screenH
 			m.player, m.state = p, "playing"
 			go func() {
 				<-p.Done()
@@ -473,7 +481,7 @@ func (m *mirror) lastPicture() (pic *video.YUV, turn int) {
 	if m.frame == nil || m.frame.YUV == nil {
 		return nil, 0
 	}
-	return m.frame.YUV.Clone(), m.turn
+	return m.visible.Clone(), m.turn
 }
 
 // drawTurned draws a picture into r, as large as it fits, turned turn
@@ -759,10 +767,17 @@ func (a *app) mirrorView(c *mg.Context, m *mirror, d gateway.DeviceView, t *gate
 				// again. Showing NV12's costs nothing, nor does a bitmap
 				// no surface draws cost the GPU an upload. The halvings
 				// are made as surfaces draw them (halvings).
-				m.bitmap = showPlanes(m.bitmap, f.YUV)
+				// Crop the right and bottom padding before rotation. Drawing
+				// and inverse touch rotation use the same dimensions, and
+				// the origin stays at (0, 0), so touches need no offset.
 				m.frame = f
-				m.halves.next(f.YUV)
-				w, h := f.Width, f.Height
+				m.visible = *f.YUV
+				if m.screenW > 0 && m.screenH > 0 && m.screenW <= f.YUV.Width && m.screenH <= f.YUV.Height {
+					m.visible.Width, m.visible.Height = m.screenW, m.screenH
+				}
+				m.bitmap = showPlanes(m.bitmap, &m.visible)
+				m.halves.next(&m.visible)
+				w, h := m.visible.Width, m.visible.Height
 				if f.Turn%2 == 1 {
 					w, h = h, w
 				}
@@ -788,9 +803,7 @@ func (a *app) mirrorView(c *mg.Context, m *mirror, d gateway.DeviceView, t *gate
 			pt.Clip(r, radius, func() { drawTurned(pt, bm, src, r, m.turn) })
 		}
 		if outline && !locked && m.picW > 0 {
-			// Clipped to the screen: targets are in screen pixels, which on
-			// an iPhone differ from the picture's by about 1%, so an
-			// outline at the edge may reach a little past it.
+			// Keep target outlines inside the screen.
 			pt.Clip(r, radius, func() {
 				drawOverlay(pt, r, p, step, kind, way, float32(m.picW), float32(m.picH), tile)
 			})

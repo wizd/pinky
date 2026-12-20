@@ -39,9 +39,18 @@ func screenAwake(state string) (bool, error) {
 
 // ScreenOn implements driver.Waker.
 func (d *Device) ScreenOn(ctx context.Context) (bool, error) {
+	state, err := d.backlight(ctx)
+	if err != nil {
+		return false, err
+	}
+	return screenAwake(state)
+}
+
+// backlight reads the backlight state of the display Pinky shows.
+func (d *Device) backlight(ctx context.Context) (string, error) {
 	svc := d.infoSvc()
 	if svc == nil {
-		return false, fmt.Errorf("display info: %w", driver.ErrOffline)
+		return "", fmt.Errorf("display info: %w", driver.ErrOffline)
 	}
 	si, err := readScreenInfo(ctx, svc)
 	if err != nil && isClosedErr(err) && ctx.Err() == nil {
@@ -50,9 +59,9 @@ func (d *Device) ScreenOn(ctx context.Context) (bool, error) {
 		si, err = readScreenInfo(ctx, svc)
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	return screenAwake(si.Backlight)
+	return si.Backlight, nil
 }
 
 // Wake implements driver.Waker: it presses Home when the screen is off and
@@ -83,7 +92,8 @@ type powerPhone interface {
 	// it, so the pad is looked for in a session made on the lock screen:
 	// one made before the phone locked may no longer see it.
 	freshAX()
-	screenOn(ctx context.Context) (bool, error)
+	// backlight reads the screen's backlight state (screenAwake).
+	backlight(ctx context.Context) (string, error)
 	locked(ctx context.Context) (bool, error)
 	pressHome(ctx context.Context) error
 	swipeUp(ctx context.Context) error
@@ -94,6 +104,8 @@ type powerPhone interface {
 	pressPadButton(ctx context.Context) (bool, error)
 	pressKey(ctx context.Context, k keyStroke) error
 	sleep(ctx context.Context, d time.Duration) error
+	// note logs a step of waking or unlocking; never a passcode.
+	note(msg string, args ...any)
 }
 
 // Timing for waking and unlocking.
@@ -116,24 +128,43 @@ const (
 const unlockSwipes = 3
 
 func wake(ctx context.Context, p powerPhone) error {
-	_, err := wakeUp(ctx, p)
+	_, _, err := wakeUp(ctx, p, false)
 	return err
 }
 
-// wakeUp is wake that reports whether the screen was dark, so that it had
-// to press Home.
-func wakeUp(ctx context.Context, p powerPhone) (bool, error) {
-	on, err := p.screenOn(ctx)
+// screenLit reads whether the screen is on and takes touches.
+func screenLit(ctx context.Context, p powerPhone) (bool, error) {
+	state, err := p.backlight(ctx)
 	if err != nil {
 		return false, err
 	}
+	return screenAwake(state)
+}
+
+// wakeUp is wake that reports whether the screen was dark, so that it had
+// to press Home, and the backlight state it read first. It logs the state
+// when it presses Home, or always when tell is set: the gateway wakes the
+// phone before its reads and actions, and a lit screen there is no news.
+func wakeUp(ctx context.Context, p powerPhone, tell bool) (woke bool, state string, err error) {
+	state, err = p.backlight(ctx)
+	if err != nil {
+		return false, "", err
+	}
+	on, err := screenAwake(state)
+	if err != nil {
+		return false, state, err
+	}
+	if tell || !on {
+		p.note("iphone: waking the screen", "backlight", state, "press_home", !on)
+	}
 	if on {
-		return false, nil
+		return false, state, nil
 	}
 	if err := p.pressHome(ctx); err != nil {
-		return true, err
+		return true, state, err
 	}
-	return true, waitFor(ctx, p, wakeWait, p.screenOn, "the screen did not turn on")
+	isOn := func(c context.Context) (bool, error) { return screenLit(c, p) }
+	return true, state, waitFor(ctx, p, wakeWait, isOn, "the screen did not turn on")
 }
 
 // errWaitedOut marks waitFor's failure when the wait passed.
@@ -251,7 +282,7 @@ func unlock(ctx context.Context, p powerPhone, pin string) error {
 // not locked, or Face ID opened it on the way. An error wraps
 // ErrPINNotEntered once the phone was found locked.
 func reachPad(ctx context.Context, p powerPhone) (unlocked bool, err error) {
-	woke, err := wakeUp(ctx, p)
+	woke, state, err := wakeUp(ctx, p, true)
 	if err != nil {
 		return false, fmt.Errorf("unlock: %w", err)
 	}
@@ -302,21 +333,61 @@ func reachPad(ctx context.Context, p powerPhone) (unlocked bool, err error) {
 		}
 		return shown, nil
 	}
+	// homes counts the presses of Home on a screen that read as on.
+	homes := 0
 	for swipe := 1; ; swipe++ {
 		axDown = false
+		var err error
 		if swipe > 1 {
 			// The screen may have gone dark while the pad was looked for.
-			if _, err := wakeUp(ctx, p); err != nil {
-				return false, fmt.Errorf("unlock: %w: %w", err, driver.ErrPINNotEntered)
+			woke, _, werr := wakeUp(ctx, p, false)
+			if werr != nil {
+				return false, fmt.Errorf("unlock: %w: %w", werr, driver.ErrPINNotEntered)
+			}
+			if !woke {
+				// Face ID may have opened the phone while the pad was
+				// looked for, and Home on an unlocked phone leaves the app.
+				l, lerr := p.locked(ctx)
+				if lerr != nil {
+					return false, fmt.Errorf("unlock: %w: %w", lerr, driver.ErrPINNotEntered)
+				}
+				if !l {
+					return true, nil
+				}
+				// The screen reads as on, yet the swipe brought no pad: it
+				// may be dark all the same, the backlight state saying
+				// otherwise (GitHub issue #378, an iPhone 11 on iOS 27.3,
+				// whose screen the mirror's Home button woke). Home lights
+				// a dark screen, and on a lit lock screen it brings up the
+				// pad or does nothing.
+				if err := p.pressHome(ctx); err != nil {
+					return false, fmt.Errorf("unlock: pressing Home: %w: %w", err, driver.ErrPINNotEntered)
+				}
+				homes++
+			}
+			// The lock screen takes a moment to come up behind the
+			// backlight, and Home may have brought up the pad by itself
+			// (Touch ID) or the phone opened with Face ID: look once
+			// before swiping, which could take the pad away again.
+			if err := p.sleep(ctx, afterWake); err != nil {
+				return false, err
+			}
+			// This look is the swipe's first: accessibility that failed
+			// it is not asked again until the next swipe.
+			err = waitFor(ctx, p, 0, padOrOpen, "the passcode pad did not appear")
+			if err == nil {
+				return unlocked, nil
 			}
 		}
-		if err := p.swipeUp(ctx); err != nil {
-			return false, fmt.Errorf("unlock: %w: %w", err, driver.ErrPINNotEntered)
+		if err == nil || errors.Is(err, errWaitedOut) {
+			if err := p.swipeUp(ctx); err != nil {
+				return false, fmt.Errorf("unlock: %w: %w", err, driver.ErrPINNotEntered)
+			}
+			if err := p.sleep(ctx, afterSwipe); err != nil {
+				return false, err
+			}
+			err = waitFor(ctx, p, keypadWait, padOrOpen, "the passcode pad did not appear")
 		}
-		if err := p.sleep(ctx, afterSwipe); err != nil {
-			return false, err
-		}
-		err := waitFor(ctx, p, keypadWait, padOrOpen, "the passcode pad did not appear")
 		if errors.Is(err, errWaitedOut) {
 			// A phone with Touch ID shows its prompt instead of the pad,
 			// which comes only with the prompt's "Use Passcode". Tapping it
@@ -342,6 +413,11 @@ func reachPad(ctx context.Context, p powerPhone) (unlocked bool, err error) {
 			}
 			if errors.Is(err, errWaitedOut) {
 				err = fmt.Errorf("%v after %d swipes", err, swipe)
+				if on, _ := screenAwake(state); on {
+					// Say what the screen read as, for a phone whose
+					// screen stayed dark while reading as on (#378).
+					err = fmt.Errorf("%v; the screen may not have woken up: its backlight read as on (%s), and %d more presses of Home brought no pad", err, state, homes)
+				}
 			}
 			// Nothing was typed, so no attempt was used.
 			return false, fmt.Errorf("unlock: %v: %w", err, driver.ErrPINNotEntered)
@@ -352,7 +428,11 @@ func reachPad(ctx context.Context, p powerPhone) (unlocked bool, err error) {
 // devicePower is a Device as a powerPhone.
 type devicePower struct{ d *Device }
 
-func (p devicePower) screenOn(ctx context.Context) (bool, error) { return p.d.ScreenOn(ctx) }
+func (p devicePower) backlight(ctx context.Context) (string, error) { return p.d.backlight(ctx) }
+
+func (p devicePower) note(msg string, args ...any) {
+	p.d.log.Info(msg, append([]any{"device", p.d.info.ID}, args...)...)
+}
 
 func (p devicePower) freshAX() {
 	d := p.d

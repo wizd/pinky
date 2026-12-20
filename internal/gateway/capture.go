@@ -460,6 +460,14 @@ func (g *Gateway) route(ctx context.Context, p *traffic.Proxy, w captureWant, po
 	other := g.cap.routed != "" && g.cap.routed != w.id
 	g.cap.mu.Unlock()
 	if done {
+		// The phone's proxy still points at the port, which a connection
+		// that dropped or changed since took away: without it the phone
+		// has no web for the rest of the task.
+		if k, ok := pr.(driver.ProxyKeeper); ok {
+			if err := k.KeepProxy(ctx, w.id, r.Port); err != nil {
+				g.log.Warn("traffic: keep the phone's route", "device", w.id, "err", err)
+			}
+		}
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(r.Port)), ""
 	}
 	if other {

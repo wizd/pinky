@@ -594,8 +594,12 @@ func (d *Device) saveSafariImage(ctx context.Context) error {
 			els, _, werr := rax.walk(c, lim)
 			return els, werr
 		},
-		longPress: d.longPressLocked,
-		tap:       d.tapLocked,
+		longPress: func(c context.Context, p screen.Point, hold time.Duration) error {
+			return d.strokesLocked(c, [][]driver.DragStep{{{P: p}, {Wait: hold, P: p}}}, 0, nil)
+		},
+		tap: func(c context.Context, p screen.Point) error {
+			return d.strokesLocked(c, tapStrokes(p, 1), driver.MultiTapGap, nil)
+		},
 		dismissMenu: func(c context.Context) {
 			ec, cancel := context.WithTimeout(c, time.Second)
 			defer cancel()
@@ -751,6 +755,24 @@ func findSaveToPhotosMenuItem(els []raxElement, si screenInfo) (screen.Point, bo
 		}
 	}
 	return screen.Point{}, false
+}
+
+func axpRectToPoint(f axpRect, u screenInfo, scale float64) (screen.Point, bool) {
+	const minPoints = 8
+	if f.W < minPoints || f.H < minPoints {
+		return screen.Point{}, false
+	}
+	if scale <= 0 {
+		scale = u.Scale
+	}
+	if scale <= 0 || u.Width <= 0 || u.Height <= 0 {
+		return screen.Point{}, false
+	}
+	r := pixelRect(f, scale, u.Width, u.Height)
+	if r.W < minPoints || r.H < minPoints {
+		return screen.Point{}, false
+	}
+	return r.Center(), true
 }
 
 // isSaveToPhotosLabel matches Safari's localized "Save to Photos" / "Add to

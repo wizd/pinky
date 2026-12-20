@@ -144,11 +144,6 @@ func (s *stream) Write(p []byte) (int, error) {
 	defer s.wmu.Unlock()
 	n := 0
 	for len(p) > 0 {
-		select {
-		case <-s.canWrite:
-		case <-s.wdl.wait():
-			return n, os.ErrDeadlineExceeded
-		}
 		s.mu.Lock()
 		closed, rerr := s.closed, s.rerr
 		s.mu.Unlock()
@@ -156,8 +151,20 @@ func (s *stream) Write(p []byte) (int, error) {
 			return n, net.ErrClosed
 		}
 		if rerr != nil {
-			// Leave the token for the next writer to see the same.
-			s.canWrite <- struct{}{}
+			return n, io.ErrClosedPipe
+		}
+		select {
+		case <-s.canWrite:
+		case <-s.wdl.wait():
+			return n, os.ErrDeadlineExceeded
+		}
+		s.mu.Lock()
+		closed, rerr = s.closed, s.rerr
+		s.mu.Unlock()
+		if closed {
+			return n, net.ErrClosed
+		}
+		if rerr != nil {
 			return n, io.ErrClosedPipe
 		}
 		chunk := p

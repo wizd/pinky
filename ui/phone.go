@@ -164,8 +164,8 @@ func (a *app) phoneCenter(c *mg.Context, d gateway.DeviceView) {
 		})
 		return
 	}
-	if foundOnWiFi(d) {
-		// Found on Wi-Fi, and maybe not the person's (wifi.go).
+	if waitsForUse(d) {
+		// Found on Wi-Fi, or new, and maybe not the person's (wifi.go).
 		a.foundPage(c, d)
 		return
 	}

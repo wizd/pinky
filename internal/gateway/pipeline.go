@@ -26,6 +26,7 @@ type Action struct {
 	Ref        int
 	Point      *screen.Point // tap at x,y instead of a ref; a pinch's centre
 	LongPress  bool
+	Count      int // a tap's taps, as driver.TapOptions.Count: 0 and 1 tap once (see taps)
 	Text       string
 	Append     bool
 	Submit     bool
@@ -144,6 +145,12 @@ func (a Action) check() *Result {
 		if (a.Ref > 0) == (a.Point != nil) {
 			return bad("phone_tap takes either ref or x and y.")
 		}
+		if a.Count < 0 || a.Count > driver.MaxTapCount {
+			return bad("count must be between 1 and %d.", driver.MaxTapCount)
+		}
+		if a.LongPress && a.Count > 1 {
+			return bad("long_press presses once: leave out count, or long_press.")
+		}
 	case "type":
 		if a.Text == "" && !a.Submit {
 			return bad("text is required.")
@@ -192,6 +199,9 @@ func (a Action) check() *Result {
 	if a.Tool != "launch" && (a.Language != "" || a.Region != "") {
 		return bad("language and region go with phone_launch only.")
 	}
+	if a.Tool != "tap" && a.Count != 0 {
+		return bad("count goes with phone_tap only.")
+	}
 	if a.Tool != "drag" && (a.HoldMS != 0 || a.PauseMS != nil || len(a.Via) > 0) {
 		return bad("hold_ms, pause_ms and via go with phone_drag only.")
 	}
@@ -209,6 +219,12 @@ func (a Action) settleLimit(max time.Duration) time.Duration {
 	}
 	return max
 }
+
+// taps is how many times a tap taps: Count, or 1. A double or triple tap
+// is judged by the rules and approved as the one tap it aims, at one
+// place; its approval binds the count (digest), so an approval of one tap
+// lets no second through.
+func (a Action) taps() int { return max(a.Count, 1) }
 
 func validDirection(d string) bool { return d == "up" || d == "down" || d == "left" || d == "right" }
 
@@ -232,6 +248,10 @@ func (a Action) digest() string {
 		a.Tool, a.Ref, p(a.Point), a.LongPress, a.Text, a.Append, a.Submit, a.Direction, p(a.From), p(a.To), a.DurationMS, a.Key, a.App)
 	if a.Find != "" {
 		s += fmt.Sprintf("|find=%q|role=%s", a.Find, a.Role)
+	}
+	if a.taps() > 1 {
+		// An approval of one tap is no approval of two.
+		s += fmt.Sprintf("|count=%d", a.taps())
 	}
 	if a.Scale != 0 || a.Rotation != 0 {
 		s += fmt.Sprintf("|scale=%g|rot=%g", a.Scale, a.Rotation)
@@ -269,6 +289,9 @@ func (a Action) args(c Call) string {
 	}
 	if a.LongPress {
 		m["long_press"] = true
+	}
+	if a.taps() > 1 {
+		m["count"] = a.taps()
 	}
 	if a.Text != "" {
 		m["text"] = a.Text
@@ -1644,6 +1667,12 @@ func verbFor(a Action) string {
 		if a.LongPress {
 			return "long-press"
 		}
+		switch a.taps() {
+		case 2:
+			return "double-tap"
+		case 3:
+			return "triple-tap"
+		}
 		return "tap"
 	case "type":
 		return "type into"
@@ -2182,6 +2211,12 @@ func (g *Gateway) executeOn(ctx context.Context, l *lease, c Call, a Action, p *
 	g.mu.Unlock()
 	res := g.screenResult(l, next, false)
 	res.Status = StatusSettled
+	if note := g.tapSwitched(l, a, p, from, next, onBG); note != "" {
+		// A notification may have come over the target as the touch went
+		// out, and opened its app (overlay.go).
+		res.Status = StatusUncertain
+		res.Message = strings.TrimSpace(note + " " + res.Message)
+	}
 	if next.TreeTooSlow {
 		// Not uncertain: the phone took the input, only its tree is slow.
 		res.Message = strings.TrimSpace("The action was delivered to the phone; the screen after it is read without its elements. " + res.Message)
@@ -2368,7 +2403,7 @@ func sameApp(a, b screen.App) bool {
 func (g *Gateway) perform(ctx context.Context, dev driver.Device, a Action, p *prep) error {
 	switch a.Tool {
 	case "tap":
-		return dev.Tap(ctx, p.point, driver.TapOptions{LongPress: a.LongPress})
+		return dev.Tap(ctx, p.point, driver.TapOptions{LongPress: a.LongPress, Count: a.Count})
 	case "type":
 		if p.hasPt && p.target != nil && !p.target.Has(screen.StateFocused) {
 			if err := dev.Tap(ctx, p.point, driver.TapOptions{}); err != nil {
@@ -3297,8 +3332,13 @@ func sayAction(a Action, p *prep, ask bool) string {
 	switch a.Tool {
 	case "tap":
 		verb := tense("Tapped", "Tap")
-		if a.LongPress {
+		switch {
+		case a.LongPress:
 			verb = tense("Long-pressed", "Long-press")
+		case a.taps() == 2:
+			verb = tense("Double-tapped", "Double-tap")
+		case a.taps() == 3:
+			verb = tense("Triple-tapped", "Triple-tap")
 		}
 		if label != "" {
 			return verb + " " + label
@@ -3353,7 +3393,8 @@ func sayAction(a Action, p *prep, ask bool) string {
 // may have missed the switch, or the app may have asked something first.
 func unflipped(a Action, p *prep, next *screen.Screen) string {
 	t := p.target
-	if a.Tool != "tap" || a.Ref <= 0 || a.LongPress || t == nil || next == nil ||
+	// A double tap flips a switch twice.
+	if a.Tool != "tap" || a.Ref <= 0 || a.LongPress || a.taps() > 1 || t == nil || next == nil ||
 		(t.Role != screen.RoleSwitch && t.Role != screen.RoleCheckbox) {
 		return ""
 	}

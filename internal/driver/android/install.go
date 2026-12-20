@@ -71,6 +71,7 @@ func (r adbRunner) Install(ctx context.Context, apk string) error {
 		return err
 	}
 	defer f.Close()
+	_, _ = r.c.Shell(ctx, r.serial, staleAPKs)
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	remote := "/data/local/tmp/pinky-companion-" + hex.EncodeToString(b[:]) + ".apk"

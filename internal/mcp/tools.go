@@ -2,12 +2,14 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/DIYgod/pinky/internal/driver"
 	"github.com/DIYgod/pinky/internal/gateway"
 	"github.com/DIYgod/pinky/internal/screen"
 )
@@ -101,6 +103,7 @@ type tapIn struct {
 	X         *int `json:"x,omitempty" jsonschema:"With y, tap at a point in screen pixels instead of a ref, for things without one."`
 	Y         *int `json:"y,omitempty" jsonschema:"With x, tap at a point in screen pixels."`
 	LongPress bool `json:"long_press,omitempty" jsonschema:"Press and hold."`
+	Count     *int `json:"count,omitempty" jsonschema:"Tap this many times in quick succession, 1 to 3; default 1. 2 is a double tap (zoom in a map or photo, like a post, the iPhone's Type to Siri at the bottom of the screen), 3 a triple tap. The taps go out as one gesture and are judged and approved as one tap at that place. Not with long_press."`
 }
 
 type typeIn struct {
@@ -172,6 +175,7 @@ type batchStep struct {
 	X          *int       `json:"x,omitempty" jsonschema:"As in phone_tap and phone_pinch."`
 	Y          *int       `json:"y,omitempty" jsonschema:"As in phone_tap and phone_pinch."`
 	LongPress  bool       `json:"long_press,omitempty" jsonschema:"As in phone_tap."`
+	Count      *int       `json:"count,omitempty" jsonschema:"As in phone_tap."`
 	Text       string     `json:"text,omitempty" jsonschema:"As in phone_type; for wait_for, the text to wait for, as in phone_wait_for."`
 	Any        []string   `json:"any,omitempty" jsonschema:"For wait_for, as in phone_wait_for."`
 	Gone       bool       `json:"gone,omitempty" jsonschema:"For wait_for, as in phone_wait_for."`
@@ -416,6 +420,27 @@ func patchSettle(p map[string]*jsonschema.Schema) {
 	bounds(p["settle_ms"], 0, float64(gateway.MaxSettle.Milliseconds()))
 }
 
+// patchCount advertises phone_tap's count as a plain integer of 1 to
+// driver.MaxTapCount.
+func patchCount(p map[string]*jsonschema.Schema) {
+	nonNull(p, "count")
+	bounds(p["count"], 1, driver.MaxTapCount)
+}
+
+// countArg is a tap's count as the gateway takes it: 0 when not given.
+// Given, it is 1 to driver.MaxTapCount, as the schema says; the gateway
+// takes 0 for once, so a count of 0 is refused here.
+func countArg(n *int, out *int) *sdk.CallToolResult {
+	if n == nil {
+		return nil
+	}
+	if *n < 1 || *n > driver.MaxTapCount {
+		return render(&gateway.Result{Error: gateway.ErrInvalidArgument, Message: fmt.Sprintf("count must be between 1 and %d.", driver.MaxTapCount)})
+	}
+	*out = *n
+	return nil
+}
+
 // settleArg is settle_ms as the gateway takes it: nil when not given.
 func settleArg(ms *int) *time.Duration {
 	if ms == nil {
@@ -470,12 +495,15 @@ func (s *Server) addTools(srv *sdk.Server, remote bool) {
 		})
 
 	sdk.AddTool(srv, &sdk.Tool{Name: "phone_tap", Title: "Tap",
-		Description: "Tap an element by ref, or a point by x and y. Waits for the screen to settle and returns what changed. " +
+		Description: "Tap an element by ref, or a point by x and y; count: 2 or 3 double- or triple-taps it. Waits for the screen to settle and returns what changed. " +
 			"Taps the person's rules ask about wait for their approval (payments by default; they may also choose sends, orders, deletions and other commits): up to 45 s, then approval_pending with an approval_id to repeat the call with.",
-		InputSchema: schema[tapIn](func(p map[string]*jsonschema.Schema) { nonNull(p, "x", "y"); patchSettle(p) }), Annotations: acting},
+		InputSchema: schema[tapIn](func(p map[string]*jsonschema.Schema) { nonNull(p, "x", "y"); patchSettle(p); patchCount(p) }), Annotations: acting},
 		func(ctx context.Context, req *sdk.CallToolRequest, in tapIn) (*sdk.CallToolResult, any, error) {
 			a := gateway.Action{Tool: "tap", Ref: in.Ref, LongPress: in.LongPress, Settle: settleArg(in.SettleMS)}
 			if res := pointArg(in.X, in.Y, &a.Point); res != nil {
+				return res, nil, nil
+			}
+			if res := countArg(in.Count, &a.Count); res != nil {
 				return res, nil, nil
 			}
 			return render(s.session(req, remote).Act(ctx, in.call(ctx, req), a)), nil, nil
@@ -495,7 +523,8 @@ func (s *Server) addTools(srv *sdk.Server, remote bool) {
 		})
 
 	sdk.AddTool(srv, &sdk.Tool{Name: "phone_swipe", Title: "Swipe",
-		Description: "Swipe the screen in a direction (where the finger moves: up shows content below), inside an element (ref with direction), or from one point to another.",
+		Description: "Swipe the screen in a direction (where the finger moves: up shows content below), inside an element (ref with direction), or from one point to another. " +
+			"To go home or back, use phone_key home or back rather than a swipe from the screen's edge.",
 		InputSchema: schema[swipeIn](func(p map[string]*jsonschema.Schema) { patchSwipe(p); patchSettle(p) }), Annotations: acting},
 		func(ctx context.Context, req *sdk.CallToolRequest, in swipeIn) (*sdk.CallToolResult, any, error) {
 			a := gateway.Action{Tool: "swipe", Ref: in.Ref, Direction: strings.ToLower(strings.TrimSpace(in.Direction)),
@@ -581,6 +610,7 @@ func (s *Server) addTools(srv *sdk.Server, remote bool) {
 			patchDrag(item.Properties)
 			bounds(item.Properties["duration_ms"], 80, gateway.MaxDragMoveMS)
 			patchSettle(item.Properties)
+			patchCount(item.Properties)
 			nonNull(item.Properties, "x", "y", "any", "area")
 			enum(item.Properties["key"], gateway.KeyNames()...)
 			enum(item.Properties["role"], gateway.RoleNames()...)
@@ -605,6 +635,9 @@ func (s *Server) addTools(srv *sdk.Server, remote bool) {
 					Until: st.Until, MaxSwipes: st.MaxSwipes,
 					Any: st.Any, Gone: st.Gone, Area: st.Area.screen(), TimeoutMS: st.TimeoutMS}
 				if res := pointArg(st.X, st.Y, &a.Point); res != nil {
+					return res, nil, nil
+				}
+				if res := countArg(st.Count, &a.Count); res != nil {
 					return res, nil, nil
 				}
 				br.Steps = append(br.Steps, a)
@@ -733,7 +766,7 @@ func (s *Server) addTools(srv *sdk.Server, remote bool) {
 			"Pinky puts back everything a task changed when it ends, and reset puts it back sooner. These change the phone's settings: on a real phone they always ask the person " +
 			"(rule Phone settings; up to 45 s, then approval_pending with an approval_id to repeat the call with), on emulators and Simulators only when the person chose to approve more. " +
 			"Read-only and watch-only agents may only read. What a phone cannot do returns unsupported with why: location works on Android emulators, iOS Simulators and iPhones with Pinky on the iPhone, not on Android phones. " +
-			"An iPhone or iPad on CoreDevice moves the task to Pinky on the iPhone for a change, when it is installed; folding a foldable iPhone does not need it. " +
+			"An iPhone or iPad on CoreDevice moves the task to Pinky on the iPhone to change the appearance or the location, when it is installed; turning the screen and folding a foldable iPhone do not need it. " +
 			"A fold returns once the phone shows the screen of that posture; the person folding the phone afterwards wins over it.",
 		InputSchema: schema[deviceIn](func(p map[string]*jsonschema.Schema) {
 			enum(p["rotation"], "portrait", "landscape", "upside_down", "reverse_landscape", "auto")

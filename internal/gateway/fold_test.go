@@ -250,10 +250,66 @@ func TestSwitcherOfFoldable(t *testing.T) {
 	if switcherOf(&coreFolder{Device: nil}) == nil {
 		t.Fatal("no switcher")
 	}
-	if needsSwitcher([]switchSet{{name: driver.SwitchFold}}) {
+	if needsHelper(c, []switchSet{{name: driver.SwitchFold}}) {
 		t.Fatal("folding alone needs the helper")
 	}
-	if !needsSwitcher([]switchSet{{name: driver.SwitchFold}, {name: driver.SwitchRotation}}) {
+	if !needsHelper(c, []switchSet{{name: driver.SwitchFold}, {name: driver.SwitchRotation}}) {
 		t.Fatal("turning the screen does not need the helper")
+	}
+}
+
+// coreTurner is an iPhone over CoreDevice that turns its screen itself
+// (a driver.SwitchHaver) and may fold.
+type coreTurner struct {
+	coreFolder
+	turns    bool
+	foldable bool
+	rotation string
+}
+
+func (c *coreTurner) Foldable() bool { return c.foldable }
+func (c *coreTurner) HasSwitch(name string) bool {
+	return c.turns && name == driver.SwitchRotation
+}
+func (c *coreTurner) Switch(_ context.Context, name string) (string, error) {
+	return c.rotation, nil
+}
+func (c *coreTurner) SetSwitch(_ context.Context, name, v string) error {
+	c.rotation = v
+	return nil
+}
+
+func TestSwitcherOfSomeSwitches(t *testing.T) {
+	ctx := context.Background()
+	c := &coreTurner{rotation: driver.RotationPortrait}
+	if switcherOf(c) != nil || hasSwitch(c, driver.SwitchRotation) || featuresOf(c).Rotate {
+		t.Fatal("a phone that does not turn yet has a switch")
+	}
+	if !needsHelper(c, []switchSet{{name: driver.SwitchRotation}}) {
+		t.Fatal("turning a phone that does not turn itself needs no helper")
+	}
+	c.turns = true
+	sw := switcherOf(c)
+	if sw == nil || !hasSwitch(c, driver.SwitchRotation) || !featuresOf(c).Rotate {
+		t.Fatal("a phone that turns has no rotation")
+	}
+	if needsHelper(c, []switchSet{{name: driver.SwitchRotation}}) {
+		t.Fatal("turning the screen needs the helper")
+	}
+	if !needsHelper(c, []switchSet{{name: driver.SwitchRotation}, {name: driver.SwitchAppearance}}) {
+		t.Fatal("the appearance needs no helper")
+	}
+	if err := sw.SetSwitch(ctx, driver.SwitchRotation, driver.RotationLandscape); err != nil || c.rotation != driver.RotationLandscape {
+		t.Fatalf("set rotation: %v, %q", err, c.rotation)
+	}
+	if _, err := sw.Switch(ctx, driver.SwitchAppearance); !errors.Is(err, driver.ErrUnsupported) || !strings.Contains(err.Error(), "Pinky on the iPhone") {
+		t.Fatalf("appearance: %v", err)
+	}
+	if got := switchNames(sw); len(got) != len(driver.Switches) {
+		t.Fatalf("a phone that does not fold lists %q", got)
+	}
+	c.foldable = true
+	if got := switchNames(switcherOf(c)); got[len(got)-1] != driver.SwitchFold {
+		t.Fatalf("names %q", got)
 	}
 }

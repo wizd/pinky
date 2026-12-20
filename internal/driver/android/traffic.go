@@ -18,6 +18,7 @@ import (
 var (
 	_ driver.NetAddresser = (*Provider)(nil)
 	_ driver.ProxyRouter  = (*Provider)(nil)
+	_ driver.ProxyKeeper  = (*Provider)(nil)
 )
 
 // serial returns a connection to the phone, its cable's first.
@@ -84,12 +85,29 @@ func (p *Provider) RouteProxy(ctx context.Context, id string, port int) error {
 	if err != nil {
 		return err
 	}
-	tcp := "tcp:" + strconv.Itoa(port)
-	if err := p.cfg.Client.Reverse(ctx, s, tcp, tcp); err != nil {
-		return fmt.Errorf("android: %s: adb reverse: %w", id, wrapErr(err))
+	if err := p.reversePort(ctx, id, s, port); err != nil {
+		return err
 	}
 	if _, err := p.cfg.Client.Shell(ctx, s, "settings put global http_proxy "+pinkyProxy(port)); err != nil {
 		return fmt.Errorf("android: %s: set the proxy: %w", id, wrapErr(err))
+	}
+	return nil
+}
+
+// KeepProxy sets the reverse port of RouteProxy again: adb drops it with
+// the connection it was made over.
+func (p *Provider) KeepProxy(ctx context.Context, id string, port int) error {
+	s, err := p.serial(ctx, id)
+	if err != nil {
+		return err
+	}
+	return p.reversePort(ctx, id, s, port)
+}
+
+func (p *Provider) reversePort(ctx context.Context, id, serial string, port int) error {
+	tcp := "tcp:" + strconv.Itoa(port)
+	if err := p.cfg.Client.Reverse(ctx, serial, tcp, tcp); err != nil {
+		return fmt.Errorf("android: %s: adb reverse: %w", id, wrapErr(err))
 	}
 	return nil
 }

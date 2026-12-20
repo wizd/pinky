@@ -173,7 +173,7 @@ note: "<the person's note>"
 | Status | Meaning |
 | --- | --- |
 | `settled` | The call ran and the screen stopped changing; or settling hit its limit, 3 s or the action's `settle_ms` (`settle: timeout`); or, after a tap or typing on an iPhone over CoreDevice, the screen changes all the time, as a video does (`settle: live`, see [`settle_ms`](#common-arguments)) |
-| `uncertain` | The action may have happened (the driver failed mid-action, the phone dropped, or the phone answered too slowly to read the screen after it within the call's 45 s). Observe before anything else |
+| `uncertain` | The action may have happened (the driver failed mid-action, the phone dropped, or the phone answered too slowly to read the screen after it within the call's 45 s), or a tap in an app brought another app to the front, which a notification that came over the target just before the touch can do, or on an iPhone the status bar's ◀ link back to the app that opened this one, at the top left; the message names both apps. Observe before anything else |
 | `blocked_by_policy` | A rule denied the action; `rule` names it (`credentials` for password and code fields, `Read-only`, `Finance apps`, …) |
 | `approval_denied` | The person said no, or nobody answered in time; `note` may say why |
 | `approval_pending` | The call blocked for 45 s; repeat it with `approval_id` |
@@ -253,7 +253,7 @@ An agent that ends each task with `phone_release` before it starts the next neve
 An iPhone on iOS 27 that the person left on Automatic in Settings › Phones runs over CoreDevice, which streams its screen, and some apps refuse to run while the screen is shared. When the phone has Pinky on the iPhone (WebDriverAgent) too, a task can use the helper instead, without the person changing the setting:
 
 - `connection: "helper"` moves the task to the helper; `connection: "coredevice"` moves it back, and so does connecting again for the same task with it.
-- Pinky moves the task by itself when a call needs what only the helper does: `phone_device` changing a switch (the call goes on there) and `phone_pinch` (the call returns `stale` with the screen read there; pinch again). A task that changed a switch through the helper stays there until it ends, so the change is put back; `connection: "coredevice"` then says so, until `phone_device` puts the switches back with `reset`.
+- Pinky moves the task by itself when a call needs what only the helper does: `phone_device` changing the appearance or the location (the call goes on there) and `phone_pinch` (the call returns `stale` with the screen read there; pinch again). A task that changed a switch through the helper stays there until it ends, so the change is put back; `connection: "coredevice"` then says so, until `phone_device` puts the switches back with `reset`.
 - Pinky moves the task by itself when `phone_launch` opens an app known to refuse screen sharing: DBS digibank and China Merchants Bank (招商银行). Pinky judges the app the launch opens, so its name, its iOS bundle id (`com.cmbchina.MPBBank`) and its Android package (`cmb.pb`) all count. The system Camera moves it too (`com.apple.camera`, "Camera", 「相机」): iOS keeps the camera from apps while the screen is shared, so it shows black over CoreDevice, and on iOS 27 an app using the camera stops CoreDevice's stream. For launches the move happens only once the launch may run: after the person allowed the app (the banks are finance apps, which ask) and the rules let it through. A launch that is refused, or still waits for the person, leaves the connection as it was. Naming such an app in `apps` moves nothing by itself.
 - For in-app scanning and photos, pass `connection: "helper"` up front, especially for unlabeled controls. On Automatic, Pinky also recognizes task phrases such as “scan a QR code” and “扫码” and allowed taps on controls such as “扫一扫” or “Take photo”. A tap that switches connections returns `stale` without tapping. Check the fresh screen before trying again. When the helper is unavailable on CoreDevice, a recognized camera tap or Camera launch returns `unsupported`. For manual use the person can pause the connection, which ends the task and releases the camera.
 - Nothing moves while the person is in control of the phone, the phone is locked, an approval is open on it, or the agent may only watch: a move would cut the person's session. `connection` then changes nothing, and the message says why; connect again with it once that is over.
@@ -298,6 +298,9 @@ When another app is in front than on the screen the agent last received, and not
 | `ref` | integer | The element to tap |
 | `x`, `y` | integers | A point instead of a ref (both or neither) |
 | `long_press` | boolean | Press and hold |
+| `count` | integer, 1–3 | Tap this many times in quick succession, as one gesture: 2 double-taps, 3 triple-taps. Default 1. Not with `long_press` |
+
+A `count` of 2 or 3 is judged and approved as one tap at that place: the policy and the person see the same elements as for a single tap, an approval that names the action names the count ("Double-tap at 540,1200?"; a rule's own title, "Pay: …?", stays as it is), and an approval given for a single tap does not cover a double tap there. Each tap is held about 60 ms, with about 100 ms between them. A phone that cannot tap that fast returns `unsupported`. In `phone_batch`, a `tap` step takes `count` too.
 
 The policy checks every element under the finger, not only the smallest: tapping a price label inside a Pay button counts as tapping Pay.
 
@@ -328,6 +331,8 @@ Pinky reads the field back after typing. Text that reads otherwise, or that went
 | `ref` | integer | Swipe inside this element (with `direction`) |
 | `from`, `to` | `{x, y}` | Exact points instead of a direction |
 | `duration_ms` | 80–1200 | Default 300 |
+
+A swipe that starts near an edge of the screen and moves away from it is a system gesture: on an iPhone it is sent fast and, from the left, right or bottom edge, starts on the edge itself. To go home or back, `phone_key` `home` and `back` are surer than such a swipe.
 
 ### phone_pinch
 
@@ -615,22 +620,22 @@ The switches developers flip to test an app: the screen's rotation, light or dar
 | `intent` | string | One sentence on why, shown on the approval panel |
 | `approval_id` | string | From `approval_pending`: repeat the same call with it |
 
-The result has one line per switch, after the screen's changes: `rotation: landscape (was portrait)`, `appearance: dark`, `location: none`, or `location: unsupported · <why>`. A read starts with the phone: `phone: iPhone 13 mini · iOS 27.0.1`, `battery: 64%, charging` (`plugged in, not charging` when it is on power but holds its charge; Android adds the temperature, `31 °C`), `storage: 87.7 GB free of 128 GB` (free as the phone's Settings count it, the capacity it is sold with). A part the phone does not report is left out: an Android emulator reports no battery, and an iOS Simulator neither battery nor storage. The battery is read at most once a minute and the storage every ten minutes, so a read may give a value up to that old. An iPhone without the helper answers a read with the phone and a message that it has no switches, instead of `unsupported`. Several switches in one call are read first, so one the phone lacks fails the call before anything changes, then set in the order rotation, appearance, location.
+The result has one line per switch, after the screen's changes: `rotation: landscape (was portrait)`, `appearance: dark`, `location: none`, or `location: unsupported · <why>`. A read starts with the phone: `phone: iPhone 13 mini · iOS 27.0.1`, `battery: 64%, charging` (`plugged in, not charging` when it is on power but holds its charge; Android adds the temperature, `31 °C`), `storage: 87.7 GB free of 128 GB` (free as the phone's Settings count it, the capacity it is sold with). A part the phone does not report is left out: an Android emulator reports no battery, and an iOS Simulator neither battery nor storage. The battery is read at most once a minute and the storage every ten minutes, so a read may give a value up to that old. An iPhone with no switch Pinky can set without the helper (below iOS 27) answers a read with the phone and a message that it has no switches, instead of `unsupported`. Several switches in one call are read first, so one the phone lacks fails the call before anything changes, then set in the order rotation, appearance, location.
 
 - **Asking.** On a real phone a change asks the person (rule `Phone settings`; up to 45 s, then `approval_pending`), with Allow once, Allow for this task, which covers the task's later changes and language launches, and Always allow, which covers them for that agent on that phone in later tasks too, until the person takes it back in Settings › Safety (not while every action asks). The changes are still put back when each task ends. On an emulator or a Simulator it asks only when the person chose to approve more than payments in Settings › Safety. Read-only agents get `scope_denied`, read-only mode `blocked_by_policy` (rule `Read-only`). `reset` never asks.
 - **Putting back.** When the task ends, however it ends (released, stopped, the session gone), Pinky puts back every change, the last made first, as steps after "Finished" in history: "Put the appearance back to light", "Stopped the simulated location". A switch the person changed meanwhile stays as they set it ("Left the appearance as the person set it"), and a phone offline at the end keeps the change ("Could not put …").
 - **Each change is a step** in history: "Set the screen's rotation to landscape", "Set the location to 35.6812, 139.7671", "Set the fold to half open".
 - **Fold** (a foldable iPhone, such as the iPhone Duo, on iOS 27) returns once the phone shows the screen of that posture, so the screen in the result is the new one; the line reads `fold: closed (was open)`. Only a phone that folds lists it. It needs no Pinky on the iPhone, and the person folding the phone afterwards wins over it: the end of the task leaves their fold alone.
 - **Rotation** turns what the app in front allows: an app that only runs upright stays upright, though the phone counts as turned and is turned back. On iOS 27 an iPhone may stay as it was instead, and the call fails with "the app in front does not turn landscape, so the phone stayed portrait". An iPhone's screen never turns upside down: the call sets the device so, but the screen stays as it was.
-- **iPhones and iPads over CoreDevice** (iOS 27, left on Automatic) have no switches but a foldable's fold. A change of another moves the task to Pinky on the iPhone (WebDriverAgent) first, when it is installed, and goes on there (see [Task connection](#task-connection)); reading the switches moves nothing. The task then stays on the helper until it ends, so its changes are put back there.
+- **iPhones and iPads over CoreDevice** (iOS 27, left on Automatic) have the rotation and a foldable's fold, and no other switch. A change of another moves the task to Pinky on the iPhone (WebDriverAgent) first, when it is installed, and goes on there (see [Task connection](#task-connection)); reading the switches moves nothing. The task then stays on the helper until it ends, so its changes are put back there.
 
 | | Rotation | Appearance | Location | Fold |
 | --- | --- | --- | --- | --- |
 | Android emulator | yes | yes | yes, through the emulator's console; it cannot stop a simulated location, so one set on an emulator that had none stays | not listed |
 | Android phone | yes | yes | `unsupported` | not listed |
 | iOS Simulator, iPhone with Pinky on the iPhone (WebDriverAgent) | yes, but not `auto` | yes | yes | a foldable iPhone on iOS 27: yes; a Simulator: not listed |
-| iPhone or iPad over CoreDevice, the helper installed | moves the task to the helper | moves the task to the helper | moves the task to the helper | a foldable iPhone: yes, without the helper |
-| iPhone without the helper | `unsupported` | `unsupported` | `unsupported` | a foldable iPhone: yes |
+| iPhone or iPad over CoreDevice (iOS 27) | yes, without the helper, but not `auto` | moves the task to the helper when it is installed, else `unsupported` | the same | a foldable iPhone: yes, without the helper |
+| iPhone below iOS 27 without the helper | `unsupported` | `unsupported` | `unsupported` | not listed |
 
 ### phone_request_approval
 

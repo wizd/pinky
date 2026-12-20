@@ -148,6 +148,13 @@ func TestReadIOSApp(t *testing.T) {
 	if a.BundleID != "com.example.sim" || a.Name != "Sim" || !a.ForSimulator() || a.Profile != nil {
 		t.Errorf("app %+v", a)
 	}
+	a, err = ReadIOSApp(app + string(filepath.Separator))
+	if err != nil {
+		t.Fatalf("ReadIOSApp with trailing slash failed: %v", err)
+	}
+	if a.BundleID != "com.example.sim" || a.BundleFolder != "Sim.app" {
+		t.Errorf("app with trailing slash %+v", a)
+	}
 
 	two := filepath.Join(dir, "two.ipa")
 	writeZip(t, two, map[string]string{"Payload/A.app/Info.plist": info, "Payload/B.app/Info.plist": info})
@@ -283,5 +290,41 @@ func TestReadIOSAppDeepInfo(t *testing.T) {
 	os.WriteFile(filepath.Join(app, "Info.plist"), []byte(deep), 0o644)
 	if _, err := ReadIOSApp(app); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Errorf("app: %v", err)
+	}
+}
+
+func TestXMLElemAttrNamespace(t *testing.T) {
+	toolsNS := "http://schemas.android.com/tools"
+
+	// Non-android namespace must not match when an android attribute id is requested.
+	onlyTools := xmlElem{
+		attrs: []xmlAttr{{ns: toolsNS, name: "label", raw: "wrong"}},
+	}
+	if a, ok := onlyTools.attr("label", attrLabel); ok {
+		t.Fatalf("matched non-android namespace attr: %+v", a)
+	}
+
+	// tools:label before android:label (both resID == 0) must still return android:label.
+	both := xmlElem{
+		attrs: []xmlAttr{
+			{ns: toolsNS, name: "label", raw: "wrong"},
+			{ns: androidNS, name: "label", raw: "right"},
+		},
+	}
+	got, ok := both.attr("label", attrLabel)
+	if !ok || got.raw != "right" {
+		t.Fatalf("attr(label, attrLabel) = (%+v, %v), want raw=\"right\"", got, ok)
+	}
+
+	// id == 0 must match only the un-namespaced attribute.
+	unns := xmlElem{
+		attrs: []xmlAttr{
+			{ns: toolsNS, name: "package", raw: "wrong"},
+			{ns: "", name: "package", raw: "com.example.app"},
+		},
+	}
+	gotPkg, ok := unns.attr("package", 0)
+	if !ok || gotPkg.raw != "com.example.app" {
+		t.Fatalf("attr(package, 0) = (%+v, %v), want raw=\"com.example.app\"", gotPkg, ok)
 	}
 }

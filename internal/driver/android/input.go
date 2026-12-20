@@ -160,11 +160,14 @@ func (d *Device) Tap(ctx context.Context, p screen.Point, opt driver.TapOptions)
 	if err := d.acting(ctx); err != nil {
 		return err
 	}
+	if opt.LongPress && opt.Taps() > 1 {
+		return errors.New("android: a long press taps once")
+	}
 	hold := tapHold
 	if opt.LongPress {
 		hold = d.longPressHold(ctx)
 	}
-	err := d.withInput(ctx, true, func(l *live) error { return l.tap(ctx, p, hold) })
+	err := d.withInput(ctx, true, func(l *live) error { return l.taps(ctx, p, hold, opt.Taps()) })
 	if err == nil {
 		d.markAwake()
 		d.stateMu.Lock()
@@ -394,6 +397,27 @@ func (l *live) mapErr(err error) error {
 		return l.failure()
 	}
 	return err
+}
+
+// taps taps p n times, driver.MultiTapGap apart, as one double or triple
+// tap when n is more than 1: within one input of the session, so nothing
+// else comes between the taps. A multi-tap holds each tap
+// driver.MultiTapHold.
+func (l *live) taps(ctx context.Context, p screen.Point, hold time.Duration, n int) error {
+	if n <= 1 {
+		return l.tap(ctx, p, hold)
+	}
+	for i := range n {
+		if i > 0 {
+			if err := sleepCtx(ctx, driver.MultiTapGap); err != nil {
+				return err
+			}
+		}
+		if err := l.tap(ctx, p, driver.MultiTapHold); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (l *live) tap(ctx context.Context, p screen.Point, hold time.Duration) error {

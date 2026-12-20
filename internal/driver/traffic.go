@@ -31,3 +31,13 @@ type ProxyRouter interface {
 	// removes the reverse port.
 	UnrouteProxy(ctx context.Context, id string, port int, prev string) error
 }
+
+// ProxyKeeper is a ProxyRouter whose route does not survive the phone's
+// connection: adb forgets its reverse ports when the connection drops, and
+// a phone that moves from its cable to Wi-Fi has none there.
+type ProxyKeeper interface {
+	// KeepProxy has the phone's port reach the computer's port again,
+	// over the connection the phone has now, and leaves the phone's HTTP
+	// proxy setting alone. It does nothing when the port still does.
+	KeepProxy(ctx context.Context, id string, port int) error
+}

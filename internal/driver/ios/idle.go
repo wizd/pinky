@@ -36,6 +36,13 @@ type watchedStream struct {
 	once sync.Once
 }
 
+// ScreenSize returns the display dimensions Touch uses, before CoreDevice
+// pads the video frame.
+func (w *watchedStream) ScreenSize() (int, int) {
+	s := w.d.display()
+	return s.Width, s.Height
+}
+
 func (w *watchedStream) Close() error {
 	w.once.Do(func() { w.d.unwatch() })
 	return w.mediaStream.Close()

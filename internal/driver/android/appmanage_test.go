@@ -98,8 +98,8 @@ func TestInstallPackageAndroid(t *testing.T) {
 	if err := d.InstallPackage(ctx, []string{testAPK}); err != nil {
 		t.Fatal(err)
 	}
-	if len(pm.ran) != 2 || !strings.HasPrefix(pm.ran[0], "pm install -r -t --user current /data/local/tmp/pinky-app-") ||
-		!strings.HasPrefix(pm.ran[1], "rm -f /data/local/tmp/pinky-app-") || len(pm.pushed) != 1 {
+	if len(pm.ran) != 3 || pm.ran[0] != staleAPKs || !strings.HasPrefix(pm.ran[1], "pm install -r -t --user current /data/local/tmp/pinky-app-") ||
+		!strings.HasPrefix(pm.ran[2], "rm -f /data/local/tmp/pinky-app-") || len(pm.pushed) != 1 {
 		t.Fatalf("ran %q, pushed %v", pm.ran, pm.pushed)
 	}
 	if !d.appsAt.IsZero() {
@@ -116,7 +116,7 @@ func TestInstallPackageAndroid(t *testing.T) {
 	if err := d.InstallPackage(ctx, []string{testAPK, testAPKSplit}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"pm install-create -r -t --user current -S ", "pm install-write -S ", "pm install-write -S ", "pm install-commit 1234", "rm -f "}
+	want := []string{staleAPKs, "pm install-create -r -t --user current -S ", "pm install-write -S ", "pm install-write -S ", "pm install-commit 1234", "rm -f "}
 	if len(pm.ran) != len(want) {
 		t.Fatalf("ran %q", pm.ran)
 	}
@@ -125,8 +125,8 @@ func TestInstallPackageAndroid(t *testing.T) {
 			t.Fatalf("ran %q", pm.ran)
 		}
 	}
-	if !strings.Contains(pm.ran[1], " 1234 0.apk /data/local/tmp/pinky-app-") || !strings.Contains(pm.ran[2], " 1234 1.apk ") {
-		t.Fatalf("writes %q", pm.ran[1:3])
+	if !strings.Contains(pm.ran[2], " 1234 0.apk /data/local/tmp/pinky-app-") || !strings.Contains(pm.ran[3], " 1234 1.apk ") {
+		t.Fatalf("writes %q", pm.ran[2:4])
 	}
 
 	// A failed write abandons the session.

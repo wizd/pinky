@@ -78,30 +78,29 @@ func (c *converter) convert(p driver.Packet) (cfg *DecoderConfig, chunk []byte, 
 			out.Write(nal)
 		}
 	}
+	if len(ps[0]) > 0 {
+		c.vps = ps[0]
+	}
 	if len(ps[1]) > 0 {
-		if len(ps[0]) > 0 || c.codec != driver.HEVC {
-			c.vps = ps[0]
-		}
 		c.sps = ps[1]
-		if len(ps[2]) > 0 {
-			c.pps = ps[2]
-		}
-		key := joinNALs(c.vps, c.sps, c.pps)
-		if !bytes.Equal(key, c.key) {
-			d, err := c.config()
-			if err != nil {
-				return nil, nil, err
-			}
-			c.key, cfg = key, d
-		}
-	} else if len(ps[2]) > 0 && len(c.sps) > 0 {
+	}
+	if len(ps[2]) > 0 {
 		c.pps = ps[2]
-		if key := joinNALs(c.vps, c.sps, c.pps); !bytes.Equal(key, c.key) {
-			d, err := c.config()
-			if err != nil {
+	}
+	if len(ps[0]) > 0 || len(ps[1]) > 0 || len(ps[2]) > 0 {
+		if len(c.sps) > 0 && len(c.pps) > 0 && (c.codec != driver.HEVC || len(c.vps) > 0) {
+			key := joinNALs(c.vps, c.sps, c.pps)
+			if !bytes.Equal(key, c.key) {
+				d, err := c.config()
+				if err != nil {
+					return nil, nil, err
+				}
+				c.key, cfg = key, d
+			}
+		} else if out.Len() > 0 {
+			if _, err := c.config(); err != nil {
 				return nil, nil, err
 			}
-			c.key, cfg = key, d
 		}
 	}
 	if out.Len() == 0 {

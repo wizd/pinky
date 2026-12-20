@@ -2,6 +2,7 @@ package agents
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -233,7 +234,33 @@ func compareNodeVersions(a, b string) int {
 	case bpre == "":
 		return -1
 	}
-	return strings.Compare(apre, bpre)
+	return comparePrerelease(apre, bpre)
+}
+
+// comparePrerelease compares two prereleases the way semver does: part by
+// part, numbers by value (rc.10 is newer than rc.9) and below words, and a
+// prerelease that runs out first is older (rc below rc.1).
+func comparePrerelease(a, b string) int {
+	ap, bp := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range min(len(ap), len(bp)) {
+		an, aerr := strconv.ParseUint(ap[i], 10, 64)
+		bn, berr := strconv.ParseUint(bp[i], 10, 64)
+		var c int
+		switch {
+		case aerr == nil && berr == nil:
+			c = cmp.Compare(an, bn)
+		case aerr == nil:
+			c = -1
+		case berr == nil:
+			c = 1
+		default:
+			c = strings.Compare(ap[i], bp[i])
+		}
+		if c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(len(ap), len(bp))
 }
 
 func unique(dirs []string) []string {

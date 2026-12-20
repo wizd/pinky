@@ -121,6 +121,9 @@ func TestCompareNodeVersions(t *testing.T) {
 		{"v18.20.4", "v8.17.0"},
 		{"v22", "v20.18.0"},
 		{"v22.0.0", "v22.0.0-rc.1"},
+		{"v22.0.0-rc.10", "v22.0.0-rc.9"},
+		{"v22.0.0-rc.1", "v22.0.0-rc"},
+		{"v22.0.0-rc.1", "v22.0.0-beta.2"},
 		{"v8.17.0", "lts"},
 	} {
 		if got := compareNodeVersions(tc.newer, tc.older); got <= 0 {

@@ -107,6 +107,8 @@ Pinky's own setting (`127.0.0.1:<port>`, `localhost` or `::1`) is never saved as
 
 The setting goes back when the task ends, when the switch goes off, when the phone is removed, when Pinky stops, and at Pinky's next start (a crash), in each case only if the phone's setting is still `127.0.0.1:<port>`: a person who changed it meanwhile keeps their change. An empty previous value is restored as `:0`, which Android reads as no proxy. A restore that fails (the phone is unplugged) stays in the database and is tried again every pass until it works. Only one Android phone is routed at a time, since the port on the computer's loopback is shared; a second waits ("Another phone is routed over its cable").
 
+adb forgets a reverse port with the connection it was made over, so one that drops for a moment, or a phone that moves from its cable to Wi-Fi in a task, would leave the phone's proxy pointing at nothing. Every pass (10 s), and as soon as the phone opens again, Pinky sets the port of a routed phone again over the connection it has now (`driver.ProxyKeeper`); the phone's proxy setting is not touched, so a person's change in the task stays.
+
 While the phone is routed, its web goes through the cable. When the cable comes out or Pinky crashes or quits mid-task, the phone keeps `127.0.0.1:9277` (or the other port the route took), which then reaches nothing: it has no web until it is plugged into a running Pinky again, which puts the setting back. The switch's description says so, with the way to clear it from any computer with adb: `adb shell settings put global http_proxy :0`.
 
 ### iPhone without a Wi-Fi proxy (design only)

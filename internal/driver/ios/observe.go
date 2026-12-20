@@ -201,11 +201,17 @@ func (d *Device) noteRead(ctx context.Context, total time.Duration, st ObserveSt
 	var stuck *axStuckError
 	if errors.As(err, &stuck) {
 		args = append(args, "stuck_for", stuck.For.Round(time.Second))
+		if stuck.Wait > 0 {
+			args = append(args, "paced", stuck.Wait.Round(time.Second))
+		}
 		err = stuck.Cause
 	}
 	var silent *axSilentError
 	if errors.As(err, &silent) {
 		args = append(args, "silent_reads", silent.Reads)
+		if silent.Wait > 0 {
+			args = append(args, "paced", silent.Wait.Round(time.Second))
+		}
 		err = silent.Cause
 	}
 	logged := map[string]bool{}
@@ -275,6 +281,12 @@ func (d *Device) observeWithStats(ctx context.Context, opt driver.ObserveOptions
 		// On the phone itself the inspector is out of reach (it goes
 		// through lockdown over usbmuxd): say what remoteAXService said.
 		return nil, st, fmt.Errorf("reading the screen: %w", err)
+	}
+	// While the daemon does not answer, ask it at most every stuckRetry
+	// (axstuck.go).
+	if p, ok := d.stuck.paced(time.Now()); ok && lerr == nil {
+		st.Source = "paced"
+		return nil, st, d.pacedError(p)
 	}
 	s, st, err = d.observeInspector(ctx, opt, st)
 	// The daemon may be stuck, which only restarting the iPhone mends

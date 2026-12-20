@@ -96,6 +96,7 @@ type muxState struct {
 	pairFn     func(udid string) (netmux.PairInfo, error)
 	probeFn    func(ctx context.Context, addr netip.Addr) bool
 	identifyFn func(ctx context.Context, addr netip.Addr) (string, bool)
+	verifyFn   func(ctx context.Context, addr netip.Addr, udid string) bool
 	localFn    func() []netip.Addr // this computer's addresses
 	dir        string              // where the socket goes instead of a new folder
 	pairs      string              // where the pair records are instead of netmux.LockdownDir
@@ -171,6 +172,9 @@ func (p *Provider) findLocked(udids func() []string, accept func(netip.Addr) boo
 	}
 	if m.identifyFn != nil {
 		f.IdentifyFn = m.identifyFn
+	}
+	if m.verifyFn != nil {
+		f.VerifyFn = m.verifyFn
 	}
 	if m.pairFn != nil {
 		f.PairFn = m.pairFn

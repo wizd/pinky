@@ -263,6 +263,26 @@ func TestCacheFlush(t *testing.T) {
 	}
 }
 
+func TestCacheFlushDualStack(t *testing.T) {
+	c := newCache()
+	now := time.Now()
+	types := []string{connectType}
+	addMsg(t, c, now, types, miResponse(t, 120))
+	addMsg(t, c, now.Add(5*time.Second), types, response(t, nil, []rr{
+		{name: "Android_X32DXQ4S.local.", typ: dnsmessage.TypeAAAA, ttl: 120, flush: true, data: "2001:db8::20"},
+		{name: "Android_X32DXQ4S.local.", typ: dnsmessage.TypeA, ttl: 120, flush: true, data: "192.168.5.200"},
+	}))
+	s := c.services(now.Add(5*time.Second), types)
+	if len(s) != 1 || s[0].Addr() != "192.168.5.200:38161" {
+		t.Fatalf("services = %v, want Addr 192.168.5.200:38161", s)
+	}
+	for _, a := range s[0].Addrs {
+		if a.String() == "192.168.5.137" || a.String() == "2001:db8::10" {
+			t.Errorf("stale address stayed after dual-stack cache-flush: %v", s[0].Addrs)
+		}
+	}
+}
+
 func TestQueryQuestions(t *testing.T) {
 	msg, err := query([]string{connectType}, []string{"adb-x._adb-tls-connect._tcp.local."}, []string{"phone.local."}, true)
 	if err != nil {

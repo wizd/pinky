@@ -95,7 +95,7 @@ func featuresOf(dev driver.Device) Features {
 	_, f.Files = dev.(driver.Files)
 	_, f.Companion = dev.(driver.CompanionInstaller)
 	_, f.Pinch = dev.(driver.MultiToucher)
-	_, f.Rotate = dev.(driver.Switcher)
+	f.Rotate = hasSwitch(dev, driver.SwitchRotation)
 	return f
 }
 
@@ -111,6 +111,11 @@ func (g *Gateway) statusLocked(d *device, open []approval.Info) (DeviceStatus, s
 		}
 		if d.opening && d.info.State == driver.StateOnline {
 			return DeviceConnecting, connectingLine(d)
+		}
+		if newLocked(d) {
+			// New while adding new phones automatically is off: the
+			// person chooses Use or Ignore (newphones.go).
+			return DeviceNeedsSetup, "New phone"
 		}
 		if foundLocked(d) {
 			// Found on Wi-Fi: the person says whether it is theirs (wifi.go).
@@ -714,9 +719,17 @@ func (g *Gateway) Touch(deviceID string, a driver.TouchAction, p screen.Point) e
 	return dev.Swipe(ctx, start.from, p, held)
 }
 
-// Key implements API.
+// Key implements API. Home on a locked phone a task holds only wakes it
+// (wakeKey); every other key, and Home on an unlocked phone, takes over.
 func (g *Gateway) Key(deviceID string, k driver.Key) error {
-	_, dev, err := g.personInput(deviceID)
+	var dev driver.Device
+	var err error
+	if k == driver.KeyHome {
+		dev, err = g.wakeKey(deviceID)
+	}
+	if dev == nil && err == nil {
+		_, dev, err = g.personInput(deviceID)
+	}
 	if err != nil {
 		return err
 	}
@@ -747,6 +760,42 @@ func (g *Gateway) PersonTouched(deviceID string) error {
 	}
 	g.takeOver(d, true)
 	return nil
+}
+
+// wakeKey returns the phone's driver when Home pressed on the mirror only
+// wakes a locked phone that an agent's task holds on its own screen, and
+// nil, with no error, when the press is the person's input like any other
+// (personInput). A task cannot act on a locked phone, and the person
+// presses Home to light its lock screen so they, or the face it sees,
+// can unlock it: the press changes nothing the agent works on, so it does
+// not pause the agent, whose next action got user_took_over while
+// phone_observe saw nothing amiss (GitHub issue #379). The cached lock
+// state may be seconds old, so the phone is asked again: Home on a phone
+// unlocked meanwhile leaves the app in front and takes over as before.
+func (g *Gateway) wakeKey(deviceID string) (driver.Device, error) {
+	d, err := g.device(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	g.mu.Lock()
+	l, dev := d.lease, d.dev
+	maybe := l != nil && l.bg == nil && !d.person && d.locked && dev != nil
+	g.mu.Unlock()
+	if !maybe {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(g.ctx, freshLockTimeout)
+	defer cancel()
+	if locked, known := g.lockedNow(ctx, dev); !known || !locked {
+		return nil, nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if d.lease != l || d.dev != dev || d.person || !d.locked {
+		return nil, nil // it changed while the phone answered
+	}
+	g.inputLocked(d) // the lock screen lights up
+	return dev, nil
 }
 
 // personInput takes over for the person and returns the driver.

@@ -146,6 +146,12 @@ func parseInstalledVersion(out, pkg string) string {
 	return "installed"
 }
 
+// staleAPKs removes the APK copies earlier installs left in
+// /data/local/tmp when the phone went offline before they could delete
+// them: each is as big as its app. Only copies over an hour old go, so an
+// install running now keeps its own.
+const staleAPKs = `find /data/local/tmp -maxdepth 1 \( -name 'pinky-app-*.apk' -o -name 'pinky-companion-*.apk' \) -mmin +60 -delete 2>/dev/null`
+
 // InstallPackage implements driver.AppManager. The APKs go to
 // /data/local/tmp and the package manager installs them for the phone's
 // current user, the one its screen and background displays run as:
@@ -158,6 +164,7 @@ func (d *Device) InstallPackage(ctx context.Context, paths []string) error {
 		return err
 	}
 	sh := d.pkgShell()
+	_, _, _ = sh.run(ctx, staleAPKs)
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	tag := hex.EncodeToString(b[:])

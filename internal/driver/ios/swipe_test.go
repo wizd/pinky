@@ -87,3 +87,41 @@ func TestEdgeSwipeFlings(t *testing.T) {
 		t.Error("an edge swipe on a screen of unknown size")
 	}
 }
+
+// TestEdgeSwipeStartsOnTheEdge: GitHub issue #380. On an iPhone 11
+// (828x1792) swipes from (414,1790) up and from (1,900) or (5,900) right
+// scrolled the app instead of going home or back, while Back and Home's
+// swipe, which start on the edge's last row or column, work. An edge swipe
+// now starts there too; one from the top keeps its start, which opened the
+// Notification Center as given.
+func TestEdgeSwipeStartsOnTheEdge(t *testing.T) {
+	const w, h = 828, 1792
+	for _, c := range []struct {
+		name          string
+		from, to, out screen.Point
+	}{
+		{"home from the bottom", screen.Point{X: 414, Y: 1790}, screen.Point{X: 414, Y: 400}, screen.Point{X: 414, Y: h - 1}},
+		{"home from the last row", screen.Point{X: 414, Y: h - 1}, screen.Point{X: 414, Y: 400}, screen.Point{X: 414, Y: h - 1}},
+		{"back from x 1", screen.Point{X: 1, Y: 900}, screen.Point{X: 420, Y: 900}, screen.Point{X: 0, Y: 900}},
+		{"back from x 5", screen.Point{X: 5, Y: 900}, screen.Point{X: 420, Y: 900}, screen.Point{X: 0, Y: 900}},
+		{"from the right", screen.Point{X: w - 4, Y: 900}, screen.Point{X: 300, Y: 900}, screen.Point{X: w - 1, Y: 900}},
+		{"notifications from the top", screen.Point{X: 100, Y: 5}, screen.Point{X: 100, Y: 800}, screen.Point{X: 100, Y: 5}},
+		{"up from the bottom-left corner", screen.Point{X: 3, Y: 1789}, screen.Point{X: 60, Y: 400}, screen.Point{X: 3, Y: h - 1}},
+		{"right from the bottom-left corner", screen.Point{X: 3, Y: 1789}, screen.Point{X: 600, Y: 1700}, screen.Point{X: 0, Y: 1789}},
+	} {
+		for _, dur := range []time.Duration{250 * time.Millisecond, time.Second} {
+			steps := swipeSteps(c.from, c.to, dur, w, h)
+			if steps[0].P != c.out {
+				t.Errorf("%s, %v: starts at %v, want %v", c.name, dur, steps[0].P, c.out)
+			}
+			if last := steps[len(steps)-1].P; last != c.to {
+				t.Errorf("%s, %v: ends at %v, want %v", c.name, dur, last, c.to)
+			}
+		}
+	}
+	// A swipe that is no system gesture starts where it was asked to.
+	from := screen.Point{X: 5, Y: 900}
+	if got := swipeSteps(from, screen.Point{X: 5, Y: 300}, 300*time.Millisecond, w, h)[0].P; got != from {
+		t.Errorf("a swipe up along the left edge starts at %v, want %v", got, from)
+	}
+}

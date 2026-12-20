@@ -532,6 +532,9 @@ func (b *Background) Tap(ctx context.Context, p screen.Point, opt driver.TapOpti
 	if err := b.ready(ctx); err != nil {
 		return err
 	}
+	if opt.LongPress && opt.Taps() > 1 {
+		return errors.New("android: a long press taps once")
+	}
 	hold := tapHold
 	if opt.LongPress {
 		hold = b.d.longPressHold(ctx)
@@ -541,9 +544,9 @@ func (b *Background) Tap(ctx context.Context, p screen.Point, opt driver.TapOpti
 		return err
 	}
 	if c != nil {
-		err = b.gestureVia(ctx, c, companion.Stroke{Points: []screen.Point{p}, Duration: hold})
+		err = b.gestureVia(ctx, c, companion.TapStrokes(p, hold, opt.Taps(), driver.MultiTapHold, driver.MultiTapGap)...)
 	} else {
-		err = b.l.input(func() error { return b.l.tap(ctx, p, hold) })
+		err = b.l.input(func() error { return b.l.taps(ctx, p, hold, opt.Taps()) })
 	}
 	if err == nil {
 		b.mu.Lock()

@@ -11,69 +11,117 @@ import (
 // A foldable phone's fold (driver.SwitchFold) is one more switch of
 // phone_device, asked, recorded and put back like the others
 // (docs/notes/device-switches.md). The driver sets it through
-// driver.Folder rather than driver.Switcher, since an iPhone over
-// CoreDevice folds but has no other switch: switcherOf puts the two
-// together, so the rest of the gateway sees one driver.Switcher, and a
-// change of the fold alone never moves the task to the helper.
+// driver.Folder rather than driver.Switcher, since a phone may fold
+// without the other switches; and a driver.SwitchHaver has only some of
+// those (an iPhone over CoreDevice turns its screen, and has the others
+// through the helper). switcherOf puts them together, so the rest of the
+// gateway sees one driver.Switcher; hasSwitch says which switches the
+// phone has itself, and a change of one it has never moves the task to
+// the helper.
 
 // switcherOf returns dev's switches, its fold among them when it folds; nil
 // when it has none.
 func switcherOf(dev driver.Device) driver.Switcher {
 	sw, _ := dev.(driver.Switcher)
-	if f, ok := dev.(driver.Folder); ok && f.Foldable() {
-		return folding{sw: sw, f: f}
+	f, _ := dev.(driver.Folder)
+	if f != nil && !f.Foldable() {
+		f = nil
 	}
-	return sw
+	h, some := sw.(driver.SwitchHaver)
+	if some && !hasAny(h) {
+		sw = nil
+	}
+	if f == nil && (!some || sw == nil) {
+		return sw
+	}
+	return folding{sw: sw, f: f}
 }
 
-// switchNames lists the switches of sw, in the order they are set.
-func switchNames(sw driver.Switcher) []string {
-	if _, ok := sw.(folding); ok {
-		return append(append([]string(nil), driver.Switches...), driver.SwitchFold)
-	}
-	return driver.Switches
-}
-
-// needsSwitcher reports whether want sets a switch other than the fold:
-// one a phone without a driver.Switcher only has through the helper.
-func needsSwitcher(want []switchSet) bool {
-	for _, w := range want {
-		if w.name != driver.SwitchFold {
+// hasAny reports whether h has any of the switches in driver.Switches.
+func hasAny(h driver.SwitchHaver) bool {
+	for _, n := range driver.Switches {
+		if h.HasSwitch(n) {
 			return true
 		}
 	}
 	return false
 }
 
-// folding is a phone's switches with its fold.
+// hasSwitch reports whether dev has the switch itself, without the helper.
+func hasSwitch(dev driver.Device, name string) bool {
+	if name == driver.SwitchFold {
+		f, ok := dev.(driver.Folder)
+		return ok && f.Foldable()
+	}
+	sw, ok := dev.(driver.Switcher)
+	if !ok {
+		return false
+	}
+	if h, some := sw.(driver.SwitchHaver); some {
+		return h.HasSwitch(name)
+	}
+	return true
+}
+
+// switchNames lists the switches of sw, in the order they are set.
+func switchNames(sw driver.Switcher) []string {
+	if s, ok := sw.(folding); ok && s.f != nil {
+		return append(append([]string(nil), driver.Switches...), driver.SwitchFold)
+	}
+	return driver.Switches
+}
+
+// needsHelper reports whether want sets a switch other than the fold that
+// dev lacks: one an iPhone or iPad over CoreDevice only has through the
+// helper. A phone that lacks the fold does not fold through the helper
+// either.
+func needsHelper(dev driver.Device, want []switchSet) bool {
+	for _, w := range want {
+		if w.name != driver.SwitchFold && !hasSwitch(dev, w.name) {
+			return true
+		}
+	}
+	return false
+}
+
+// folding is a phone's switches with its fold, or a driver.SwitchHaver's.
 type folding struct {
 	sw driver.Switcher // nil: the phone has no other switch
-	f  driver.Folder
+	f  driver.Folder   // nil: the phone does not fold
 }
 
 func (s folding) Switch(ctx context.Context, name string) (string, error) {
-	if name == driver.SwitchFold {
+	if name == driver.SwitchFold && s.f != nil {
 		return s.f.Fold(ctx)
 	}
-	if s.sw == nil {
+	if !s.has(name) {
 		return "", noOtherSwitch(name)
 	}
 	return s.sw.Switch(ctx, name)
 }
 
 func (s folding) SetSwitch(ctx context.Context, name, value string) error {
-	if name == driver.SwitchFold {
+	if name == driver.SwitchFold && s.f != nil {
 		return s.f.SetFold(ctx, value)
 	}
-	if s.sw == nil {
+	if !s.has(name) {
 		return noOtherSwitch(name)
 	}
 	return s.sw.SetSwitch(ctx, name, value)
 }
 
-// noOtherSwitch is what a foldable without a driver.Switcher (an iPhone
-// over CoreDevice) says of another switch: a change of it moves the task
-// to the helper (Session.Device), a read cannot.
+// has reports whether the phone has the switch other than the fold.
+func (s folding) has(name string) bool {
+	if s.sw == nil || name == driver.SwitchFold {
+		return false
+	}
+	h, some := s.sw.(driver.SwitchHaver)
+	return !some || h.HasSwitch(name)
+}
+
+// noOtherSwitch is what an iPhone over CoreDevice says of a switch it has
+// only through the helper: a change of it moves the task to the helper
+// (Session.Device), a read cannot.
 func noOtherSwitch(name string) error {
 	return fmt.Errorf("an iPhone or iPad on CoreDevice has %s through Pinky on the iPhone, which a change moves the task to when it is installed: %w", switchNoun(name), driver.ErrUnsupported)
 }

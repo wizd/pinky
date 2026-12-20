@@ -124,6 +124,9 @@ func TestBindingAndWithdraw(t *testing.T) {
 	if err != nil || out.State != Withdrawn || out.Reason != "stopped" {
 		t.Fatalf("withdraw: %+v %v", out, err)
 	}
+	if out.Waited != 0 {
+		t.Fatalf("withdrawn approval Waited = %v, want 0", out.Waited)
+	}
 	if len(c.List(true)) != 0 {
 		t.Fatal("withdrawn approval still listed")
 	}

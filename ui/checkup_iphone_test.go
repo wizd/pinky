@@ -125,6 +125,12 @@ func TestIPhoneReadingWords(t *testing.T) {
 	if !ok || w.text != locales.CheckReadingStuck() || !w.detail {
 		t.Errorf("stuck: %+v, %v", w, ok)
 	}
+	pad := d
+	pad.Info.Model = "iPad14,1"
+	w, ok = a.iphoneCheckWords(pad, driver.Check{ID: driver.CheckReading, Status: driver.CheckFail, Fix: driver.FixRestartStuck})
+	if !ok || w.text != locales.CheckReadingStuckIPad() || !w.detail {
+		t.Errorf("stuck on an iPad: %+v, %v", w, ok)
+	}
 	if _, ok := a.iphoneCheckWords(d, driver.Check{ID: driver.CheckReading, Status: driver.CheckSkip}); ok {
 		t.Error("an item without words of its own should fall back to the shared ones")
 	}

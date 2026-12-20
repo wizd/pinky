@@ -113,7 +113,13 @@ func (d *Device) raxReady(ctx context.Context) (*raxSession, error) {
 		wait = raxAnswerWaitTunnel
 	}
 	start := time.Now()
-	s, err := dialRAX(ctx, d.link().entry, wait)
+	var s *raxSession
+	var err error
+	if d.raxDialFn != nil {
+		s, err = d.raxDialFn(ctx, wait)
+	} else {
+		s, err = dialRAX(ctx, d.link().entry, wait)
+	}
 	d.axMu.Lock()
 	if err != nil {
 		if ctx.Err() == nil {

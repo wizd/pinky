@@ -173,6 +173,7 @@ var services = []Service{
 	},
 	{ID: "ollama", Name: "Ollama", API: OpenAI, BaseURL: "http://localhost:11434/v1", KeyOptional: true, Local: true},
 	{ID: "lm-studio", Name: "LM Studio", API: OpenAI, BaseURL: "http://localhost:1234/v1", KeyOptional: true, Local: true},
+	{ID: "rapid-mlx", Name: "Rapid-MLX", API: OpenAI, BaseURL: "http://localhost:8000/v1", KeyOptional: true, Local: true},
 	{ID: CustomOpenAI, Name: "OpenAI-compatible", API: OpenAI, Custom: true},
 	{ID: CustomAnthropic, Name: "Anthropic-compatible", API: Anthropic, Custom: true},
 }

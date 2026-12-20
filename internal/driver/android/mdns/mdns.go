@@ -802,16 +802,21 @@ func (c *cache) add(now time.Time, types []string, recs []record) bool {
 			c.txts[r.name] = txtRecord{txt: r.txt, expires: expiry(r.ttl)}
 		}
 	}
-	flushed := map[string]bool{}
+	type flushKey struct {
+		name string
+		typ  dnsmessage.Type
+	}
+	flushed := map[flushKey]bool{}
 	for _, r := range recs {
 		if (r.typ != dnsmessage.TypeA && r.typ != dnsmessage.TypeAAAA) || !hosts[r.name] || !Usable(r.addr) {
 			continue
 		}
 		items := c.addrs[r.name]
-		if r.flush && !flushed[r.name] {
+		fk := flushKey{r.name, r.typ}
+		if r.flush && !flushed[fk] {
 			// Cache flush: this response has the host's current addresses;
 			// forget those that came more than a second ago (§10.2).
-			flushed[r.name] = true
+			flushed[fk] = true
 			items = slices.DeleteFunc(items, func(it addrItem) bool {
 				return it.addr.Is4() == r.addr.Is4() && now.Sub(it.received) > time.Second
 			})

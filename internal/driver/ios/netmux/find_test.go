@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -580,43 +581,85 @@ func TestFinderAccept(t *testing.T) {
 
 // TestFinderDirect: with no record of the phone on the network, as on a
 // Personal Hotspot whose records never come (#331), the Finder lists the
-// phone at a Direct address once lockdown there gives its UDID, also when
-// the search cannot start; not when lockdown there is another phone's or
-// does not say which it is. Lockdown is not asked which phone it is while
-// the phone's records name it.
+// phone at a Direct address once lockdown there gives its UDID, or gives
+// none but takes a session with the phone's pair record (#377), also when
+// the search cannot start; not when lockdown there is another phone's, or
+// does not say which it is and takes no such session. A session is asked
+// for only when lockdown answers without a UDID. Lockdown is not asked
+// which phone it is while the phone's records name it.
 func TestFinderDirect(t *testing.T) {
 	const hotspot = "172.20.10.1"
 	for _, c := range []struct {
 		name, udid string
 		answered   bool
+		session    bool // lockdown takes a session with IPHONE's pair record
 		noSearch   bool
 		want       string
 	}{
-		{"its UDID", "IPHONE", true, false, hotspot},
-		{"its UDID, no search", "IPHONE", true, true, hotspot},
-		{"another phone", "OTHER", true, false, ""},
-		{"does not say", "", true, false, ""},
-		{"nothing there", "", false, false, ""},
+		{"its UDID", "IPHONE", true, true, false, hotspot},
+		{"its UDID, no search", "IPHONE", true, true, true, hotspot},
+		{"another phone", "OTHER", true, true, false, ""},
+		{"does not say, takes the session", "", true, true, false, hotspot},
+		{"does not say, takes the session, no search", "", true, true, true, hotspot},
+		{"does not say, takes no session", "", true, false, false, ""},
+		{"nothing there", "", false, true, false, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			a := newAddrTest(t, nil)
 			if c.noSearch {
 				a.s.f.BrowseFn = func() (Source, error) { return nil, errors.New("no network") }
 			}
-			asked := 0
+			asked, sessions := 0, 0
 			a.s.f.Accept = func(addr netip.Addr) bool { return addr == netip.MustParseAddr(hotspot) }
 			a.s.f.Direct = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr(hotspot)} }
 			a.s.f.IdentifyFn = func(context.Context, netip.Addr) (string, bool) { asked++; return c.udid, c.answered }
+			a.s.f.VerifyFn = func(_ context.Context, addr netip.Addr, udid string) bool {
+				sessions++
+				if addr != netip.MustParseAddr(hotspot) || udid != "IPHONE" {
+					t.Errorf("a session asked for %s at %s", udid, addr)
+				}
+				return c.session
+			}
 			a.answer(hotspot)
 			a.look(time.Minute, c.want)
 			if c.want != "" && asked != 1 {
 				t.Errorf("lockdown asked %d times which phone it is; want once, then only whether it answers", asked)
 			}
-			if n := int(time.Minute / identifyEvery); c.want == "" && (asked < n-2 || asked > n) {
+			n := int(time.Minute / identifyEvery)
+			if c.want == "" && (asked < n-2 || asked > n) {
 				t.Errorf("lockdown asked %d times which phone it is in a minute; want every %v", asked, identifyEvery)
+			}
+			switch {
+			case c.udid != "" || !c.answered:
+				if sessions != 0 {
+					t.Errorf("a session asked for %d times, though lockdown gave a UDID or did not answer", sessions)
+				}
+			case c.want != "" && sessions != 1:
+				t.Errorf("a session asked for %d times; want once, then only whether lockdown answers", sessions)
+			case c.want == "" && sessions != asked:
+				t.Errorf("a session asked for %d times, lockdown %d times; want one each time it gives no UDID", sessions, asked)
 			}
 		})
 	}
+	t.Run("the second paired phone", func(t *testing.T) {
+		a := newAddrTest(t, nil)
+		a.s.f.UDIDs = func() []string { return []string{"IPAD", "IPHONE"} }
+		a.s.f.Direct = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr(hotspot)} }
+		a.s.f.IdentifyFn = func(context.Context, netip.Addr) (string, bool) { return "", true }
+		var tried []string
+		a.s.f.VerifyFn = func(_ context.Context, _ netip.Addr, udid string) bool {
+			tried = append(tried, udid)
+			return udid == "IPHONE"
+		}
+		a.answer(hotspot)
+		a.tick()
+		if ps := a.m.Phones(); len(ps) != 1 || ps[0].UDID != "IPHONE" || ps[0].Addr != netip.MustParseAddr(hotspot) {
+			t.Fatalf("listed %v, want IPHONE at %s", ps, hotspot)
+		}
+		if !slices.Equal(tried, []string{"IPAD", "IPHONE"}) {
+			t.Errorf("sessions asked for %v, want IPAD then IPHONE", tried)
+		}
+	})
 	t.Run("records name it", func(t *testing.T) {
 		both := iphoneService("192.168.89.20")
 		both.Addrs = append(both.Addrs, netip.MustParseAddr(hotspot))

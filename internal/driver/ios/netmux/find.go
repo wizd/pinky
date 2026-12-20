@@ -94,8 +94,9 @@ type Finder struct {
 	// phone it is, whatever the records say: on macOS the address of the
 	// phone whose own Personal Hotspot this computer is on, whose records
 	// may not come at all (#331). A phone no record matched is found
-	// there only when lockdown there gives its UDID: the phone that hosts
-	// the hotspot may be someone else's.
+	// there only when lockdown there gives its UDID, or, when it gives
+	// none (#377), takes a session with the phone's pair record: the phone
+	// that hosts the hotspot may be someone else's.
 	Direct func() []netip.Addr
 
 	// Interval is how often the Finder looks; 3 s when zero.
@@ -107,8 +108,10 @@ type Finder struct {
 	ProbeFn  func(ctx context.Context, addr netip.Addr) bool
 	// IdentifyFn: identifyLockdown.
 	IdentifyFn func(ctx context.Context, addr netip.Addr) (udid string, answered bool)
-	NowFn      func() time.Time
-	LocalFn    func() []netip.Addr // this computer's addresses
+	// VerifyFn: Mux.verifyLockdown.
+	VerifyFn func(ctx context.Context, addr netip.Addr, udid string) bool
+	NowFn    func() time.Time
+	LocalFn  func() []netip.Addr // this computer's addresses
 }
 
 const (
@@ -137,6 +140,10 @@ const (
 	// identifyEvery is how soon lockdown at a Direct address is asked
 	// again which phone it is.
 	identifyEvery = 10 * time.Second
+	// verifyTimeout bounds one lockdown session that checks which phone
+	// is at a Direct address: the connection, the session's TLS and the
+	// UDID read in it.
+	verifyTimeout = 4 * time.Second
 )
 
 // Run looks for phones until ctx ends, and then lists none.
@@ -204,6 +211,7 @@ type findState struct {
 type directState struct {
 	udid     string // "" when it did not tell
 	answered bool
+	verified bool // udid is the phone whose pair record lockdown took a session with, as it gave none
 	next     time.Time
 	logged   string // the UDID it last said, "?" for none though it answered
 }
@@ -455,7 +463,10 @@ func (s *findState) tick(ctx context.Context) {
 
 // findDirect adds to addrs the phones at the Direct addresses that no
 // record names an address of (Accept's) and that are not listed: lockdown there says which phone
-// it is, and is asked again every identifyEvery.
+// it is, and is asked again every identifyEvery. When it answers but gives
+// no UDID, as iOS does without a session (#377), it is asked for a session
+// with each such phone's pair record in turn: the session's TLS is pinned
+// to the phone's certificate, so one it takes is that phone's.
 func (s *findState) findDirect(ctx context.Context, now time.Time, known map[string]PairInfo, addrs map[string][]netip.Addr) {
 	if s.f.Direct == nil {
 		return
@@ -481,6 +492,10 @@ func (s *findState) findDirect(ctx context.Context, now time.Time, known map[str
 	if identify == nil {
 		identify = identifyLockdown
 	}
+	verify := s.f.VerifyFn
+	if verify == nil {
+		verify = s.f.Mux.verifyLockdown
+	}
 	for _, a := range s.f.Direct() {
 		if taken[a] || (s.f.Accept != nil && !s.f.Accept(a)) {
 			continue
@@ -491,6 +506,15 @@ func (s *findState) findDirect(ctx context.Context, now time.Time, known map[str
 				continue
 			}
 			e.udid, e.answered = identify(ctx, a)
+			e.verified = false
+			if e.udid == "" && e.answered {
+				for _, id := range unseen {
+					if verify(ctx, a, id) {
+						e.udid, e.verified = id, true
+						break
+					}
+				}
+			}
 			e.next = now.Add(identifyEvery)
 			s.direct[a] = e
 		}
@@ -503,7 +527,9 @@ func (s *findState) findDirect(ctx context.Context, now time.Time, known map[str
 			s.direct[a] = e
 			switch {
 			case say == "?":
-				s.log.Info("iphone: lockdown answers where a phone may be, but does not say which phone it is", "addr", a)
+				s.log.Info("iphone: lockdown answers where a phone may be, but does not say which phone it is, nor takes a session with a missing phone's pair record", "addr", a)
+			case e.verified && slices.Contains(unseen, say):
+				s.log.Info("iphone: no record names the phone on the network; lockdown at the address does not say which phone it is, but takes a session with this one's pair record", "device", say, "addr", a)
 			case slices.Contains(unseen, say):
 				s.log.Info("iphone: no record names the phone on the network; lockdown at the address says it is there", "device", say, "addr", a)
 			case say != "":
@@ -533,6 +559,51 @@ func identifyLockdown(ctx context.Context, addr netip.Addr) (udid string, answer
 	}
 	id, _ := v.(string)
 	return strings.TrimSpace(id), true
+}
+
+// verifyLockdown reports whether lockdown at addr is the phone udid
+// (verifySession), with the phone's pair record.
+func (m *Mux) verifyLockdown(ctx context.Context, addr netip.Addr, udid string) bool {
+	if m == nil {
+		return false
+	}
+	rec, err := m.pairRecord(udid)
+	if err != nil || len(rec.DeviceCertificate) == 0 || len(rec.HostCertificate) == 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
+	defer cancel()
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "tcp", netip.AddrPortFrom(addr, LockdownPort).String())
+	if err != nil {
+		return false
+	}
+	deadline, _ := ctx.Deadline()
+	c.SetDeadline(deadline)
+	return verifySession(c, rec, udid)
+}
+
+// verifySession reports whether lockdown on c, which it closes, is the
+// phone udid: it takes a session with the phone's pair record rec, whose
+// TLS go-ios pins to the record's device certificate, and gives udid as
+// its UDID in it. A record without that certificate proves nothing, nor
+// does a session without TLS, so neither counts.
+func verifySession(c net.Conn, rec goios.PairRecord, udid string) bool {
+	lc := goios.NewLockDownConnection(goios.NewDeviceConnectionWithConn(c))
+	defer lc.Close()
+	if len(rec.DeviceCertificate) == 0 {
+		return false
+	}
+	resp, err := lc.StartSession(rec)
+	if err != nil || !resp.EnableSessionSSL {
+		return false
+	}
+	v, err := lc.GetValue("UniqueDeviceID")
+	if err != nil {
+		return false
+	}
+	id, _ := v.(string)
+	return strings.TrimSpace(id) == udid
 }
 
 // nextProbe says when lockdown on a phone is asked again after it answered
@@ -705,15 +776,24 @@ func probeLockdown(ctx context.Context, addr netip.Addr) bool {
 // keeps them also for phones that are not attached, or from PairDir while
 // it is not running (none on macOS).
 func (m *Mux) readPair(udid string) (PairInfo, error) {
+	r, err := m.pairRecord(udid)
+	if err != nil {
+		return PairInfo{}, err
+	}
+	return PairInfo{HostID: r.HostID, WiFiMAC: r.WiFiMACAddress}, nil
+}
+
+// pairRecord reads a phone's whole pair record, as readPair does.
+func (m *Mux) pairRecord(udid string) (goios.PairRecord, error) {
 	r, err := m.upstreamPair(udid)
 	if err != nil {
 		data, ferr := m.pairFile(udid)
 		if ferr != nil {
-			return PairInfo{}, err
+			return goios.PairRecord{}, err
 		}
 		r = goios.PairRecordfromBytes(data)
 	}
-	return PairInfo{HostID: r.HostID, WiFiMAC: r.WiFiMACAddress}, nil
+	return r, nil
 }
 
 func (m *Mux) upstreamPair(udid string) (goios.PairRecord, error) {

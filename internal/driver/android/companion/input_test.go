@@ -90,3 +90,25 @@ func TestInputErrorCodes(t *testing.T) {
 		t.Fatalf("gesture: %v", err)
 	}
 }
+
+// TestTapStrokes (GitHub issue #374): a double or triple tap is one
+// gesture of short strokes at one point, each starting a gap after the one
+// before it lifted, which Android plays as one double or triple tap; one
+// tap keeps its own hold.
+func TestTapStrokes(t *testing.T) {
+	p, c := readyClient(t)
+	at := screen.Point{X: 540, Y: 2300}
+	hold, multi, gap := 800*time.Millisecond, 60*time.Millisecond, 100*time.Millisecond
+	if err := c.Gesture(context.Background(), 0, TapStrokes(at, hold, 3, multi, gap)...); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := asJSON(t, p.lastRequest("gesture")["strokes"]),
+		`[{"duration_ms":60,"points":[[540,2300]],"start_ms":0},{"duration_ms":60,"points":[[540,2300]],"start_ms":160},{"duration_ms":60,"points":[[540,2300]],"start_ms":320}]`; got != want {
+		t.Errorf("strokes %s, want %s", got, want)
+	}
+	for _, n := range []int{0, 1} {
+		if got := TapStrokes(at, hold, n, multi, gap); len(got) != 1 || got[0].Duration != hold || got[0].Start != 0 {
+			t.Errorf("%d taps: %+v", n, got)
+		}
+	}
+}

@@ -309,11 +309,19 @@ func (d *Device) Gesture(ctx context.Context, strokes ...Stroke) (time.Duration,
 }
 
 func (d *Device) Tap(ctx context.Context, p screen.Point, opt driver.TapOptions) error {
+	if opt.LongPress && opt.Taps() > 1 {
+		return errors.New("local: a long press taps once")
+	}
 	dur := tapDuration
 	if opt.LongPress {
 		dur = longPressDuration
 	}
-	_, err := d.Gesture(ctx, Stroke{Points: []screen.Point{p}, Duration: dur})
+	taps := companion.TapStrokes(p, dur, opt.Taps(), driver.MultiTapHold, driver.MultiTapGap)
+	strokes := make([]Stroke, len(taps))
+	for i, t := range taps {
+		strokes[i] = Stroke(t)
+	}
+	_, err := d.Gesture(ctx, strokes...)
 	return err
 }
 

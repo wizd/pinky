@@ -17,6 +17,7 @@
 //	{"cmd":"ui","on":true}                  → {"ok":true}  (Pinky's app came to the front or left)
 //	{"cmd":"history","before_ms":0,"limit":20} → {"ok":true,"history":[...],"more":true}  (standalone.PastTask, newest first)
 //	{"cmd":"history","id":"..."}             → {"ok":true,"history":[{...,"steps":[...]}]}, or the code gone
+//	{"cmd":"history_delete","id":"..."}      → {"ok":true}, or the code running while the task or its agent runs
 //	{"cmd":"info"}                          → {"ok":true,"info":{...}}
 //	{"cmd":"steer","text":"..."}             → {"ok":true,"id":"m1"}  (a message to the running task)
 //	{"cmd":"steer","id":"m1","text":"..."}   → {"ok":true}  (edits it before Pinky reads it; empty text withdraws)
@@ -34,7 +35,8 @@
 // A failed command replies {"ok":false,"error":"...","code":"..."}, where
 // code, when set, is what Pinky's screens put into words: no_device,
 // no_key, no_task, no_model, busy, computer (Pinky on a computer uses the
-// phone: claims.go) or gone (the need was answered or expired), and for
+// phone: claims.go), gone (the need was answered or expired) or running
+// (history_delete of a task that runs), and for
 // the person's messages empty, not_running, read, no_message and
 // cannot_continue, and for the notes memory_sensitive, memory_long,
 // memory_full, memory_empty or memory_gone (standalone's Code constants).
@@ -293,6 +295,12 @@ func (c *Core) handle(r request) reply {
 		return reply{OK: true}
 	case "history":
 		return c.history(ctx, r)
+	case "history_delete":
+		ctx, cancel := context.WithTimeout(ctx, historyWait)
+		defer cancel()
+		if err := c.sc.DeleteTask(ctx, r.ID); err != nil {
+			return fail(standalone.Code(err), err)
+		}
 	case "info":
 		return reply{OK: true, Info: c.info()}
 	case "steer":

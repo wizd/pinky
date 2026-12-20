@@ -193,10 +193,13 @@ func TestTaskResultUnread(t *testing.T) {
 // TestTaskRunPicksThePhoneOfConnect: without a device, phone_task_run
 // takes the phone phone_connect would: the one online, whatever else is
 // listed, or the one that waits for a step. A phone found on Wi-Fi may not
-// be the person's: it is never the one, and agents do not hear of it.
+// be the person's: it is never the one, and agents do not hear of it; nor
+// of a new phone that waits for the person's Use (driver.SetupConfirmNew).
 func TestTaskRunPicksThePhoneOfConnect(t *testing.T) {
 	found := driver.Info{ID: "found", Platform: driver.IOS, Name: "Someone's iPhone", Connection: "wifi",
 		State: driver.StateNeedsSetup, Setup: driver.SetupConfirmWiFi}
+	newOne := driver.Info{ID: "new", Platform: driver.Android, Name: "Lab Pixel", Connection: "usb",
+		State: driver.StateNeedsSetup, Setup: driver.SetupConfirmNew}
 	waiting := driver.Info{ID: "waiting", Platform: driver.IOS, Name: "Ada's iPhone", Connection: "usb",
 		State: driver.StateNeedsSetup}
 	waiting2 := waiting
@@ -218,6 +221,9 @@ func TestTaskRunPicksThePhoneOfConnect(t *testing.T) {
 		{"one that waits, one found", false, []driver.Info{waiting, found}, "waiting", ""},
 		{"only one found", false, []driver.Info{found}, "", "error: device_offline"},
 		{"two that wait, one found", false, []driver.Info{waiting, waiting2, found}, "", "error: invalid_argument"},
+		{"one online, one new", true, []driver.Info{newOne}, "pixel", ""},
+		{"one that waits, one new", false, []driver.Info{waiting, newOne}, "waiting", ""},
+		{"only one new", false, []driver.Info{newOne}, "", "error: device_offline"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t, func(o *gateway.Options) {
@@ -252,7 +258,7 @@ func TestTaskRunPicksThePhoneOfConnect(t *testing.T) {
 			if ran.device != c.want || isErr != (c.err != "") || !strings.HasPrefix(text, c.err) {
 				t.Errorf("phone_task_run on %q:\n%s", ran.device, text)
 			}
-			if strings.Contains(text, found.Name) {
+			if strings.Contains(text, found.Name) || strings.Contains(text, newOne.Name) {
 				t.Errorf("phone_task_run names a phone found on Wi-Fi:\n%s", text)
 			}
 			// phone_connect agrees: it names the phone, or fails alike.
@@ -266,13 +272,13 @@ func TestTaskRunPicksThePhoneOfConnect(t *testing.T) {
 					t.Errorf("phone_connect names no %s:\n%s", name, text)
 				}
 			}
-			if strings.Contains(text, found.Name) {
+			if strings.Contains(text, found.Name) || strings.Contains(text, newOne.Name) {
 				t.Errorf("phone_connect names a phone found on Wi-Fi:\n%s", text)
 			}
 
 			// A name that matches none.
 			text, _ = cl.call(t, "phone_task_run", map[string]any{"task": "Look around", "device": "no such phone"})
-			if !strings.HasPrefix(text, "error: invalid_argument") || strings.Contains(text, found.Name) {
+			if !strings.HasPrefix(text, "error: invalid_argument") || (strings.Contains(text, found.Name) || strings.Contains(text, newOne.Name)) {
 				t.Errorf("no such phone:\n%s", text)
 			}
 		})

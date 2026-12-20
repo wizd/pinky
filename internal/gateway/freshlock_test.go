@@ -19,6 +19,20 @@ type lockDev struct {
 	mu     sync.Mutex
 	asks   int
 	answer func(ctx context.Context) (bool, error) // nil: the demo's lock
+	keys   []driver.Key                            // the keys pressed (Key)
+}
+
+func (x *lockDev) Key(ctx context.Context, k driver.Key) error {
+	x.mu.Lock()
+	x.keys = append(x.keys, k)
+	x.mu.Unlock()
+	return x.Device.Key(ctx, k)
+}
+
+func (x *lockDev) keysPressed() []driver.Key {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return append([]driver.Key(nil), x.keys...)
 }
 
 func (x *lockDev) Locked(ctx context.Context) (bool, error) {

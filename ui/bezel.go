@@ -55,7 +55,7 @@ func (k bezelKind) cornerShare() float32 {
 	case bezelIPhone:
 		return 0.15
 	case bezelIPad:
-		return 0.045
+		return 0.027
 	}
 	return 0.137
 }

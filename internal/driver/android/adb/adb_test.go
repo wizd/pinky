@@ -356,6 +356,10 @@ func (s *fakeServer) sync(c net.Conn, r *bufio.Reader) {
 			}
 			c.Write(out)
 		case "LIST", "LIS2":
+			if string(arg) == "/denied" {
+				send("FAIL", []byte("Permission denied"))
+				continue
+			}
 			dir := strings.TrimSuffix(string(arg), "/") + "/"
 			s.mu.Lock()
 			var names []string
@@ -527,6 +531,30 @@ func TestShellCancel(t *testing.T) {
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatal("cancel did not interrupt the read")
+	}
+}
+
+func TestReverseCancel(t *testing.T) {
+	c := &Client{
+		Direct: func(ctx context.Context, serial, service string) (net.Conn, error) {
+			c1, c2 := net.Pipe()
+			t.Cleanup(func() { c2.Close() })
+			return c1, nil
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- c.Reverse(ctx, "3e8be48e", "tcp:9277", "tcp:9277")
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Reverse err = %v, want context.DeadlineExceeded", err)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("Reverse ignored context cancellation while waiting for second status frame")
 	}
 }
 
@@ -726,6 +754,37 @@ func TestSyncListAndLstat(t *testing.T) {
 			t.Errorf("v2=%v: List sub = %+v, %v", v2, list, err)
 		}
 		y.Close()
+	}
+}
+
+func TestSyncListFail(t *testing.T) {
+	s, c := newFakeServer(t)
+	s.mu.Lock()
+	s.files["/sdcard/ok.txt"], s.modes["/sdcard/ok.txt"] = []byte("ok"), 0o100644
+	s.mu.Unlock()
+	for _, v2 := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		y, err := c.OpenSync(ctx, "3e8be48e", v2)
+		if err != nil {
+			cancel()
+			t.Fatalf("v2=%v: OpenSync: %v", v2, err)
+		}
+		_, err = y.List("/denied")
+		var ae *Error
+		if !errors.As(err, &ae) || ae.Msg != "Permission denied" {
+			y.Close()
+			cancel()
+			t.Fatalf("v2=%v: List /denied = %v, want *Error(Permission denied)", v2, err)
+		}
+		// Stream must stay aligned after a FAIL reply.
+		fi, err := y.Lstat("/sdcard/ok.txt")
+		if err != nil || !fi.Exists() {
+			y.Close()
+			cancel()
+			t.Fatalf("v2=%v: Lstat after List FAIL = %+v, %v", v2, fi, err)
+		}
+		y.Close()
+		cancel()
 	}
 }
 

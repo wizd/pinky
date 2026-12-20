@@ -164,3 +164,58 @@ func TestFrameMessage(t *testing.T) {
 		t.Errorf("chunk %x", m[9:])
 	}
 }
+
+func TestConvertHEVCSplitParameterSets(t *testing.T) {
+	vps, sps, pps := unhex(t, hevcVPSHex), unhex(t, hevcSPSHex), unhex(t, hevcPPSHex)
+
+	// VPS in its own packet followed by SPS+PPS.
+	c := &converter{codec: driver.HEVC}
+	cfg, chunk, err := c.convert(driver.Packet{Data: annexB(vps), Config: true})
+	if err != nil || cfg != nil || chunk != nil {
+		t.Fatalf("vps-only packet: cfg=%+v chunk=%x err=%v, want nil/nil/nil", cfg, chunk, err)
+	}
+	cfg, chunk, err = c.convert(driver.Packet{Data: annexB(sps, pps), Config: true})
+	if err != nil {
+		t.Fatalf("sps+pps packet after vps: %v", err)
+	}
+	if cfg == nil || cfg.Codec != "hvc1.1.6.L120.90" || cfg.Width != 1080 || cfg.Height != 1920 {
+		t.Fatalf("unexpected config: %+v", cfg)
+	}
+	rec := mustHEVC(t, cfg)
+	for _, tc := range []struct {
+		t    hevc.NaluType
+		want []byte
+	}{{hevc.NALU_VPS, vps}, {hevc.NALU_SPS, sps}, {hevc.NALU_PPS, pps}} {
+		if got := rec.GetNalusForType(tc.t); len(got) != 1 || !bytes.Equal(got[0], tc.want) {
+			t.Errorf("hvcC %v: %x, want %x", tc.t, got, tc.want)
+		}
+	}
+
+	// Standalone VPS update after initial config emits a new DecoderConfig.
+	vps2 := append([]byte(nil), vps...)
+	vps2[len(vps2)-1] ^= 0x01
+	cfg, _, err = c.convert(driver.Packet{Data: annexB(vps2), Config: true})
+	if err != nil {
+		t.Fatalf("vps update failed: %v", err)
+	}
+	if cfg == nil {
+		t.Fatal("standalone VPS update produced no new DecoderConfig")
+	}
+	rec2 := mustHEVC(t, cfg)
+	if got := rec2.GetNalusForType(hevc.NALU_VPS); len(got) != 1 || !bytes.Equal(got[0], vps2) {
+		t.Errorf("updated hvcC VPS %x, want %x", got, vps2)
+	}
+
+	// Three separate config packets: VPS, then SPS, then PPS.
+	c2 := &converter{codec: driver.HEVC}
+	if cfg, _, err := c2.convert(driver.Packet{Data: annexB(vps), Config: true}); err != nil || cfg != nil {
+		t.Fatalf("step 1 (vps): cfg=%+v err=%v", cfg, err)
+	}
+	if cfg, _, err := c2.convert(driver.Packet{Data: annexB(sps), Config: true}); err != nil || cfg != nil {
+		t.Fatalf("step 2 (sps): cfg=%+v err=%v", cfg, err)
+	}
+	cfg, _, err = c2.convert(driver.Packet{Data: annexB(pps), Config: true})
+	if err != nil || cfg == nil {
+		t.Fatalf("step 3 (pps): cfg=%+v err=%v", cfg, err)
+	}
+}

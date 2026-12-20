@@ -98,6 +98,9 @@ commands:
   apps                          list installed apps
   locked                        report whether the phone needs its passcode
   fold [closed|half|open]       read how far a foldable is open, or fold it
+  rotation [portrait|landscape|upside_down|reverse_landscape]
+                                read which way the phone is turned, or turn
+                                it, over CoreDevice
   displays [-seconds 30]        print the displays each time the phone says
                                 they changed (fold a foldable meanwhile)
   orient [-out DIR] [-seconds 3]
@@ -259,6 +262,8 @@ func run(ctx context.Context, cmd, udid string, args []string) error {
 		return orient(ctx, d, args)
 	case "fold":
 		return fold(ctx, d, args)
+	case "rotation":
+		return rotation(ctx, d, args)
 	case "displays":
 		return displays(ctx, d, args)
 	case "latency":
@@ -841,6 +846,28 @@ func fold(ctx context.Context, d *pios.Device, args []string) error {
 		fmt.Fprintf(os.Stderr, "folded in %v\n", time.Since(start).Round(time.Millisecond))
 	}
 	v, err := d.Fold(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Println(v)
+	return nil
+}
+
+// rotation reads which way the phone is turned, or turns it, over CoreDevice.
+func rotation(ctx context.Context, d *pios.Device, args []string) error {
+	// The device asks whether it turns this way in the background once
+	// open; wait for the answer.
+	for end := time.Now().Add(3 * time.Second); !d.HasSwitch(driver.SwitchRotation) && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(args) > 0 {
+		start := time.Now()
+		if err := d.SetSwitch(ctx, driver.SwitchRotation, args[0]); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "turned in %v\n", time.Since(start).Round(time.Millisecond))
+	}
+	v, err := d.Switch(ctx, driver.SwitchRotation)
 	if err != nil {
 		return err
 	}

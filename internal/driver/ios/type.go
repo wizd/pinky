@@ -37,7 +37,26 @@ type TypeStats struct {
 	Total     time.Duration
 	Trace     []string // the keys path: what the keyboard probes found, with times
 	Checked   string   // the field read back: "same", "different", "hidden", "unchanged", "unfocused", "unreadable"; or, when it could not be read, the app: "shown" (it shows the text), "unchanged"
-	Refocused bool     // attaching the virtual keyboard dropped focus and Pinky re-tapped the field to restore it
+	Refocus   string   // the field's focus once Pinky's keyboard was attached (refocus.go): "" (no field had focus, or it could not be read), "kept", "back" (it came back by itself), "tapped" (Pinky tapped the field once and it took focus again), "failed"
+	RAX       string   // remoteAXService when Type began: "ready", or why it was not
+	Before    string   // the focus read before the keyboard was attached: "field", "none", "unreadable" (the read failed), "" (not read)
+	// Fallback says whether a paste was typed again as keys (keysFallback):
+	// "keys" when it was; else, for a paste, why not: "no:confirmed" (the
+	// field showed the paste), "no:append", "no:canceled", "no:check" (the
+	// check found the text, a hidden field, other text, no focus, or failed
+	// otherwise; Checked tells), "no:nonascii" (keys cannot type the text),
+	// "no:rax" (remoteAXService did not answer, so the keyboard could not be
+	// checked). "" when the text was typed by keys, or the call ended before
+	// the check.
+	Fallback string
+	// Value is how reads of the focused field's value went in the call, each
+	// result once, in order, joined by "+": "ok", "none" (nothing had focus),
+	// "error", "timeout" (no answer: the session broke, and the value was not
+	// asked again in the call; typecall.go); "" when none was made.
+	Value string
+	// Redials counts the times the call connected to remoteAXService again
+	// after a value read broke the session (typeRAX).
+	Redials int
 }
 
 // LastTypeStats returns how the last Type call went.
@@ -90,18 +109,30 @@ var errPasteUnavailable = errors.New("pasteboard service unavailable")
 
 // Type implements driver.Device: it enters text into the focused field.
 // Without Append it first clears the field with Command-A and Delete, as a
-// person with a keyboard would. Submit presses Return afterwards.
+// person with a keyboard would. Submit presses Return afterwards, once the
+// text checked out. It pastes, or types by keys when the pasteboard does
+// not do; and when a paste does not show in the field, it clears the field
+// and types the text as keys instead (keysFallback).
 func (d *Device) Type(ctx context.Context, text string, opt driver.TypeOptions) error {
 	return d.gone(d.typeText(ctx, text, opt))
 }
 
-// typeText is Type without marking a dropped connection (gone).
-func (d *Device) typeText(ctx context.Context, text string, opt driver.TypeOptions) error {
+// typeText is Type without marking a dropped connection (gone). It chooses
+// how to type, waits for remoteAXService, attaches Pinky's keyboard (giving
+// the field its focus back once if it lost it), and has typeInto enter the
+// text, check it, type it as keys when a paste did not show, and press
+// Return. A value read of the field that gets no answer is not made again
+// in the call, which connects to remoteAXService again instead (typeCall).
+func (d *Device) typeText(ctx context.Context, text string, opt driver.TypeOptions) (err error) {
 	start := time.Now()
 	st := TypeStats{}
 	var note string
+	var ref refocusResult // a tap of Pinky's own that gave the field its focus back
 	defer func() {
 		st.Total = time.Since(start)
+		st.Refocus = ref.Outcome
+		note, err = tellRefocus(ref, note, err)
+		d.logType(st, err)
 		d.mu.Lock()
 		d.typeStats = st
 		d.inputNote = note
@@ -109,6 +140,12 @@ func (d *Device) typeText(ctx context.Context, text string, opt driver.TypeOptio
 	}()
 	d.inputMu.Lock()
 	defer d.inputMu.Unlock()
+	tc := &typeCall{}
+	d.typing = tc
+	defer func() {
+		st.Value, st.Redials = tc.valueStat(), tc.redials
+		d.typing = nil
+	}()
 	defer d.releaseKeyboard()
 	// Choose how to type before touching the field, so text that cannot be
 	// typed leaves it as it was.
@@ -145,11 +182,12 @@ func (d *Device) typeText(ctx context.Context, text string, opt driver.TypeOptio
 		}
 		return d.pressKeys(ctx, []keyStroke{{usage: keyA, mod: keyLeftGUI}, {usage: keyBackspace}})
 	}
+	// The virtual keyboard goes on before the first key, so that a field
+	// that gives up its focus when the on-screen keyboard hides gets it back
+	// first, or nothing is typed (refocus.go).
 	if text == "" {
 		if !opt.Append {
-			pfield, _, perr := d.focusedField(ctx)
-			snap := d.captureFocusSnap(ctx, pfield, perr)
-			if _, _, err := d.ensureKeyboardWithFocus(ctx, snap, &st); err != nil {
+			if ref, err = d.attachKeyboard(ctx, &st); err != nil {
 				return err
 			}
 		}
@@ -157,93 +195,197 @@ func (d *Device) typeText(ctx context.Context, text string, opt driver.TypeOptio
 			return err
 		}
 	} else {
-		if method == "keys" {
-			// The keys path checks the keyboard through remoteAXService:
-			// wait for it rather than type blind, as right after Open.
-			rctx, cancel := context.WithTimeout(ctx, raxDialWait)
-			d.raxReady(rctx)
-			cancel()
-		}
-		pfield, value, perr := d.focusedField(ctx)
-		snap := d.captureFocusSnap(ctx, pfield, perr)
-		// Attach the virtual keyboard up front so that if iOS hiding the
-		// software keyboard knocks focus out of the active editor, Pinky can
-		// re-tap it while the virtual keyboard stays attached.
-		refocused, triedRefocus, err := d.ensureKeyboardWithFocus(ctx, snap, &st)
-		if err != nil {
-			return err
-		}
-		if refocused {
-			pfield, value, perr = d.focusedField(ctx)
-		}
-		var prior *string // nil when it could not be read
-		if pfield != nil {
-			prior = &value
-		}
-		// A focused field that cannot be read (or one that blurs right after
-		// pasting, as on Xianyu) is checked by what the app shows instead
-		// (checkUnread), so remember that now.
-		var shown *shownText
-		look := func() {
-			if perr != nil || method == "paste" || snap != nil {
-				if s, ok := d.readShown(ctx); ok {
-					shown = &s
-				}
-			}
-		}
-		refresh := func() {
-			pfield, value, perr = d.focusedField(ctx)
-			if pfield != nil {
-				prior = &value
-			} else {
-				prior = nil
-			}
-			shown = nil
-			look()
-		}
-		if method == "paste" {
-			if err = clear(); err == nil {
-				look()
-				err = d.paste(ctx, pb, saved, text, snap, &triedRefocus, clear, refresh, &st)
-			}
+		// Both paths read the field through remoteAXService: before the
+		// keyboard goes on, to give a field that loses its focus then its
+		// focus back (refocus.go), and after typing, to check the text; the
+		// keys path checks the keyboard through it too. Wait for it rather
+		// than type blind, as right after Open or after its session broke
+		// (GitHub issue #310: over Wi-Fi a paste went in blind and nothing
+		// was checked).
+		rctx, cancel := context.WithTimeout(ctx, raxDialWait)
+		if _, rerr := d.raxReady(rctx); rerr != nil {
+			st.RAX = rerr.Error()
 		} else {
-			// Keys go only where the keyboard turns them into this text,
-			// which typeKeys checks first, clearing the field after that.
-			look()
-			err = d.typeKeys(ctx, keys, snap, &triedRefocus, clear, refresh, pbErr, &st)
+			st.RAX = "ready"
 		}
-		if err != nil {
+		cancel()
+		if ref, err = d.attachKeyboard(ctx, &st); err != nil {
 			return err
 		}
-		hadEditor := pfield != nil || snap != nil || st.Refocused
-		kbOnly := snap != nil && snap.KeyboardOnly
-		note, err = d.checkTyped(ctx, text, opt.Append, prior, pfield != nil, shown, method, pbErr, hadEditor, kbOnly, &st)
-		if err != nil && method == "paste" && kbOnly && st.Checked == "unchanged" {
-			d.log.Info("iphone: stage 1 paste unchanged on keyboard-only editor, trying callout paste",
-				"device", d.info.ID, "refocused", st.Refocused)
-			if note2, err2 := d.pasteViaCallout(ctx, pb, saved, text, &st); err2 == nil {
-				note, err = note2, nil
-			} else {
-				err = err2
-			}
-		}
-		if err != nil {
-			if errors.Is(err, errUnfocused) || errors.Is(err, errNotTaken) {
-				d.log.Info("iphone: type did not confirm text", "device", d.info.ID,
-					"method", method, "had_snap", snap != nil, "keyboard_only", kbOnly,
-					"refocused", st.Refocused, "tried_refocus", triedRefocus, "checked", st.Checked)
-			}
-			if opt.Submit {
-				err = fmt.Errorf("%w; Return was not pressed", err)
-			}
-			return err
-		}
+		note, err = d.typeInto(ctx, text, opt, keys, pbErr, clear, func() error {
+			return d.paste(ctx, pb, saved, text, &st)
+		}, &st)
+		return err
 	}
 	if opt.Submit {
-		d.clearLastTap()
 		return d.pressKeys(ctx, []keyStroke{{usage: keyEnter}})
 	}
 	return nil
+}
+
+// typeInto enters text into the focused field once Pinky's keyboard is
+// attached, by st.Method: it reads the field, then pastes (paste, after
+// clear) or types keys (typeKeys, which clears), and has finishType check
+// the text, type it as keys when a paste did not show, and press Return.
+// Callers hold inputMu.
+func (d *Device) typeInto(ctx context.Context, text string, opt driver.TypeOptions, keys []keyStroke, pbErr error, clear, paste func() error, st *TypeStats) (string, error) {
+	pfield, value, perr := d.focusedField(ctx)
+	var prior *string // nil when it could not be read
+	if pfield != nil {
+		prior = &value
+	}
+	// A focused field that cannot be read is checked by what the app
+	// shows instead (checkUnread), so remember that now.
+	var shown *shownText
+	look := func() {
+		if perr != nil {
+			if s, ok := d.readShown(ctx); ok {
+				shown = &s
+			}
+		}
+	}
+	var err error
+	if st.Method == "paste" {
+		if err = clear(); err == nil {
+			look()
+			err = paste()
+		}
+	} else {
+		// Keys go only where the keyboard turns them into this text,
+		// which typeKeys checks first, clearing the field after that.
+		look()
+		err = d.typeKeys(ctx, keys, clear, pbErr, st)
+	}
+	if err != nil {
+		return "", err
+	}
+	return finishType(ctx, text, opt, pbErr, st, typeSteps{
+		check: func(method string, pbErr error) (string, error) {
+			return d.checkTyped(ctx, text, opt.Append, prior, pfield != nil, shown, method, pbErr, st)
+		},
+		look: func() {
+			shown = nil
+			look()
+		},
+		canProbe: func() bool { return d.canProbeKeys(ctx) },
+		keys: func(strokes []keyStroke) error {
+			return d.typeKeys(ctx, strokes, clear, errPasteIgnored, st)
+		},
+		submit: func() error { return d.pressKeys(ctx, []keyStroke{{usage: keyEnter}}) },
+	})
+}
+
+// canProbeKeys reports whether typing by keys can check the keyboard:
+// remoteAXService answers, connected again after a value read broke its
+// session (typeRAX). Callers hold inputMu.
+func (d *Device) canProbeKeys(ctx context.Context) bool {
+	_, err := d.typeRAX(ctx)
+	return err == nil
+}
+
+// typeSteps are what finishType does on the phone; tests fake them.
+type typeSteps struct {
+	check    func(method string, pbErr error) (string, error) // checkTyped, for text typed by method
+	look     func()                                           // reads what the app shows again, for check
+	canProbe func() bool                                      // typing by keys can check the keyboard (remoteAXService answers)
+	keys     func(strokes []keyStroke) error                  // typeKeys, clearing the field first
+	submit   func() error                                     // presses Return
+}
+
+// finishType checks the text Type entered by st.Method (pbErr is why the
+// pasteboard did not do, as for checkTyped), types it as keys instead when
+// a paste did not show in the field (keysFallback), and presses Return for
+// Submit once the text checked out. It returns Type's note and error.
+func finishType(ctx context.Context, text string, opt driver.TypeOptions, pbErr error, st *TypeStats, s typeSteps) (string, error) {
+	note, err := s.check(st.Method, pbErr)
+	strokes, skip := keysFallback(ctx, text, opt, *st, err, s.canProbe)
+	if st.Method == "paste" {
+		st.Fallback = skip
+	}
+	if skip == "" {
+		first := err
+		st.Fallback = "keys"
+		// What the app shows is read again for the keys check, as the
+		// paste may have changed it. The keys clear the field first, so a
+		// paste that went in unseen is not doubled.
+		s.look()
+		if err = s.keys(strokes); err == nil {
+			note, err = s.check("keys", errPasteIgnored)
+		}
+		if err != nil {
+			err = fmt.Errorf("%w (Pinky tried typing the text as keys because pasting did not show in the field)", err)
+			if errors.Is(first, errNotTaken) {
+				// The Allow Paste prompt may still be up.
+				err = fmt.Errorf("%w. Before that, pasting did not show either: %v", err, first)
+			}
+		} else {
+			note = strings.TrimSpace("Pasting did not show in the field, so Pinky typed the text as keys instead. " + note)
+		}
+	}
+	if err != nil {
+		if opt.Submit {
+			err = fmt.Errorf("%w; Return was not pressed", err)
+		}
+		return note, err
+	}
+	if opt.Submit {
+		return note, s.submit()
+	}
+	return note, nil
+}
+
+// errPasteIgnored is why Type types by keys after it pasted (keysFallback),
+// for the messages that say why it typed by keys (keysWhy).
+var errPasteIgnored = errors.New("pasting did not show in the field")
+
+// keysFallback decides whether Type, having pasted text, types it as keys
+// instead, and returns the strokes. Some apps' fields ignore Command-V from
+// a hardware keyboard while they take its keys (GitHub issue #310, SkinX's
+// search field: its value cannot be read, and its own Paste menu asks
+// Allow Paste). Only when all of these hold:
+//
+//   - the text was pasted, the field's value never showed the change
+//     (st.Confirmed), and it replaced the field's text (not Append);
+//   - the check says the paste most likely did not go in: the field could
+//     not be read back (Checked "unreadable", which is a note), the app
+//     shows exactly what it did (errNotTaken), or the field reads empty
+//     (errUnchanged) or exactly as before the clear and the paste, such as
+//     its placeholder (errAsBefore). A field that reads other text took the
+//     paste, maybe formatted or cut, and stays an error; so do no focus
+//     (errUnfocused, errFocusLost) and every other error;
+//   - the text is printable ASCII, which keys can type;
+//   - remoteAXService answers (canProbe, which connects again after a
+//     value read broke the session: typeRAX), so the keys path checks the
+//     keyboard first: blind keys on a composing keyboard or another layout
+//     would put other text over a paste that may have gone in.
+//
+// It returns "" with the strokes when Type falls back, else why not, for
+// TypeStats.Fallback ("no:…"; "no:method" for text typed by keys).
+func keysFallback(ctx context.Context, text string, opt driver.TypeOptions, st TypeStats, checkErr error, canProbe func() bool) ([]keyStroke, string) {
+	switch {
+	case st.Method != "paste":
+		return nil, "no:method"
+	case st.Confirmed:
+		return nil, "no:confirmed"
+	case opt.Append:
+		return nil, "no:append"
+	case ctx.Err() != nil:
+		return nil, "no:canceled"
+	}
+	switch {
+	case checkErr == nil && st.Checked == "unreadable":
+	case errors.Is(checkErr, errNotTaken), errors.Is(checkErr, errUnchanged), errors.Is(checkErr, errAsBefore):
+	default:
+		return nil, "no:check"
+	}
+	strokes, err := asciiStrokes(text)
+	if err != nil {
+		return nil, "no:nonascii"
+	}
+	if !canProbe() {
+		return nil, "no:rax"
+	}
+	return strokes, ""
 }
 
 // raxDialWait bounds the wait for remoteAXService before typing by keys.
@@ -264,9 +406,8 @@ const raxDialWait = 8 * time.Second
 // (checkUnread; shown is what it showed before typing, nil when unknown).
 // prior is the field's value before, for appended text, nil when it could
 // not be read; focused says a field had focus before typing. Callers hold
-// inputMu. hadEditor and keyboardOnly describe editors whose focus may not
-// be exposed while the virtual keyboard is attached.
-func (d *Device) checkTyped(ctx context.Context, text string, appended bool, prior *string, focused bool, shown *shownText, method string, pbErr error, hadEditor, keyboardOnly bool, st *TypeStats) (string, error) {
+// inputMu.
+func (d *Device) checkTyped(ctx context.Context, text string, appended bool, prior *string, focused bool, shown *shownText, method string, pbErr error, st *TypeStats) (string, error) {
 	unread := func() (string, error) { return d.checkUnread(ctx, text, shown, method, st) }
 	field, v, ferr := d.focusedField(ctx)
 	rax, err := d.raxNow()
@@ -276,13 +417,7 @@ func (d *Device) checkTyped(ctx context.Context, text string, appended bool, pri
 	// The app in front may read as the on-screen keyboard's process (a
 	// keyboard extension, seen with Doubao Input) for a moment while it
 	// goes away, with nothing focused: read again before concluding.
-	// Custom editors that never expose focusedElement (keyboardOnly) need
-	// only a short check before falling back to checkUnread.
-	wait := pasteConfirm
-	if keyboardOnly {
-		wait = 300 * time.Millisecond
-	}
-	for deadline := time.Now().Add(wait); field == nil && ferr == nil && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(pasteConfirm); field == nil && ferr == nil && time.Now().Before(deadline); {
 		if err := sleepCtx(ctx, 100*time.Millisecond); err != nil {
 			return "", err
 		}
@@ -292,9 +427,6 @@ func (d *Device) checkTyped(ctx context.Context, text string, appended bool, pri
 		return unread()
 	}
 	if field == nil {
-		if hadEditor && shown != nil {
-			return unread()
-		}
 		st.Checked = "unfocused"
 		if focused {
 			return "", errFocusLost
@@ -307,7 +439,7 @@ func (d *Device) checkTyped(ctx context.Context, text string, appended bool, pri
 		if err := sleepCtx(ctx, 40*time.Millisecond); err != nil {
 			return "", err
 		}
-		if v, err = rax.stringAttribute(context.WithoutCancel(ctx), field, axpAttrValue); err != nil {
+		if v, err = d.fieldValue(context.WithoutCancel(ctx), rax, field); err != nil {
 			return unread()
 		}
 	}
@@ -325,7 +457,26 @@ var errUnfocused = errors.New("type: no field has focus in the app in front, so 
 // which hides the on-screen one, and some apps' own fields give up focus
 // then (GitHub issue #310, pull request #241): tapping the field and
 // typing again fails the same way, so the agent is told to tap the keys.
+// Type gives a field that lost its focus while the keyboard was attached
+// its focus back first (keepFocus); this is for one that loses it later.
 var errFocusLost = errors.New("type: the field had focus before typing and lost it, so the text most likely went nowhere. Typing attaches a keyboard of Pinky's, which hides the on-screen keyboard, and some apps' fields give up focus when it hides, so typing again will most likely fail the same way: look at the screen, and if the text is not there, tap the field to bring back the on-screen keyboard and enter the text by tapping its keys")
+
+// errUnchanged is judgeTyped's error when the field reads empty, or as
+// before for appended text.
+var errUnchanged = errors.New("type: the field reads as it did before typing, or empty, so the text most likely did not go in (the field may not have taken focus): look at the screen, and if the text is not there, tap the field until it shows a cursor or the keyboard, then type again")
+
+// errAsBefore marks judgeTyped's "different" error when replaced text left
+// the field reading exactly as it did before (its placeholder, or text the
+// clear did not take): what was typed did not show, as for errUnchanged,
+// though the message stays the "reads otherwise" one, as typing the same
+// wrong text again must not pass. keysFallback looks for it.
+var errAsBefore = errors.New("the field reads as before")
+
+// readsAsBefore is an error that also is errAsBefore, with its own message.
+type readsAsBefore struct{ error }
+
+func (e readsAsBefore) Is(target error) bool { return target == errAsBefore }
+func (e readsAsBefore) Unwrap() error        { return e.error }
 
 // judgeTyped tells what a field that reads v after typing text says: how
 // it checked (TypeStats.Checked), a note for the agent when the text could
@@ -344,16 +495,22 @@ func judgeTyped(v, text string, appended bool, prior *string, method string, pbE
 		// tell from the screen. A replaced value that reads as something
 		// else before is not this: typing the same wrong text again (an
 		// agent trying once more) must not pass.
-		return "unchanged", "", errors.New("type: the field reads as it did before typing, or empty, so the text most likely did not go in (the field may not have taken focus): look at the screen, and if the text is not there, tap the field until it shows a cursor or the keyboard, then type again")
+		return "unchanged", "", errUnchanged
 	}
 	got, want := len([]rune(v)), len([]rune(text))
 	if appended && prior != nil {
 		want += len([]rune(*prior))
 	}
-	if method == "paste" {
-		return "different", "", fmt.Errorf("type: after pasting, the field reads otherwise than the text (%d characters where %d were expected): the field may format, cut or change what it takes; read it before going on", got, want)
+	asBefore := func(err error) error {
+		if !appended && prior != nil && v == *prior {
+			return readsAsBefore{err}
+		}
+		return err
 	}
-	return "different", "", fmt.Errorf("type: after typing by keys, because %s, the field reads otherwise than the text (%d characters where %d were expected): iOS may have corrected or capitalized words as they were typed, or the phone's hardware keyboard layout is not U.S.; read the field and fix it before going on", keysWhy(pbErr), got, want)
+	if method == "paste" {
+		return "different", "", asBefore(fmt.Errorf("type: after pasting, the field reads otherwise than the text (%d characters where %d were expected): the field may format, cut or change what it takes; read it before going on", got, want))
+	}
+	return "different", "", asBefore(fmt.Errorf("type: after typing by keys, because %s, the field reads otherwise than the text (%d characters where %d were expected): iOS may have corrected or capitalized words as they were typed, or the phone's hardware keyboard layout is not U.S.; read the field and fix it before going on", keysWhy(pbErr), got, want))
 }
 
 // typedAs reports whether a field that reads v holds text as typed: the
@@ -393,8 +550,12 @@ func hiddenText(v string) bool {
 }
 
 // keysWhy says why Type typed by keys: pbErr is why the pasteboard did not
-// do, nil when the phone has no pasteboard service (or iosctl asked).
+// do, nil when the phone has no pasteboard service (or iosctl asked), or
+// errPasteIgnored when a paste did not show in the field (keysFallback).
 func keysWhy(pbErr error) string {
+	if errors.Is(pbErr, errPasteIgnored) {
+		return errPasteIgnored.Error()
+	}
 	if pbErr != nil {
 		return "the phone's pasteboard did not answer"
 	}
@@ -432,30 +593,8 @@ func (d *Device) pasteboard() *pbConn {
 
 // paste types text through the pasteboard, whose old contents savePasteboard
 // read into saved, and puts them back. Callers hold inputMu.
-func (d *Device) paste(ctx context.Context, pb *pbConn, saved *pbSnapshot, text string, snap *focusSnap, triedRefocus *bool, clear func() error, onRefocus func(), st *TypeStats) error {
+func (d *Device) paste(ctx context.Context, pb *pbConn, saved *pbSnapshot, text string, st *TypeStats) error {
 	field, before := d.focusedValue(ctx)
-	if field == nil && snap != nil && (triedRefocus == nil || !*triedRefocus) {
-		// Some apps resign first responder on UIKeyboardDidHideNotification
-		// slightly after ensureKeyboard's settle wait (e.g. during clear).
-		refocused, tried, err := d.refocusIfLost(ctx, snap, st)
-		if triedRefocus != nil && tried {
-			*triedRefocus = true
-		}
-		if err != nil {
-			return err
-		}
-		if refocused {
-			if clear != nil {
-				if err := clear(); err != nil {
-					return err
-				}
-			}
-			if onRefocus != nil {
-				onRefocus()
-			}
-			field, before = d.focusedValue(ctx)
-		}
-	}
 
 	t1 := time.Now()
 	sctx, cancel := context.WithTimeout(ctx, pbStalled)
@@ -476,28 +615,6 @@ func (d *Device) paste(ctx context.Context, pb *pbConn, saved *pbSnapshot, text 
 		st.Restore = restorePasteboard(pb, saved, mine)
 		st.Restored = time.Since(t2)
 	}()
-	if snap != nil && (triedRefocus == nil || !*triedRefocus) {
-		// Re-check right before Command-V in case UIKeyboardDidHide fired
-		// during pb.set and resigned first responder.
-		refocused, tried, err := d.refocusIfLost(ctx, snap, st)
-		if triedRefocus != nil && tried {
-			*triedRefocus = true
-		}
-		if err != nil {
-			return err
-		}
-		if refocused {
-			if clear != nil {
-				if err := clear(); err != nil {
-					return err
-				}
-			}
-			if onRefocus != nil {
-				onRefocus()
-			}
-			field, before = d.focusedValue(ctx)
-		}
-	}
 	if err := d.pressKeys(ctx, []keyStroke{{usage: keyV, mod: keyLeftGUI}}); err != nil {
 		return err
 	}
@@ -604,8 +721,13 @@ func (d *Device) focusedValue(ctx context.Context) (*axpObject, string) {
 // focusedField is focusedValue that tells the two nils apart: an error
 // when remoteAXService cannot be asked or the value cannot be read, a nil
 // element without one when the app in front has nothing focused.
+//
+// In a Type call it connects again after a value read broke the session
+// (typeRAX), and once a value read got no answer it asks for the focused
+// element but not its value again, which then cannot be read
+// (fieldValue). Callers hold inputMu.
 func (d *Device) focusedField(ctx context.Context) (*axpObject, string, error) {
-	rax, err := d.raxNow()
+	rax, err := d.typeRAX(ctx)
 	if err != nil {
 		return nil, "", err
 	}
@@ -614,9 +736,12 @@ func (d *Device) focusedField(ctx context.Context) (*axpObject, string, error) {
 	c := context.WithoutCancel(ctx)
 	el, err := rax.focusedElement(c)
 	if err != nil || el == nil {
+		if err == nil {
+			d.typing.noteValue("none")
+		}
 		return nil, "", err
 	}
-	v, err := rax.stringAttribute(c, el, axpAttrValue)
+	v, err := d.fieldValue(c, rax, el)
 	if err != nil {
 		return nil, "", err
 	}
@@ -642,7 +767,7 @@ func (d *Device) waitValue(ctx context.Context, field *axpObject, done func(stri
 		if sleepCtx(ctx, 40*time.Millisecond) != nil {
 			return false, ""
 		}
-		v, err := rax.stringAttribute(context.WithoutCancel(ctx), field, axpAttrValue)
+		v, err := d.fieldValue(context.WithoutCancel(ctx), rax, field)
 		if err != nil {
 			sleepCtx(ctx, pasteBlind)
 			return false, ""
@@ -694,27 +819,14 @@ func asciiStrokes(text string) ([]keyStroke, error) {
 // error, unless the other keyboard has the U.S. layout. Then clear empties
 // the field, unless the text is appended, and the strokes go. pbErr is why
 // the pasteboard did not do, for the error. Callers hold inputMu.
-func (d *Device) typeKeys(ctx context.Context, strokes []keyStroke, snap *focusSnap, triedRefocus *bool, clear func() error, onRefocus func(), pbErr error, st *TypeStats) error {
-	rax, err := d.raxNow()
+func (d *Device) typeKeys(ctx context.Context, strokes []keyStroke, clear func() error, pbErr error, st *TypeStats) error {
+	rax, err := d.typeRAX(ctx)
 	if err != nil {
 		// The keyboard cannot be checked.
 		if err := clear(); err != nil {
 			return err
 		}
 		return d.pressKeys(ctx, strokes)
-	}
-	if snap != nil && (triedRefocus == nil || !*triedRefocus) {
-		// Catch a delayed UIKeyboardDidHide blur before probing the keyboard.
-		refocused, tried, err := d.refocusIfLost(ctx, snap, st)
-		if triedRefocus != nil && tried {
-			*triedRefocus = true
-		}
-		if err != nil {
-			return err
-		}
-		if refocused && onRefocus != nil {
-			onRefocus()
-		}
 	}
 	t0 := time.Now()
 	note := func(format string, args ...any) {
@@ -784,7 +896,7 @@ func (d *Device) typeKeys(ctx context.Context, strokes []keyStroke, snap *focusS
 // trailing space from their value. Callers hold inputMu, on a Latin
 // keyboard.
 func (d *Device) spendSwitchSpace(ctx context.Context, note func(string, ...any)) error {
-	rax, err := d.raxNow()
+	rax, err := d.typeRAX(ctx)
 	if err != nil {
 		return nil
 	}
@@ -803,7 +915,7 @@ func (d *Device) spendSwitchSpace(ctx context.Context, note func(string, ...any)
 			if err := sleepCtx(ctx, 50*time.Millisecond); err != nil {
 				return err
 			}
-			v, err := rax.stringAttribute(context.WithoutCancel(ctx), field, axpAttrValue)
+			v, err := d.fieldValue(context.WithoutCancel(ctx), rax, field)
 			if err != nil {
 				return nil
 			}
@@ -1026,8 +1138,13 @@ func otherLatin(s string) bool {
 
 // layoutError says why Type typed nothing: keys would enter other text.
 func layoutError(kb keyboardProbe, pbErr error) error {
-	return fmt.Errorf("type: %s, so Pinky would type by keys, but the phone's hardware keyboard layout is not U.S. (the key that is %q on a U.S. layout typed %q), so the keys would enter other text. Nothing was typed. Try again, as the pasteboard may answer then, or set the hardware keyboard layout to U.S. in the phone's Settings › General › Keyboard › Hardware Keyboard: %w",
-		keysWhy(pbErr), kb.key, kb.got, driver.ErrUnsupported)
+	then := "Nothing was typed. Try again, as the pasteboard may answer then, or set"
+	if errors.Is(pbErr, errPasteIgnored) {
+		// Pasting again would not show either.
+		then = "Nothing was typed by keys. Enter the text with the on-screen keyboard's keys, or set"
+	}
+	return fmt.Errorf("type: %s, so Pinky would type by keys, but the phone's hardware keyboard layout is not U.S. (the key that is %q on a U.S. layout typed %q), so the keys would enter other text. %s the hardware keyboard layout to U.S. in the phone's Settings › General › Keyboard › Hardware Keyboard: %w",
+		keysWhy(pbErr), kb.key, kb.got, then, driver.ErrUnsupported)
 }
 
 // probeArrived reports whether the field's value ends with the probe letter
@@ -1050,4 +1167,53 @@ func hasCandidates(els []raxElement) bool {
 		}
 	}
 	return false
+}
+
+// logType logs how a Type call went, one line per call (GitHub issue #310:
+// a person whose text did not go in found nothing of it in the log). It
+// logs neither the text nor what the screen shows, and of an error only
+// its kind: some name the app in front or a character of the text.
+func (d *Device) logType(st TypeStats, err error) {
+	if d.log == nil { // a bare Device in tests
+		return
+	}
+	args := []any{"device", d.info.ID, "connection", d.info.Connection,
+		"method", st.Method, "rax", st.RAX, "before", st.Before,
+		"refocus", st.Refocus, "checked", st.Checked,
+		"total", st.Total.Round(time.Millisecond)}
+	if st.Method == "paste" {
+		args = append(args, "confirmed", st.Confirmed, "restore", st.Restore, "fallback", st.Fallback)
+	}
+	args = append(args, "value", st.Value, "redials", st.Redials)
+	if err != nil {
+		args = append(args, "err", typeErrKind(err))
+	}
+	d.log.Info("iphone: type", args...)
+}
+
+// typeErrKind names the kind of a Type error for the log.
+func typeErrKind(err error) string {
+	var re *refocusError
+	switch {
+	case errors.As(err, &re):
+		if re.tapped {
+			return "refocus failed after a tap: " + re.why
+		}
+		return "refocus failed: " + re.why
+	case errors.Is(err, errFocusLost):
+		return "focus lost"
+	case errors.Is(err, errUnfocused):
+		return "unfocused"
+	case errors.Is(err, errNotTaken):
+		return "not taken"
+	case errors.Is(err, driver.ErrUnsupported):
+		return "unsupported"
+	case errors.Is(err, driver.ErrOffline):
+		return "offline"
+	case errors.Is(err, driver.ErrConnDropped):
+		return "connection dropped"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "canceled"
+	}
+	return "other"
 }

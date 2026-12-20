@@ -546,6 +546,32 @@ func (c *wdaClient) gesturePath(ctx context.Context, path []wdaPoint, steps []ti
 	return c.do(ctx, c.long, http.MethodPost, "/actions", body, nil)
 }
 
+// taps taps one point n times as one W3C action chain: down, a pause of
+// hold, up, then a pause of gap before the next. XCTest plays the chain on
+// the phone in one go, so the taps keep their timing and the phone takes
+// them as a double or triple tap.
+func (c *wdaClient) taps(ctx context.Context, p wdaPoint, n int, hold, gap time.Duration) error {
+	if n < 1 {
+		return errors.New("no taps")
+	}
+	acts := []map[string]any{{"type": "pointerMove", "duration": 0, "x": p.X, "y": p.Y}}
+	for i := range n {
+		if i > 0 {
+			acts = append(acts, map[string]any{"type": "pause", "duration": gap.Milliseconds()})
+		}
+		acts = append(acts,
+			map[string]any{"type": "pointerDown", "button": 0},
+			map[string]any{"type": "pause", "duration": hold.Milliseconds()},
+			map[string]any{"type": "pointerUp", "button": 0})
+	}
+	body := map[string]any{"actions": []any{map[string]any{
+		"type": "pointer", "id": "finger1",
+		"parameters": map[string]any{"pointerType": "touch"},
+		"actions":    acts,
+	}}}
+	return c.do(ctx, c.long, http.MethodPost, "/actions", body, nil)
+}
+
 func (c *wdaClient) keys(ctx context.Context, text string) error {
 	return c.do(ctx, c.long, http.MethodPost, "/wda/keys", map[string]any{"value": []string{text}}, nil)
 }

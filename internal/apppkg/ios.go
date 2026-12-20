@@ -58,7 +58,7 @@ func ReadIOSApp(file string) (IOSApp, error) {
 		return IOSApp{}, err
 	}
 	if fi.IsDir() {
-		if !strings.EqualFold(filepath.Ext(file), ".app") {
+		if !strings.EqualFold(filepath.Ext(base), ".app") {
 			return IOSApp{}, fmt.Errorf("“%s” is a folder but not an app: pass a .app folder or an .ipa", base)
 		}
 		info, err := readLimited(filepath.Join(file, "Info.plist"))

@@ -8,6 +8,7 @@ import (
 	"io"
 	"reflect"
 	"strings"
+	"unicode/utf8"
 )
 
 // This file changes one member of an object in a JSON settings file, which
@@ -33,8 +34,15 @@ func (e *errNotJSON) Error() string {
 // notJSON is an errNotJSON at off in src.
 func notJSON(src []byte, off int, msg string) error {
 	off = min(off, len(src))
+	lineStart := bytes.LastIndexByte(src[:off], '\n') + 1
 	line := bytes.Count(src[:off], []byte("\n")) + 1
-	col := off - (bytes.LastIndexByte(src[:off], '\n') + 1) + 1
+	// The column counts characters, as editors do, not bytes: a key such as
+	// "名字" is six bytes but two columns. The byte order mark is not shown.
+	start := lineStart
+	if lineStart == 0 && off >= 3 && bytes.HasPrefix(src, []byte("\xef\xbb\xbf")) {
+		start = 3
+	}
+	col := utf8.RuneCount(src[start:off]) + 1
 	return &errNotJSON{line: line, col: col, msg: msg}
 }
 
@@ -303,12 +311,25 @@ func (d *jdoc) decoded() (any, error) {
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
-		return nil, &errNotJSON{msg: err.Error()}
+		return nil, d.decodeError(err)
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, &errNotJSON{msg: "text after the end of the value"}
 	}
 	return v, nil
+}
+
+// decodeError places an error from the JSON reader at the byte it stopped
+// at: the one before its Offset for a syntax error, or the end of the file
+// when the text ends in the middle of a value. plain keeps every byte where
+// it was, so the place counts in the file as written.
+func (d *jdoc) decodeError(err error) error {
+	at := len(d.src)
+	var se *json.SyntaxError
+	if errors.As(err, &se) {
+		at = int(se.Offset) - 1
+	}
+	return notJSON(d.src, max(0, at), err.Error())
 }
 
 // readJSONC reads a settings file's value: nil for an empty one.

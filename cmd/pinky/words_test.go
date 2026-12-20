@@ -31,6 +31,7 @@ func TestStrayWord(t *testing.T) {
 		{"update", runUpdate, []string{"now", "--check"}},
 		{"mcp", runMCP, []string{"stdio", "--fake"}},
 		{"daemon", runDaemon, []string{"start", "--fake"}},
+		{"app", runApp, []string{"--background", "now", "--verbose"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := exitCode(c.run(c.args)); got != 2 {

@@ -315,7 +315,7 @@ func (s Schedule) Next(after time.Time, local *time.Location) (time.Time, bool) 
 		return n
 	}
 	if s.Repeat == Once {
-		day, err := time.ParseInLocation(time.DateOnly, s.Date, loc)
+		day, err := time.Parse(time.DateOnly, s.Date)
 		if err != nil {
 			return time.Time{}, false
 		}

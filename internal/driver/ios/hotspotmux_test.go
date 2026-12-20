@@ -32,6 +32,7 @@ type fakeHotspot struct {
 	records []netip.Addr // the phone's, as its records name them
 	answers bool         // lockdown answers at hotspotPhone
 	silent  bool         // the phone's records never come (#331)
+	noID    bool         // lockdown gives no UDID without a session (#377)
 	err     error        // why the search gets no answers
 }
 
@@ -135,10 +136,18 @@ func newHotspotTest(t *testing.T) *hotspotTest {
 	p.nmux.identifyFn = func(_ context.Context, a netip.Addr) (string, bool) {
 		h.net.mu.Lock()
 		defer h.net.mu.Unlock()
-		if a == hotspotPhone && h.net.answers {
-			return "IPHONE", true
+		switch {
+		case a != hotspotPhone || !h.net.answers:
+			return "", false
+		case h.net.noID:
+			return "", true
 		}
-		return "", false
+		return "IPHONE", true
+	}
+	p.nmux.verifyFn = func(_ context.Context, a netip.Addr, udid string) bool {
+		h.net.mu.Lock()
+		defer h.net.mu.Unlock()
+		return a == hotspotPhone && h.net.answers && udid == "IPHONE"
 	}
 	p.nmux.localFn = h.net.addrs
 	p.lost.anyOS = true
@@ -325,7 +334,9 @@ func TestHotspotMuxNoAnswer(t *testing.T) {
 // never come, while this Mac is on a Personal Hotspot (#331: Pinky started
 // on the hotspot), is looked for at 172.20.10.1 by Pinky's own usbmuxd
 // once the search has run notSeenSearch, and is online through it: lockdown
-// there says it is that phone. Off the hotspot nothing starts.
+// there says it is that phone, or, when it says no phone without a session
+// (#377), takes a session with the phone's pair record. Off the hotspot
+// nothing starts.
 func TestHotspotMuxNoRecords(t *testing.T) {
 	t.Run("on the hotspot", func(t *testing.T) {
 		h := newHotspotTest(t)
@@ -339,6 +350,20 @@ func TestHotspotMuxNoRecords(t *testing.T) {
 		if mux, searching := h.running(); mux == nil || !searching {
 			t.Fatal("no usbmuxd of its own, or no search")
 		}
+		h.waitPhones(t, "IPHONE@172.20.10.1")
+		if got := listed(t, h.Provider)["IPHONE"]; got.State != driver.StateOnline || got.Connection != "wifi" {
+			t.Fatalf("through Pinky's usbmuxd: %+v; want online over Wi-Fi", got)
+		}
+	})
+	t.Run("lockdown gives no UDID", func(t *testing.T) {
+		h := newHotspotTest(t)
+		h.net.quiet(nil)
+		h.net.mu.Lock()
+		h.net.noID = true
+		h.net.mu.Unlock()
+		listed(t, h.Provider)
+		h.after(notSeenSearch)
+		listed(t, h.Provider)
 		h.waitPhones(t, "IPHONE@172.20.10.1")
 		if got := listed(t, h.Provider)["IPHONE"]; got.State != driver.StateOnline || got.Connection != "wifi" {
 			t.Fatalf("through Pinky's usbmuxd: %+v; want online over Wi-Fi", got)

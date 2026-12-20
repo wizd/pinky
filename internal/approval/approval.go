@@ -380,8 +380,10 @@ func (c *Center) Wait(ctx context.Context, id string, max time.Duration) (Outcom
 		}
 		return Outcome{}, ErrUnknown
 	}
-	out := Outcome{State: e.State, Decision: e.Decision, Note: e.Note, TimedOut: e.TimedOut, Reason: e.Reason,
-		Waited: e.DecidedAt.Sub(e.Created)}
+	out := Outcome{State: e.State, Decision: e.Decision, Note: e.Note, TimedOut: e.TimedOut, Reason: e.Reason}
+	if !e.DecidedAt.IsZero() {
+		out.Waited = e.DecidedAt.Sub(e.Created)
+	}
 	switch e.State {
 	case Decided:
 		out.State = Used

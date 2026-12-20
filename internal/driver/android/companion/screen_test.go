@@ -176,6 +176,30 @@ func TestScreenCalculatorLabels(t *testing.T) {
 	}
 }
 
+// A slider reads as its name and then its value: Android 11+ gives a
+// SeekBar's value as its state description. Other views keep their state
+// out of the label.
+func TestScreenSliderValue(t *testing.T) {
+	root := &Node{Class: "android.widget.FrameLayout", Bounds: Bounds{0, 0, screenW, screenH}, Children: []*Node{
+		{Class: "android.widget.SeekBar", Desc: "Media volume", State: "33%", Focusable: true, Bounds: Bounds{100, 300, 980, 400}},
+		{Class: "android.widget.SeekBar", State: "50%", Focusable: true, Bounds: Bounds{100, 420, 980, 520}},
+		{Class: "android.widget.SeekBar", Desc: "Ring volume", Focusable: true, Bounds: Bounds{100, 540, 980, 640}},
+		{Class: "android.widget.TextView", Text: "Details", State: "Collapsed", Clickable: true, Bounds: Bounds{100, 660, 980, 760}},
+	}}
+	tr := &Tree{Display: Display{Width: screenW, Height: screenH}, Windows: []Window{appWindow("app", "App", root)}}
+	got := lines(tr.Screen(ScreenOptions{}))
+	want := []string{
+		"screen 1080x1920 · app: App (app) · portrait · keyboard hidden",
+		`[1] other "Media volume, 33%" @540,350`,
+		`[2] other "50%" @540,470`,
+		`[3] other "Ring volume" @540,590`,
+		`[4] button "Details" @540,710`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("screen:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestScreenInputsAndPasswords(t *testing.T) {
 	root := &Node{Class: "android.widget.FrameLayout", Bounds: Bounds{0, 0, screenW, screenH}, Children: []*Node{
 		{Class: "android.widget.EditText", ID: "app:id/name", Hint: "Name", Editable: true, Bounds: Bounds{0, 300, screenW, 400}},

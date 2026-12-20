@@ -117,6 +117,9 @@ func init() {
 		// Crypto payment requests and wallet connections.
 		"bitcoin", "bitcoincash", "ethereum", "lightning", "litecoin", "dogecoin",
 		"monero", "solana", "ripple", "tron", "wc",
+		// Nano, and xrb, the scheme its wallets still read from before
+		// the rename.
+		"nano", "xrb",
 	} {
 		linkSchemeKinds[s] = Payment
 	}

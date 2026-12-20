@@ -131,6 +131,18 @@ func TestNextSkippedByTheClocks(t *testing.T) {
 	if got := n.In(santiago).Format("Mon 2006-01-02 15:04"); got != "Sun 2026-09-06 01:30" {
 		t.Errorf("Sunday 00:30 in Santiago due %s, want Sun 2026-09-06 01:30", got)
 	}
+	// A one-time schedule on a day where clocks skip midnight stays on its date too.
+	onceMorning := Schedule{Task: "Check", Repeat: Once, Date: "2026-09-06", Times: []string{"09:00"}}
+	if err := onceMorning.Validate(at(santiago, "2026-09-05 12:00"), santiago); err != nil {
+		t.Errorf("Once 2026-09-06 09:00 in Santiago Validate = %v, want nil", err)
+	}
+	if n, ok := onceMorning.Next(at(santiago, "2026-09-04 12:00"), santiago); !ok || n.In(santiago).Format("2006-01-02 15:04") != "2026-09-06 09:00" {
+		t.Errorf("Once 2026-09-06 09:00 in Santiago due %v (ok=%v), want 2026-09-06 09:00", n.In(santiago), ok)
+	}
+	onceSkipped := Schedule{Repeat: Once, Date: "2026-09-06", Times: []string{"00:30"}}
+	if n, ok := onceSkipped.Next(at(santiago, "2026-09-05 12:00"), santiago); !ok || n.In(santiago).Format("Mon 2006-01-02 15:04") != "Sun 2026-09-06 01:30" {
+		t.Errorf("Once 2026-09-06 00:30 in Santiago due %v (ok=%v), want Sun 2026-09-06 01:30", n.In(santiago), ok)
+	}
 }
 
 func TestValidate(t *testing.T) {

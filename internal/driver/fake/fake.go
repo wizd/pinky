@@ -67,6 +67,8 @@ type Action struct {
 	Pinch driver.Pinch
 	// Drag is the gesture of a drag.
 	Drag driver.Drag
+	// Tap is a tap's options.
+	Tap driver.TapOptions
 }
 
 // Device is a fake phone. Its screen is whatever SetScreen last set, and
@@ -160,8 +162,8 @@ func (d *Device) Screenshot(context.Context) (image.Image, error) {
 }
 
 // Tap implements driver.Device.
-func (d *Device) Tap(_ context.Context, p screen.Point, _ driver.TapOptions) error {
-	d.record(Action{Kind: "tap", P: p})
+func (d *Device) Tap(_ context.Context, p screen.Point, opt driver.TapOptions) error {
+	d.record(Action{Kind: "tap", P: p, Tap: opt})
 	return nil
 }
 

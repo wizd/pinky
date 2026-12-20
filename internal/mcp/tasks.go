@@ -378,10 +378,12 @@ func (s *Server) taskDevice(ref string) (string, *sdk.CallToolResult) {
 	return "", render(&gateway.Result{Error: gateway.ErrInvalidArgument, Message: fmt.Sprintf("Several phones are connected: %s. Pass device.", listed)})
 }
 
-// found reports whether the phone was found on Wi-Fi and waits for the
-// person to say whether it is theirs: agents do not hear of it.
+// found reports whether the phone was found on Wi-Fi, or is new while
+// adding new phones automatically is off, and waits for the person to say
+// whether it is theirs: agents do not hear of it.
 func found(d gateway.DeviceView) bool {
-	return d.Status == gateway.DeviceNeedsSetup && d.Info.Setup == driver.SetupConfirmWiFi
+	return d.Status == gateway.DeviceNeedsSetup &&
+		(d.Info.Setup == driver.SetupConfirmWiFi || d.Info.Setup == driver.SetupConfirmNew)
 }
 
 func (s *Server) phoneName(id string) string {

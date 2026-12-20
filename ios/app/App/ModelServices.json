@@ -254,6 +254,14 @@
       "local": true
     },
     {
+      "id": "rapid-mlx",
+      "name": "Rapid-MLX",
+      "api": "openai",
+      "base_url": "http://localhost:8000/v1",
+      "key_optional": true,
+      "local": true
+    },
+    {
       "id": "openai-compatible",
       "name": "OpenAI-compatible",
       "api": "openai",

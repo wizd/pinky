@@ -225,22 +225,23 @@ func idMatches(apps []driver.App, q string) []driver.App {
 	}
 	var whole, part []driver.App
 	for _, a := range apps {
-		matched := false
+		var isWhole, isPart bool
 		for i, seg := range strings.Split(strings.ToLower(a.ID), ".") {
 			if i == 0 && (seg == "com" || seg == "org" || seg == "net" || seg == "app") {
 				continue
 			}
-			switch {
-			case seg == q:
-				whole = append(whole, a)
-				matched = true
-			case len(q) >= 4 && strings.Contains(seg, q) && !matched:
-				part = append(part, a)
-				matched = true
-			}
-			if matched {
+			if seg == q {
+				isWhole = true
 				break
 			}
+			if len(q) >= 4 && strings.Contains(seg, q) {
+				isPart = true
+			}
+		}
+		if isWhole {
+			whole = append(whole, a)
+		} else if isPart {
+			part = append(part, a)
 		}
 	}
 	if len(whole) > 0 {

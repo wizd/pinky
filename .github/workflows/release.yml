@@ -216,9 +216,16 @@ jobs:
           # 28 November 2026, and v2026.1128.4's run found nothing). For up
           # to ten minutes: FFmpeg-Builds deletes its latest release and
           # makes it again with each new build, so it is missing while some
-          # 5 GB of builds upload, a few minutes.
+          # 5 GB of builds upload, a few minutes, and sometimes far longer
+          # (v2026.1216.10's run found none for over half an hour). Then
+          # the same build from its newest dated release (autobuild-*),
+          # whose archives carry the git version instead of "latest".
           for try in {1..20}; do
             gh release download latest --repo FFmpeg-Builds/FFmpeg-Builds --pattern 'ffmpeg-n9.*-latest-win64-gpl-9.*.zip' --dir "$RUNNER_TEMP/ffmpeg-zip" --clobber && exit 0
+            tag=$(gh api 'repos/FFmpeg-Builds/FFmpeg-Builds/releases?per_page=10' --jq '[.[] | select(.tag_name | startswith("autobuild-"))][0].tag_name' || true)
+            if [ -n "$tag" ]; then
+              gh release download "$tag" --repo FFmpeg-Builds/FFmpeg-Builds --pattern 'ffmpeg-n9.*-win64-gpl-9.*.zip' --dir "$RUNNER_TEMP/ffmpeg-zip" --clobber && exit 0
+            fi
             sleep 30
           done
           exit 1

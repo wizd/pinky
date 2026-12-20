@@ -72,10 +72,20 @@ type Switcher interface {
 	SetSwitch(ctx context.Context, name, value string) error
 }
 
+// SwitchHaver is a Switcher that has only some of the switches: an iPhone
+// over CoreDevice turns its screen, but changes its appearance and
+// simulates a location only through the helper. The gateway moves a task
+// to the helper for a switch the phone lacks, and never for one it has. A
+// Switcher that is not a SwitchHaver has every switch in Switches.
+type SwitchHaver interface {
+	// HasSwitch reports whether the phone has the switch now. It must not
+	// block: it is asked while the gateway lists the phones.
+	HasSwitch(name string) bool
+}
+
 // Folder is a Device that sets how far a foldable phone is open, as if
 // the person folded it (SwitchFold). It is apart from Switcher because a
-// phone may fold without having the other switches: an iPhone over
-// CoreDevice folds, but turns only through the helper.
+// phone may fold without having the other switches.
 type Folder interface {
 	// Foldable reports whether this phone folds. A Device that implements
 	// Folder for every phone of its kind answers false for those that

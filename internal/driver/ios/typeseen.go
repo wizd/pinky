@@ -33,7 +33,7 @@ type shownText struct {
 // readShown walks the app in front for shownText; ok is false when
 // remoteAXService cannot be asked or the walk failed. Callers hold inputMu.
 func (d *Device) readShown(ctx context.Context) (shownText, bool) {
-	rax, err := d.raxNow()
+	rax, err := d.typeRAX(ctx)
 	if err != nil {
 		return shownText{}, false
 	}

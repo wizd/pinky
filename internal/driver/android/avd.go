@@ -412,6 +412,9 @@ func (p *Provider) StartVirtual(ctx context.Context, id string) error {
 		return fmt.Errorf("Android virtual device %q: %w", id, driver.ErrNotFound)
 	}
 	v := vp.Phones[i]
+	// The person chose it: its emulator is theirs, also one that runs
+	// already (newphones.go).
+	p.newp.chooseAVD(id)
 	if v.Running || v.Starting {
 		return nil
 	}

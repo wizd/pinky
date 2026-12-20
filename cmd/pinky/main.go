@@ -129,7 +129,7 @@ func dispatch(cmd string, args []string) error {
 	case "needs":
 		return runNeeds(args)
 	case "decide":
-		return runDecide(args)
+		return runDecideCommand(args)
 	case "token":
 		return runToken(args)
 	case "vcorp":

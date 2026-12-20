@@ -35,6 +35,10 @@ type Options struct {
 	DataDir string
 	// Policy decides actions; nil uses the bundled rules.
 	Policy *policy.Engine
+	// HoldNewPhones starts with adding new phones automatically off
+	// (SetAutoAdd), before the first discovery: a phone Pinky has not used
+	// waits for the person's Use (newphones.go).
+	HoldNewPhones bool
 
 	ApprovalTimeout time.Duration // default 60 s, from when the panel opens
 	// NewAgentTimeout is how long the person has to allow an agent's first
@@ -180,6 +184,8 @@ type Gateway struct {
 	chosen           map[string]string         // the connection the person chose per phone, none for Automatic (connection.go)
 	started          map[string]bool           // virtual phones started with StartVirtual in this run, by platform and VirtualID (virtual.go)
 	wifiOn           bool                      // the providers use phones over Wi-Fi (SetWiFi)
+	autoAdd          bool                      // phones Pinky has not used are added by themselves (SetAutoAdd)
+	ignored          map[string]bool           // new phones the person ignored, off the list while they stay listed (newphones.go)
 	keepDays         int                       // history retention; 0 keeps everything
 	// trafficOn lists the phones whose network traffic agents may read
 	// (traffic.go), trafficRoute the Android phones Pinky routes through
@@ -245,6 +251,7 @@ func New(o Options) (*Gateway, error) {
 		trafficRoute:     map[string]bool{},
 		windows:          map[string]*unlockWindow{},
 		pinRefused:       map[string]bool{},
+		ignored:          map[string]bool{},
 	}
 	if g.policy == nil {
 		g.policy = policy.Default()
@@ -301,6 +308,7 @@ func New(o Options) (*Gateway, error) {
 	g.initCapture()
 	g.ctx, g.cancel = context.WithCancel(context.Background())
 
+	g.initAutoAdd(!o.HoldNewPhones)
 	ctx, cancel := context.WithTimeout(g.ctx, 10*time.Second)
 	g.discover(ctx)
 	cancel()
@@ -492,8 +500,9 @@ func (g *Gateway) discover(ctx context.Context) {
 					left = append(left, id)
 				}
 			case foundLocked(d) && !g.known[id] && d.lease == nil:
-				// Found on Wi-Fi and never used: nothing to keep once it
-				// is gone (wifi.go).
+				// Found on Wi-Fi, or new while adding new phones
+				// automatically is off, and never used: nothing to keep
+				// once it is gone (wifi.go, newphones.go).
 				g.dropWindowLocked(id)
 				delete(g.devices, id)
 				left = append(left, id)
@@ -543,6 +552,14 @@ func (g *Gateway) discover(ctx context.Context) {
 		for id := range g.removed {
 			if !seenAll[id] {
 				g.removedUnplugged[id] = true
+			}
+		}
+		// A new phone the person ignored that left its cable, or an
+		// emulator that quit, is new again when it comes back
+		// (newphones.go).
+		for id := range g.ignored {
+			if !seenAll[id] {
+				delete(g.ignored, id)
 			}
 		}
 		g.mu.Unlock()
@@ -611,6 +628,11 @@ func unlisted(d *device) bool {
 // should be opened.
 func (g *Gateway) updateDevice(p driver.Provider, info driver.Info) *device {
 	g.mu.Lock()
+	if g.ignoredLocked(info) {
+		// New, and the person chose Ignore (newphones.go).
+		g.mu.Unlock()
+		return nil
+	}
 	if g.removed[info.ID] {
 		if !cabled(info) || info.Virtual {
 			// The person removed it; the provider lists it over the
@@ -671,8 +693,10 @@ func (g *Gateway) updateDevice(p driver.Provider, info driver.Info) *device {
 		// any phone that drops from now (expireOffline).
 		d.offlineSince = time.Now()
 	}
-	if cabled(info) && info.State != driver.StateUnauthorized {
-		g.knowLocked(d) // a phone on a cable that trusts the computer is the person's (wifi.go)
+	if cabled(info) && info.State != driver.StateUnauthorized && info.Setup != driver.SetupConfirmNew {
+		// A phone on a cable that trusts the computer is the person's
+		// (wifi.go), unless its provider holds it as new (newphones.go).
+		g.knowLocked(d)
 	}
 	// The phone moved between its cable and Wi-Fi: its session goes with
 	// the old connection, and it opens again over the new one below, while
@@ -792,6 +816,9 @@ func (g *Gateway) open(ctx context.Context, d *device, p driver.Provider) {
 	g.noteWorkLocked(d)
 	info, over := d.info, d.over
 	leased := d.lease != nil
+	if leased && g.trafficOn[d.id] {
+		g.captureSoon() // its route went with the connection it had
+	}
 	if d.lease != nil {
 		// A task that connected while the phone waited for a step has not
 		// recorded yet (firstScreen); for others this does nothing.

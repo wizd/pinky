@@ -209,6 +209,9 @@ type Provider struct {
 	usbNodes func() ([]usbNode, error)
 	// avd starts the Android Virtual Devices (avd.go).
 	avd *avdLauncher
+	// newp holds the phones Pinky has not used while adding new phones
+	// automatically is off (newphones.go).
+	newp newPhones
 
 	// only limits the driver to some phones, by id; nil: all (limit.go).
 	only func(id string) bool
@@ -327,6 +330,9 @@ func (p *Provider) List(ctx context.Context) ([]driver.Info, error) {
 			}
 		}
 	}
+	// Before anything is done on them: a phone held waits for the person
+	// (newphones.go).
+	p.holdNew(entries, infos, props)
 	if p.ids != nil {
 		p.ids.apply(ctx, entries, infos, props)
 	}
@@ -736,6 +742,9 @@ func (p *Provider) OpenDevice(ctx context.Context, id string) (*Device, error) {
 	}
 	if best.State != driver.StateOnline {
 		return nil, fmt.Errorf("android: %s is %s: %s: %w", id, best.State, best.Detail, driver.ErrOffline)
+	}
+	if err := p.refuseHeld(bestEntry, id, bestProps); err != nil {
+		return nil, err
 	}
 	info := *best
 	info.ID = bestEntry.Serial // the device talks to adb by its serial

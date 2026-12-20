@@ -445,6 +445,20 @@ func (p *onlyPairer) UseOverWiFi(id string) {
 	}
 }
 
+// SetAutoAdd and Unuse pass on whether new phones wait for the person's
+// Use (driver.NewPhoneHolder).
+func (p *onlyPairer) SetAutoAdd(on bool) {
+	if h, ok := p.pairer.(driver.NewPhoneHolder); ok {
+		h.SetAutoAdd(on)
+	}
+}
+
+func (p *onlyPairer) Unuse(id string) {
+	if h, ok := p.pairer.(driver.NewPhoneHolder); ok {
+		h.Unuse(id)
+	}
+}
+
 func (p *onlyPairer) TrustPhone(ctx context.Context, id string) error {
 	t, ok := p.pairer.(driver.PhoneTruster)
 	if !ok || !p.allowed(id) {

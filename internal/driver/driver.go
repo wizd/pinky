@@ -164,6 +164,12 @@ const (
 	// iPad once paired with this computer): the person says whether it is
 	// theirs. Until then nothing is done on the phone (WiFiFinder).
 	SetupConfirmWiFi = "confirm_wifi"
+	// SetupConfirmNew: the phone is on a cable or on this computer (an
+	// Android phone plugged in, an emulator another tool started), Pinky
+	// has not used it, and the person turned adding new phones
+	// automatically off (NewPhoneHolder): they choose Use or Ignore, as
+	// for SetupConfirmWiFi. Until then nothing is done on the phone.
+	SetupConfirmNew = "confirm_new"
 	// SetupDeviceService: the computer's device service (usbmuxd on a Mac)
 	// lost the phone on Wi-Fi: the phone is on the network, but the service
 	// no longer lists it, and will not for up to an hour. Restarting the
@@ -347,7 +353,29 @@ type ObserveOptions struct {
 // TapOptions tune Tap.
 type TapOptions struct {
 	LongPress bool
+	// Count is how many times the finger taps the point, quick enough for
+	// the phone to take them as one double or triple tap (MaxTapCount at
+	// most); 0 and 1 tap once. A driver sends the taps as one gesture,
+	// with no read of the screen between them, or returns ErrUnsupported
+	// when it cannot tap that fast. With LongPress it is 0 or 1.
+	Count int
 }
+
+// MaxTapCount is the most taps TapOptions.Count asks for.
+const MaxTapCount = 3
+
+// Multi-tap timing: how long each tap of a double or triple tap holds the
+// finger down, and how long the finger stays up between them. Both phones
+// take taps up to about 300 ms apart as one double tap (iOS's
+// UITapGestureRecognizer, Android's ViewConfiguration double-tap timeout);
+// these keep each tap short and the whole gesture well inside that.
+const (
+	MultiTapHold = 60 * time.Millisecond
+	MultiTapGap  = 100 * time.Millisecond
+)
+
+// Taps is how many times opt taps: Count, or 1 when it is 0 or less.
+func (opt TapOptions) Taps() int { return max(opt.Count, 1) }
 
 // TypeOptions tune Type.
 type TypeOptions struct {
@@ -464,6 +492,12 @@ type Stream interface {
 
 // Optional capabilities. The gateway checks for them with type assertions.
 
+// ScreenSizer reports the size in pixels of the screen at the top left of
+// the frame before rotation, or 0, 0 if unknown. Stream.Size includes padding.
+type ScreenSizer interface {
+	ScreenSize() (width, height int)
+}
+
 // TouchAction is a raw touch phase, used for the person's input on the mirror.
 type TouchAction string
 
@@ -567,8 +601,8 @@ type Notification struct {
 // notification banner that arrived after the read the tap was aimed on
 // (GitHub issue #330): the gateway then sends no touch that such a window
 // would take instead of what it was aimed at. A window the last read showed
-// is not new: the read left out the app's elements under it and listed the
-// window's own. An error means the driver could not tell in time:
+// is not new where the read left out the app's elements under it and listed
+// the window's own. An error means the driver could not tell in time:
 // ErrNoOverlayLook when it has no way to look now, and the tap goes ahead;
 // any other error, ctx's deadline among them, when a look was tried and did
 // not answer, and a tap at the top of the screen, where banners come, returns
@@ -1670,6 +1704,25 @@ type WiFiUser interface {
 	// was on a cable, or the person chose to use it. The provider then
 	// prepares and opens it over Wi-Fi too.
 	UseOverWiFi(id string)
+}
+
+// NewPhoneHolder is a WiFiUser that can also leave alone a phone it has
+// not used that it reaches on a cable or on this computer, as the person
+// chooses in Settings › Phones (Android: a phone plugged in, an emulator
+// another tool started). Holding, it lists such a phone with
+// SetupConfirmNew, having read no more than its name, model and OS
+// version, and neither marks, prepares nor opens it until the gateway
+// says the phone is the person's (UseOverWiFi). A virtual phone the person
+// started or used from Add phone (VirtualLauncher.StartVirtual) is theirs.
+type NewPhoneHolder interface {
+	// SetAutoAdd turns adding new phones automatically on, which is how a
+	// provider starts, or off.
+	SetAutoAdd(on bool)
+	// Unuse takes back UseOverWiFi for a phone the gateway forgot by
+	// itself (an emulator that went away, whose next run is likely
+	// another phone under the same id): held, the provider lists it as
+	// new again when it comes back.
+	Unuse(id string)
 }
 
 // PhoneTruster is a Provider that checks that a phone reached over the

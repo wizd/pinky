@@ -29,9 +29,9 @@ func re(s string) *regexp.Regexp { return regexp.MustCompile(s) }
 
 // An action as describe words it, in the past tense.
 var (
-	reTapLabel   = re(`^(Tapped|Long-pressed) “(.*)”$`)
-	reTapAt      = re(`^(Tapped|Long-pressed) at (-?\d+),(-?\d+)$`)
-	reTapBare    = re(`^(Tapped|Long-pressed)$`)
+	reTapLabel   = re(`^(Tapped|Long-pressed|Double-tapped|Triple-tapped) “(.*)”$`)
+	reTapAt      = re(`^(Tapped|Long-pressed|Double-tapped|Triple-tapped) at (-?\d+),(-?\d+)$`)
+	reTapBare    = re(`^(Tapped|Long-pressed|Double-tapped|Triple-tapped)$`)
 	reTyped      = re(`^Typed “(.*?)”(?: into “(.*)”)?( and submitted)?$`)
 	reSwipeIn    = re(`^Swiped (\S+) in “(.*)”$`)
 	reSwipeFrom  = re(`^Swiped from (-?\d+),(-?\d+) to (-?\d+),(-?\d+)$`)
@@ -73,7 +73,7 @@ var (
 
 // action is a parsed action, which says itself as done or as asked.
 type action struct {
-	verb                 string // tap, longpress, type, swipe, swipefrom, zoomin, zoomout, turn, drag, dragfrom, press, open, openlink, openin, openregion, set, stoplocation, copy, copymany, list, copyfrom, copyto, receive, install, update, uninstall, stop, installfrom, readlogs, readtraffic, readtrafficwith, readbodies
+	verb                 string // tap, longpress, doubletap, tripletap, type, swipe, swipefrom, zoomin, zoomout, turn, drag, dragfrom, press, open, openlink, openin, openregion, set, stoplocation, copy, copymany, list, copyfrom, copyto, receive, install, update, uninstall, stop, installfrom, readlogs, readtraffic, readtrafficwith, readbodies
 	label, text, x, y    string
 	x2, y2, dir, key     string
 	app, files, phone    string
@@ -257,8 +257,13 @@ func parseAppAsked(s string) (action, bool) {
 }
 
 func tapVerb(s string) string {
-	if s == "Long-pressed" {
+	switch s {
+	case "Long-pressed":
 		return "longpress"
+	case "Double-tapped":
+		return "doubletap"
+	case "Triple-tapped":
+		return "tripletap"
 	}
 	return "tap"
 }
@@ -266,6 +271,22 @@ func tapVerb(s string) string {
 // done says the action as a step that happened, as "Tapped “Pay”" does.
 func (a action) done() string {
 	switch a.verb {
+	case "doubletap":
+		switch {
+		case a.into:
+			return locales.GwDidDoubleTap(a.label)
+		case a.placed:
+			return locales.GwDidDoubleTapAt(a.x, a.y)
+		}
+		return locales.GwDidDoubleTapBare()
+	case "tripletap":
+		switch {
+		case a.into:
+			return locales.GwDidTripleTap(a.label)
+		case a.placed:
+			return locales.GwDidTripleTapAt(a.x, a.y)
+		}
+		return locales.GwDidTripleTapBare()
 	case "tap", "longpress":
 		long := a.verb == "longpress"
 		switch {
@@ -340,6 +361,22 @@ func (a action) done() string {
 // does.
 func (a action) ask() string {
 	switch a.verb {
+	case "doubletap":
+		switch {
+		case a.into:
+			return locales.GwDoDoubleTap(a.label)
+		case a.placed:
+			return locales.GwDoDoubleTapAt(a.x, a.y)
+		}
+		return locales.GwDoDoubleTapBare()
+	case "tripletap":
+		switch {
+		case a.into:
+			return locales.GwDoTripleTap(a.label)
+		case a.placed:
+			return locales.GwDoTripleTapAt(a.x, a.y)
+		}
+		return locales.GwDoTripleTapBare()
 	case "tap", "longpress":
 		long := a.verb == "longpress"
 		switch {
@@ -796,7 +833,7 @@ var (
 	reLinkTitle   = re(`^Open “(.*)” in (.+)\?$`)
 	reOpenTitle   = re(`^Open (.+)\?$`)
 	reChangeTitle = re(`^Change “(.*)”\?$`)
-	reTapTitle    = re(`^(Tap|Long-press|Type into|Swipe|Drag) “(.*)”\?$`)
+	reTapTitle    = re(`^(Tap|Long-press|Double-tap|Triple-tap|Type into|Swipe|Drag) “(.*)”\?$`)
 	rePressTitle  = re(`^Press (\S+) in “(.*)”\?$`)
 	reAgentTitle  = re(`^Let (.+) use your phones\?$`)
 	reAskedTitle  = re(`^((?:Copy|Install|Update|Uninstall|Stop) .+|Read the logs of .+|Read the network traffic of .+|Read the request and response bodies in the network traffic of .+)\?$`)
@@ -826,6 +863,10 @@ func approvalText(s string) string {
 			return locales.GwAskTap(m[2])
 		case "Long-press":
 			return locales.GwAskLongPress(m[2])
+		case "Double-tap":
+			return locales.GwAskDoubleTap(m[2])
+		case "Triple-tap":
+			return locales.GwAskTripleTap(m[2])
 		case "Type into":
 			return locales.GwAskTypeInto(m[2])
 		case "Drag":
@@ -877,7 +918,8 @@ func approvalText(s string) string {
 // itself ("Tap at 540,1200?", internal/gateway's question), each with
 // describe's past tense, which parseAction reads.
 var askedVerbs = map[string]string{
-	"Tap": "Tapped", "Long-press": "Long-pressed", "Type": "Typed", "Swipe": "Swiped",
+	"Tap": "Tapped", "Long-press": "Long-pressed", "Double-tap": "Double-tapped", "Triple-tap": "Triple-tapped",
+	"Type": "Typed", "Swipe": "Swiped",
 	"Zoom": "Zoomed", "Turn": "Turned", "Drag": "Dragged", "Press": "Pressed",
 }
 
@@ -1075,6 +1117,8 @@ func statusLine(d gateway.DeviceView) string {
 		return locales.GwStatusBusyComputer()
 	case "Found on Wi-Fi":
 		return locales.GwStatusFoundOnWiFi()
+	case "New phone":
+		return locales.GwStatusNewPhone()
 	case "Not the same phone":
 		return locales.GwStatusPhoneChanged()
 	case "Locked on Wi-Fi":

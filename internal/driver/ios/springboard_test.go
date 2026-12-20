@@ -163,22 +163,61 @@ func TestSpringBoardOverlaysWaitsForLook(t *testing.T) {
 	}
 }
 
-// Before a tap, only what came since the last read counts: the read left
-// out the app's elements under what it showed. Status banners take no
-// touches that matter, and on SpringBoard's own screen nothing applies.
+// Before a tap, what the last read showed counts only where it left the
+// app's elements out: an alert it showed does not, a banner it did not
+// does. A status banner that came since counts too, as a banner sliding
+// in may have no button yet (GitHub issue #330); one the read showed does
+// not. On SpringBoard's own screen nothing applies.
 func TestNewOverlayRects(t *testing.T) {
 	hud := sbOverlay{key: [2]uint64{37, 700}, els: []raxElement{
 		sbEl(700, -1, xcStaticText, traitStaticText, "Silent Mode", axpRect{100, 10, 175, 36})}}
 	p := &sbProbe{overlays: []sbOverlay{timerAlert(), banner(), hud}, at: time.Now()}
-	got := newOverlayRects(p, map[[2]uint64]bool{timerAlert().key: true}, 3, 0, 1125, 2436)
+	d := &Device{}
+	d.noteReadOverlays(3, 0, 1125, 2436, []sbOverlay{timerAlert(), hud})
+	got, seen := newOverlayRects(p, d.sb.read, 3, 0, 1125, 2436)
 	if len(got) != 1 || got[0] != (screen.Rect{X: 24, Y: 30, W: 1077, H: 240}) {
 		t.Errorf("new overlays %v; want the banner alone", got)
 	}
-	if got := newOverlayRects(p, nil, 3, 0, 1125, 2436); len(got) != 2 {
+	want := []string{"500 dialog 0,0 1125x2436 read", "600 notification 24,30 1077x240 covers (new)", "700 toast 300,30 525x108 read"}
+	if strings.Join(seen, "|") != strings.Join(want, "|") {
+		t.Errorf("logged %q, want %q", seen, want)
+	}
+	if got, _ := newOverlayRects(p, nil, 3, 0, 1125, 2436); len(got) != 3 {
 		t.Errorf("after a read that showed none: %v", got)
 	}
-	if got := newOverlayRects(&sbProbe{front: true, overlays: p.overlays}, nil, 3, 0, 1125, 2436); len(got) != 0 {
+	if got, _ := newOverlayRects(&sbProbe{front: true, overlays: p.overlays}, nil, 3, 0, 1125, 2436); len(got) != 0 {
 		t.Errorf("with SpringBoard in front: %v", got)
+	}
+}
+
+// A banner the read saw while it slid in, with no button yet, was a status
+// banner to it, and the app's Back button under it stayed listed. Once the
+// banner has its button, a tap on Back would open it: it counts, though
+// SpringBoard kept its ID (GitHub issue #330). So does a banner that came
+// down further than the read saw it.
+func TestNewOverlayRectsChanged(t *testing.T) {
+	sliding := sbOverlay{key: banner().key, els: []raxElement{
+		sbEl(600, -1, xcStaticText, traitStaticText, "Messages, Anna", axpRect{8, 0, 359, 40})}}
+	d := &Device{}
+	d.noteReadOverlays(3, 0, 1125, 2436, []sbOverlay{sliding})
+	if ro := d.sb.read[banner().key]; ro.kind != screen.EventToast || !ro.rect.Empty() {
+		t.Fatalf("the read made %+v of a status banner; want no place left out", ro)
+	}
+	p := &sbProbe{overlays: []sbOverlay{banner()}, at: time.Now()}
+	got, seen := newOverlayRects(p, d.sb.read, 3, 0, 1125, 2436)
+	if len(got) != 1 || !got[0].Contains(screen.Point{X: 93, Y: 228}) || len(seen) != 1 || !strings.HasSuffix(seen[0], "covers (was toast)") {
+		t.Errorf("a banner that got its button: %v %q", got, seen)
+	}
+
+	half := banner()
+	half.els[0].Frame = axpRect{8, -40, 359, 80}
+	d.noteReadOverlays(3, 0, 1125, 2436, []sbOverlay{half})
+	if got, seen := newOverlayRects(p, d.sb.read, 3, 0, 1125, 2436); len(got) != 1 || !strings.HasSuffix(seen[0], "covers (moved)") {
+		t.Errorf("a banner that came down further: %v %q", got, seen)
+	}
+	d.noteReadOverlays(3, 0, 1125, 2436, []sbOverlay{banner()})
+	if got, seen := newOverlayRects(p, d.sb.read, 3, 0, 1125, 2436); len(got) != 0 || !strings.HasSuffix(seen[0], " read") {
+		t.Errorf("the banner where the read saw it: %v %q", got, seen)
 	}
 }
 
@@ -187,7 +226,7 @@ func TestNewOverlayRects(t *testing.T) {
 func TestNewOverlaysNoSession(t *testing.T) {
 	d := &Device{}
 	d.noteReadOverlays(3, 0, 1125, 2436, []sbOverlay{banner()})
-	if !d.sb.read[banner().key] || d.sb.scale != 3 || d.sb.width != 1125 || d.sb.height != 2436 {
+	if ro, ok := d.sb.read[banner().key]; !ok || ro.kind != screen.EventNotification || d.sb.scale != 3 || d.sb.width != 1125 || d.sb.height != 2436 {
 		t.Fatalf("noted read %v, scale %v, size %dx%d", d.sb.read, d.sb.scale, d.sb.width, d.sb.height)
 	}
 	if _, err := d.NewOverlays(context.Background()); !errors.Is(err, driver.ErrNoOverlayLook) {
@@ -212,5 +251,21 @@ func TestKickSpringBoardAfterFailure(t *testing.T) {
 	d.sb.running = running
 	if got := d.kickSpringBoard(nil, true); got != running {
 		t.Fatal("a forced kick did not wait for the look in flight")
+	}
+}
+
+// The log of a tap's check lists the status bar's items, with the label of
+// one that is a button: the breadcrumb back to the app that opened this
+// one, at the top left, takes a tap there, and the check does not count
+// it (GitHub issue #330).
+func TestStatusLines(t *testing.T) {
+	clock := sbOverlay{key: [2]uint64{37, 800}, els: []raxElement{
+		sbEl(800, -1, xcStaticText, traitStatusBar|traitStaticText, "9:41", axpRect{30, 14, 50, 22})}}
+	crumb := sbOverlay{key: [2]uint64{37, 801}, els: []raxElement{
+		sbEl(801, -1, 0, traitStatusBar|traitButton, "Back to Safari", axpRect{16, 36, 80, 16})}}
+	got := statusLines(&sbProbe{status: []sbOverlay{clock, crumb}}, 3, 0, 1125, 2436)
+	want := []string{"800 90,42 150x66 traits=0x800040", `801 48,108 240x48 traits=0x800001 button "Back to Safari"`}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("logged %q, want %q", got, want)
 	}
 }

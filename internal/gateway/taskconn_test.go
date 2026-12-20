@@ -25,6 +25,7 @@ type twoWayPhone struct {
 	askOnOpen bool          // opening through the helper finds the phone asking for its passcode
 	slow      time.Duration // how long opening through the helper takes
 	bareCore  bool          // over CoreDevice it has no switches and no second finger, as the iOS provider
+	coreTurns bool          // with bareCore, it turns its screen over CoreDevice (driver.SwitchHaver)
 	opens     []string
 }
 
@@ -81,9 +82,12 @@ func (p *twoWayPhone) Open(ctx context.Context, id string) (driver.Device, error
 	}
 	dev, err := p.Provider.Open(ctx, id)
 	p.mu.Lock()
-	bare := p.bareCore
+	bare, turns := p.bareCore, p.coreTurns
 	p.mu.Unlock()
 	if err == nil && bare && b == wayCoreDevice {
+		if turns {
+			return coreTurning{coreOnly{dev}}, nil
+		}
 		return coreOnly{dev}, nil
 	}
 	return dev, err

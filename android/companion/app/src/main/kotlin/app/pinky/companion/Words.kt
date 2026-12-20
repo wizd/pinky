@@ -282,7 +282,8 @@ object Words {
     private val RUNNING = setOf("working", "waiting", "paused")
 
     private val IMPERATIVES = listOf(
-        "Long-pressed " to "long-press ", "Tapped " to "tap ", "Typed " to "type ", "Swiped " to "swipe ",
+        "Long-pressed " to "long-press ", "Double-tapped " to "double-tap ", "Triple-tapped " to "triple-tap ",
+        "Tapped " to "tap ", "Typed " to "type ", "Swiped " to "swipe ",
         "Pressed " to "press ", "Opened " to "open ", "Zoomed " to "zoom ", "Turned " to "turn ",
         "Dragged " to "drag ",
     )

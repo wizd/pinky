@@ -141,6 +141,9 @@ type raxSession struct {
 	mu     sync.Mutex
 	waiter chan *axpResponse
 	broken bool // a request timed out; a late answer would be misread
+	// answer answers requests in the phone's place; nil: the phone. For
+	// tests, which return errRAXTimeout for a request left unanswered.
+	answer func(axpRequest) (*axpResponse, error)
 	// daemon is the pid of the axauditd serving the session, 0 unless
 	// known; daemonRead is set once readDaemon is done, either way.
 	daemon     int
@@ -508,6 +511,16 @@ func (s *raxSession) request(ctx context.Context, r axpRequest) (*axpResponse, e
 		s.broken = true
 		s.mu.Unlock()
 		return nil, err
+	}
+	if s.answer != nil {
+		resp, err := s.answer(r)
+		if err != nil {
+			return fail(err)
+		}
+		s.mu.Lock()
+		s.waiter = nil
+		s.mu.Unlock()
+		return resp, nil
 	}
 	if err := s.ch.MethodCallAsync("processDataFromHost:", b); err != nil {
 		return fail(err)

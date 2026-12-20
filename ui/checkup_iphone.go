@@ -164,6 +164,9 @@ func (a *app) iphoneCheckWords(d gateway.DeviceView, ck driver.Check) (w checkWo
 			// service back, which Pinky never does itself; no button. The
 			// driver's details keep the last error.
 			w.text = locales.CheckReadingStuck()
+			if strings.HasPrefix(d.Info.Model, "iPad") {
+				w.text = locales.CheckReadingStuckIPad()
+			}
 		default:
 			return w, false
 		}

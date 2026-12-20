@@ -3,6 +3,7 @@ package adb
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // Reverse has connections to remote on the phone reach local on the
@@ -22,6 +23,8 @@ func (c *Client) reverse(ctx context.Context, serial, service string) error {
 		return err
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
 	// The phone's adb answers a second time with the result.
 	if err := readStatus(conn); err != nil {
 		return ctxErr(ctx, fmt.Errorf("adb: %s: %w", firstWord(service), err))

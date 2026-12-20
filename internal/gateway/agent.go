@@ -2423,7 +2423,11 @@ func (g *Gateway) handedBackResult(ctx context.Context, l *lease, note string) *
 		})
 	}
 	if err != nil {
-		return g.finish(l, g.readError(l, err))
+		// The handoff has ended: no later call returns the note.
+		res := g.readError(l, err)
+		res.Note = note
+		res.Message = "The person handed control back. " + res.Message
+		return g.finish(l, res)
 	}
 	res := g.screenResult(l, cur, true)
 	g.startShot(l.dev, cur)

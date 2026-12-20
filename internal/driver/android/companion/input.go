@@ -17,6 +17,20 @@ type Stroke struct {
 	Duration time.Duration
 }
 
+// TapStrokes are the strokes of n taps at p: one stroke held hold when n
+// is 1, else n strokes held multiHold, each starting gap after the one
+// before it lifted, which Android plays as one double or triple tap.
+func TapStrokes(p screen.Point, hold time.Duration, n int, multiHold, gap time.Duration) []Stroke {
+	if n <= 1 {
+		return []Stroke{{Points: []screen.Point{p}, Duration: hold}}
+	}
+	out := make([]Stroke, n)
+	for i := range out {
+		out[i] = Stroke{Points: []screen.Point{p}, Start: time.Duration(i) * (multiHold + gap), Duration: multiHold}
+	}
+	return out
+}
+
 // Segment is one leg of a finger that does not lift between legs: it moves
 // along Points in Duration, and one point rests there.
 type Segment struct {

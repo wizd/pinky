@@ -46,6 +46,7 @@ type routeProvider struct {
 	mu      sync.Mutex
 	setting string
 	routes  int
+	reverse int  // the port that reaches the computer, 0 for none
 	away    bool // the phone cannot be reached
 }
 
@@ -59,8 +60,29 @@ func (p *routeProvider) RouteProxy(_ context.Context, _ string, port int) error 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.setting = "127.0.0.1:" + strconv.Itoa(port)
+	p.reverse = port
 	p.routes++
 	return nil
+}
+
+func (p *routeProvider) KeepProxy(_ context.Context, _ string, port int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reverse = port
+	return nil
+}
+
+// dropReverse is the phone's connection dropping: adb forgets the port.
+func (p *routeProvider) dropReverse() {
+	p.mu.Lock()
+	p.reverse = 0
+	p.mu.Unlock()
+}
+
+func (p *routeProvider) reversed() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reverse
 }
 
 func (p *routeProvider) UnrouteProxy(_ context.Context, _ string, port int, prev string) error {
@@ -72,6 +94,7 @@ func (p *routeProvider) UnrouteProxy(_ context.Context, _ string, port int, prev
 	if p.setting == "127.0.0.1:"+strconv.Itoa(port) {
 		p.setting = prev
 	}
+	p.reverse = 0
 	return nil
 }
 
@@ -640,6 +663,39 @@ func TestTrafficRoute(t *testing.T) {
 	g.Close()
 	if rp.now() != "10.0.0.8:3128" {
 		t.Fatalf("after Close: %q", rp.now())
+	}
+}
+
+// A phone whose connection drops for a moment in a task, or moves from its
+// cable to Wi-Fi, loses the port that leads to Pinky while its proxy still
+// points there: the route is made whole again, and a proxy the person set
+// meanwhile stays.
+func TestTrafficRouteAfterReconnect(t *testing.T) {
+	g, rp := newRouteGateway(t, t.TempDir())
+	defer g.Close()
+	if err := g.SetTraffic("pixel", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.SetTrafficRoute("pixel", true); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := connect(t, g, "Look at requests")
+	waitUntil(t, "the route", func() bool { st, _ := g.TrafficSetup("pixel"); return st.Routed })
+	port := g.trafficPort()
+	rp.dropReverse()
+	waitUntil(t, "the port back", func() bool { return rp.reversed() == port })
+
+	rp.mu.Lock()
+	rp.setting, rp.reverse = "10.0.0.9:8080", 0
+	rp.mu.Unlock()
+	waitUntil(t, "the port back", func() bool { return rp.reversed() == port })
+	if rp.now() != "10.0.0.9:8080" {
+		t.Fatalf("the person's own proxy was overwritten: %q", rp.now())
+	}
+	mustStatus(t, s.Release(context.Background(), ReleaseRequest{Outcome: "done"}), StatusSettled)
+	waitUntil(t, "the port gone", func() bool { return rp.reversed() == 0 })
+	if rp.now() != "10.0.0.9:8080" {
+		t.Fatalf("the person's own proxy was overwritten after the task: %q", rp.now())
 	}
 }
 

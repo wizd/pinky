@@ -283,6 +283,11 @@ func (a *app) plugStatus(c *mg.Context, d *gateway.DeviceView) {
 		} else {
 			c.After(time.Second)
 		}
+	case newPhone(*d):
+		// New, and adding new phones automatically is off: Use or
+		// Ignore (wifi.go).
+		guideWaiting(c, locales.AddAndroidFoundNew(d.Info.Name))
+		a.foundButtons(c, *d, false)
 	case d.Info.State == driver.StateNeedsSetup &&
 		(d.Info.Setup == driver.SetupUSBPermission || (d.Info.Setup == "" && runtime.GOOS == "linux")):
 		guideProblem(c, locales.CheckUSBPermission(), d.Info.Detail)

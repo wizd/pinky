@@ -258,7 +258,7 @@ func (e xmlElem) attr(name string, id uint32) (xmlAttr, bool) {
 		}
 	}
 	for _, a := range e.attrs {
-		if a.name == name && (id == 0) == (a.ns == "") {
+		if a.name == name && id == 0 && a.ns == "" {
 			return a, true
 		}
 		if a.name == name && id != 0 && a.ns == androidNS {

@@ -100,6 +100,13 @@ type Device struct {
 	running   bool
 	watchOnce sync.Once
 
+	// cdTurnable says the phone turns over CoreDevice (turn.go),
+	// cdTurnKnown that it answered either way, and cdTurnAsked when it was
+	// last asked (unix nanos).
+	cdTurnable  atomic.Bool
+	cdTurnKnown atomic.Bool
+	cdTurnAsked atomic.Int64
+
 	lastInput  atomic.Int64 // unix nanos of the last input or launch Pinky sent
 	lastLaunch atomic.Int64 // unix nanos of when the phone last answered a launch Pinky sent (markLaunched)
 	lastShot   atomic.Int64 // unix nanos of the last screenshot the phone gave
@@ -224,13 +231,23 @@ type Device struct {
 
 	logs appLogs // the apps whose logs a task reads (logs.go)
 
-	typeStats      TypeStats   // guarded by mu
-	inputNote      string      // for the agent, about the last Type (TakeInputNote); guarded by mu
-	keysOnly       bool        // Type skips the pasteboard (TypeByKeys); guarded by mu
-	framesAfter    time.Time   // no frames of the video for pictures until then (capture.go); guarded by mu
-	lastTap        tapRecord   // most recent non-long-press Tap, for refocusing after ensureKeyboard; guarded by mu
+	// typing is the Type call in progress, nil outside one: typeText sets
+	// and clears it under inputMu, and only that call's steps use it
+	// (typecall.go).
+	typing *typeCall
+	// raxDialFn dials remoteAXService for raxReady; nil: dialRAX over the
+	// link. For tests.
+	raxDialFn func(ctx context.Context, wait time.Duration) (*raxSession, error)
+	// pressFn takes the strokes pressKeys would send; nil: the phone's
+	// virtual keyboard. For tests.
+	pressFn func(strokes []keyStroke) error
+
+	typeStats   TypeStats // guarded by mu
+	inputNote   string    // for the agent, about the last Type (TakeInputNote); guarded by mu
+	keysOnly    bool      // Type skips the pasteboard (TypeByKeys); guarded by mu
+	framesAfter time.Time // no frames of the video for pictures until then (capture.go); guarded by mu
+	sampledAt   time.Time // when noteRead last logged a quicker read (sampleNow); guarded by mu
 	safariNoTunnel atomic.Bool // set when Safari could not reach host IPv6 inside CoreDevice tunnel
-	sampledAt      time.Time   // when noteRead last logged a quicker read (sampleNow); guarded by mu
 
 	imageDir string // Pinky's folder for developer disk images (checkup.go)
 
@@ -344,6 +361,8 @@ func (d *Device) readDisplays(ctx context.Context) error {
 	if mayFold(d.info.Model, d.info.OSVersion) && d.foldAsked.CompareAndSwap(0, time.Now().UnixNano()) {
 		d.askHingeLater(e)
 	}
+	d.cdTurnAsked.Store(time.Now().UnixNano())
+	go d.askTurn()
 	d.noteDisplays(di)
 	return nil
 }
@@ -1049,21 +1068,28 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// Tap implements driver.Device.
+// Tap implements driver.Device. A double or triple tap (opt.Count) goes
+// out as one gesture: one read of the display, then each tap's touch
+// down and up, driver.MultiTapGap apart, as the person's finger would
+// (GitHub issue #374: Type to Siri opens on a double tap at the bottom of
+// the screen, which two Taps a second apart are not).
 func (d *Device) Tap(ctx context.Context, p screen.Point, opt driver.TapOptions) error {
-	hold := 60 * time.Millisecond
+	if opt.LongPress && opt.Taps() > 1 {
+		return errors.New("a long press taps once")
+	}
 	if opt.LongPress {
-		hold = 800 * time.Millisecond
+		return d.gesture(ctx, []screen.Point{p}, 800*time.Millisecond)
 	}
-	err := d.gesture(ctx, []screen.Point{p}, hold)
-	if err == nil {
-		if opt.LongPress {
-			d.clearLastTap()
-		} else {
-			d.recordTap(p)
-		}
+	return d.strokes(ctx, tapStrokes(p, opt.Taps()), driver.MultiTapGap, nil)
+}
+
+// tapStrokes are n taps at p, each held driver.MultiTapHold.
+func tapStrokes(p screen.Point, n int) [][]driver.DragStep {
+	out := make([][]driver.DragStep, n)
+	for i := range out {
+		out[i] = []driver.DragStep{{P: p}, {Wait: driver.MultiTapHold, P: p}}
 	}
-	return err
+	return out
 }
 
 // swipeRest is how long a swipe's finger rests at its end before it lifts.
@@ -1080,9 +1106,9 @@ const swipeRest = 150 * time.Millisecond
 // sees every row. A swipe from the edge of the screen toward its middle
 // is a system gesture (Home from the bottom, back from the left, the
 // Notification Center from the top), which iOS takes only at speed, so
-// it is lifted still moving, as fling does.
+// it is lifted still moving, as fling does, and only from the edge
+// itself, so it starts there (edgeStart).
 func (d *Device) Swipe(ctx context.Context, from, to screen.Point, dur time.Duration) error {
-	d.clearLastTap()
 	s := d.freshDisplay(ctx).upright()
 	return d.gestureSteps(ctx, swipeSteps(from, to, dur, s.Width, s.Height), nil)
 }
@@ -1096,13 +1122,14 @@ func (d *Device) fling(ctx context.Context, from, to screen.Point, dur time.Dura
 
 // swipeSteps is the finger's path for Swipe on a screen of w by h pixels
 // (0 when unknown): eased in and out and resting swipeRest at to, or a
-// fling's steady line for a swipe from the screen's edge.
+// fling's steady line for a swipe from the screen's edge, which starts on
+// the edge's last row or column (edgeStart).
 func swipeSteps(from, to screen.Point, dur time.Duration, w, h int) []driver.DragStep {
 	if dur <= 0 {
 		dur = 300 * time.Millisecond
 	}
 	if edgeSwipe(from, to, w, h) {
-		path := swipePath(from, to, dur)
+		path := swipePath(edgeStart(from, to, w, h), to, dur)
 		steps := make([]driver.DragStep, 0, len(path))
 		steps = append(steps, driver.DragStep{P: path[0]})
 		for _, p := range path[1:] {
@@ -1123,6 +1150,35 @@ func edgeSwipe(from, to screen.Point, w, h int) bool {
 	mx, my := max(w/50, 1), max(h/50, 1)
 	return (from.Y >= h-my && to.Y < from.Y) || (from.Y < my && to.Y > from.Y) ||
 		(from.X < mx && to.X > from.X) || (from.X >= w-mx && to.X < from.X)
+}
+
+// edgeStart moves the start of an edge swipe (edgeSwipe) onto the edge it
+// leaves: x 0 from the left, w-1 from the right, h-1 from the bottom. A
+// swipe a few pixels in did not go home or back on an iPhone 11 with iOS
+// 27.3 (GitHub issue #380, (414,1790) of 828x1792 and (1,900), (5,900):
+// the app scrolled instead), while Back (x 0) and Home's swipe and the
+// lock screen's (h-1) work. A swipe from the top keeps its start: one
+// 5 px down opened the Notification Center in that report. In a corner it
+// takes the edge the swipe moves farther away from.
+func edgeStart(from, to screen.Point, w, h int) screen.Point {
+	if w <= 0 || h <= 0 {
+		return from
+	}
+	mx, my := max(w/50, 1), max(h/50, 1)
+	p, best := from, 0
+	if from.Y >= h-my && from.Y-to.Y > best {
+		p, best = screen.Point{X: from.X, Y: h - 1}, from.Y-to.Y
+	}
+	if from.Y < my && to.Y-from.Y > best {
+		p, best = from, to.Y-from.Y // the top: as given
+	}
+	if from.X < mx && to.X-from.X > best {
+		p, best = screen.Point{X: 0, Y: from.Y}, to.X-from.X
+	}
+	if from.X >= w-mx && from.X-to.X > best {
+		p = screen.Point{X: w - 1, Y: from.Y}
+	}
+	return p
 }
 
 // swipePath is a straight line from from to to, one point per 10 ms.
@@ -1167,26 +1223,7 @@ func (d *Device) gestureHook(ctx context.Context, path []screen.Point, gap time.
 // Drag implements driver.Dragger: the finger moves in reports 10 ms apart
 // and rests without reporting.
 func (d *Device) Drag(ctx context.Context, g driver.Drag) error {
-	d.clearLastTap()
 	return d.gestureSteps(ctx, g.Steps(10*time.Millisecond), nil)
-}
-
-// tapLocked sends a short tap while the caller already holds inputMu (for
-// example, to re-focus a field after attaching the virtual keyboard).
-func (d *Device) tapLocked(ctx context.Context, p screen.Point) error {
-	return d.gestureStepsLocked(ctx, []driver.DragStep{
-		{P: p},
-		{Wait: 60 * time.Millisecond, P: p},
-	}, nil)
-}
-
-// longPressLocked holds a finger at p for hold while inputMu is held (used by
-// callout-paste recovery to open the iOS edit menu).
-func (d *Device) longPressLocked(ctx context.Context, p screen.Point, hold time.Duration) error {
-	return d.gestureStepsLocked(ctx, []driver.DragStep{
-		{P: p},
-		{Wait: hold, P: p},
-	}, nil)
 }
 
 // gestureSteps puts a finger down at steps[0], then waits each step's Wait
@@ -1194,13 +1231,26 @@ func (d *Device) longPressLocked(ctx context.Context, p screen.Point, hold time.
 // and lifts it at the last. The finger always comes up, even when ctx
 // ends mid-gesture.
 func (d *Device) gestureSteps(ctx context.Context, steps []driver.DragStep, onDown func()) error {
-	d.inputMu.Lock()
-	defer d.inputMu.Unlock()
-	return d.gestureStepsLocked(ctx, steps, onDown)
+	return d.strokes(ctx, [][]driver.DragStep{steps}, 0, onDown)
 }
 
-// gestureStepsLocked is gestureSteps with inputMu already held by the caller.
-func (d *Device) gestureStepsLocked(ctx context.Context, steps []driver.DragStep, onDown func()) error {
+// strokes is gestureSteps for a gesture whose finger lifts between
+// strokes, as a double tap's does: it goes down at each stroke's first
+// step, follows its steps, and lifts at its last, then rests apart before
+// the next. All of it maps through one read of the display and goes out
+// under one hold of inputMu, so nothing else comes between the strokes.
+// onDown runs once, after the first stroke's finger went down. The finger
+// always comes up, even when ctx ends mid-gesture, and no stroke starts
+// after that.
+func (d *Device) strokes(ctx context.Context, strokes [][]driver.DragStep, apart time.Duration, onDown func()) error {
+	d.inputMu.Lock()
+	defer d.inputMu.Unlock()
+	return d.strokesLocked(ctx, strokes, apart, onDown)
+}
+
+// strokesLocked is strokes for a caller that holds inputMu already, such
+// as Type giving a field its focus back (refocus.go).
+func (d *Device) strokesLocked(ctx context.Context, strokes [][]driver.DragStep, apart time.Duration, onDown func()) error {
 	// The whole gesture maps through one description of the screen, read
 	// fresh: the person may have turned the device since the last one, or
 	// folded it, which waitInput then follows to the display in use.
@@ -1227,12 +1277,34 @@ func (d *Device) gestureStepsLocked(ctx context.Context, steps []driver.DragStep
 	}
 	// Read again: a fold since waitInput moves the gesture to the other screen.
 	h.useSurface(touchSurface(si))
+	for i, steps := range strokes {
+		if i > 0 {
+			if err := sleepCtx(ctx, apart); err != nil {
+				return err
+			}
+		}
+		if err := d.stroke(ctx, h, si, steps, i == 0, onDown); err != nil {
+			return err
+		}
+		onDown = nil
+	}
+	return unseen
+}
+
+// stroke sends one stroke of strokes: the finger down at steps[0], along
+// the rest, and up at the last, even when ctx ends on the way. The first
+// stroke's touch is the gesture's, which a phone with several displays
+// checks the picture after (watchEcho): a double tap's later taps may
+// change nothing on their own.
+func (d *Device) stroke(ctx context.Context, h *hidSession, si screenInfo, steps []driver.DragStep, first bool, onDown func()) error {
 	x, y := panelPoint(steps[0].P, si)
 	sent := time.Now()
 	if err := h.touchAt(true, x, y); err != nil {
 		return err
 	}
-	defer d.watchEcho("touch", sent, x, y)
+	if first {
+		defer d.watchEcho("touch", sent, x, y)
+	}
 	if onDown != nil {
 		onDown()
 	}
@@ -1252,9 +1324,6 @@ func (d *Device) gestureStepsLocked(ctx context.Context, steps []driver.DragStep
 	}
 	if err := h.touchAt(false, x, y); err != nil {
 		return errors.Join(gerr, err)
-	}
-	if gerr == nil {
-		return unseen
 	}
 	return gerr
 }
@@ -1311,7 +1380,6 @@ func (d *Device) Touch(ctx context.Context, a driver.TouchAction, p screen.Point
 	x, y := panelPoint(turnPoint(native, s.Width, s.Height, s.turn()), s)
 	switch a {
 	case driver.TouchDown:
-		d.clearLastTap()
 		return h.touchAt(true, x, y)
 	case driver.TouchMove:
 		h.mu.Lock()

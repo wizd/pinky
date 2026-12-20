@@ -77,7 +77,8 @@ func (g *Gateway) discoverSoon() {
 }
 
 // UseFoundPhone lets Pinky use a phone it found on Wi-Fi, one listed with
-// driver.SetupConfirmWiFi: the person said it is theirs. Its provider
+// driver.SetupConfirmWiFi, or a new one on a cable or this computer
+// (driver.SetupConfirmNew): the person said it is theirs. Its provider
 // prepares it at once (Developer Mode, the developer disk image), and the
 // gateway opens it once it is ready. The choice is saved.
 func (g *Gateway) UseFoundPhone(deviceID string) error {
@@ -101,10 +102,19 @@ func (g *Gateway) UseFoundPhone(deviceID string) error {
 
 // IgnoreFoundPhone leaves a phone Pinky found on Wi-Fi alone: it is removed
 // as by RemoveDevice (it has no history), so it stays off the list while it
-// is on Wi-Fi, and comes back once it is plugged in.
+// is on Wi-Fi, and comes back once it is plugged in. A new phone on a cable
+// or this computer (driver.SetupConfirmNew) goes off the list only while
+// it stays listed (newphones.go).
 func (g *Gateway) IgnoreFoundPhone(ctx context.Context, deviceID string) error {
 	g.mu.Lock()
 	d := g.devices[deviceID]
+	if d != nil && newLocked(d) {
+		g.ignoreNewLocked(d)
+		g.mu.Unlock()
+		g.log.Info("new phone ignored", "device", deviceID, "name", d.name())
+		g.emit(Event{Kind: EventDevices, DeviceID: deviceID})
+		return nil
+	}
 	g.mu.Unlock()
 	if d == nil {
 		return ErrUnknownDevice
@@ -123,9 +133,11 @@ func lockedOnWiFi(d *device) bool {
 }
 
 // foundLocked reports whether the phone waits for the person to say
-// whether it is theirs. The caller holds g.mu.
+// whether it is theirs: found on Wi-Fi, or new while adding new phones
+// automatically is off (newLocked). The caller holds g.mu.
 func foundLocked(d *device) bool {
-	return !d.online && d.info.State == driver.StateNeedsSetup && d.info.Setup == driver.SetupConfirmWiFi
+	return !d.online && d.info.State == driver.StateNeedsSetup &&
+		(d.info.Setup == driver.SetupConfirmWiFi || d.info.Setup == driver.SetupConfirmNew)
 }
 
 // changedLocked reports whether the phone's connection over the network

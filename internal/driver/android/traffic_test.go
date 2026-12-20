@@ -73,6 +73,25 @@ func TestPhoneAddrsForTraffic(t *testing.T) {
 	}
 }
 
+// Keeping a route sets its port again over the connection the phone has
+// now, and leaves the phone's setting alone.
+func TestKeepProxy(t *testing.T) {
+	ctx := context.Background()
+	ph, p := newProxyFake(t, "null")
+	if err := p.RouteProxy(ctx, piHW, 9277); err != nil {
+		t.Fatal(err)
+	}
+	ph.mu.Lock()
+	ph.reverses, ph.setting = nil, "10.0.0.9:8080"
+	ph.mu.Unlock()
+	if err := p.KeepProxy(ctx, piHW, 9277); err != nil {
+		t.Fatal(err)
+	}
+	if s, rev := ph.state(); s != "10.0.0.9:8080" || !slices.Equal(rev, []string{"tcp:9277;tcp:9277"}) {
+		t.Fatalf("kept: %q %v", s, rev)
+	}
+}
+
 // The route sets the proxy and the reverse port, and taking it away puts
 // back what the person had: nothing, or their own proxy.
 func TestRouteProxyRestores(t *testing.T) {

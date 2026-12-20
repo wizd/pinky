@@ -45,6 +45,11 @@ func runApp(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return flagError(err)
 	}
+	// Before the window or the log is opened: `pinky app now --verbose`
+	// would drop --verbose and start the window quietly.
+	if err := wordsUsageError(fs); err != nil {
+		return err
+	}
 	// Opened from its icon, Pinky has no terminal for its errors: say in a
 	// dialog why it could not start. Started in the background, an agent's
 	// `pinky mcp` reads them from the log.
@@ -543,6 +548,9 @@ func applySettings(rg *runningGateway, old, s ui.Settings, log *slog.Logger) {
 	}
 	if s.IOSWiFi != old.IOSWiFi {
 		rg.G.SetWiFi(s.IOSWiFi)
+	}
+	if s.AutoAddPhones != old.AutoAddPhones {
+		rg.G.SetAutoAdd(s.AutoAddPhones)
 	}
 	if old.UnlockFromComputer && !s.UnlockFromComputer {
 		// Unlock without asking ends with it, on every phone.

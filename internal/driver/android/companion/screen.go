@@ -423,7 +423,16 @@ func ownLabel(n *Node) string {
 	if n.Editable {
 		return inputLabel(n)
 	}
-	return clean(firstNonEmpty(n.Desc, n.Text))
+	label := clean(firstNonEmpty(n.Desc, n.Text))
+	// A slider reads as its name and then its value: Android 11+ gives a
+	// SeekBar's value ("33%") as its state description.
+	if v := clean(n.State); v != "" && strings.Contains(shortClass(n.Class), "SeekBar") {
+		if label == "" {
+			return v
+		}
+		return label + ", " + v
+	}
+	return label
 }
 
 // inputLabel is the field's text, or its hint or description when empty.

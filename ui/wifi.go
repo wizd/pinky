@@ -23,6 +23,11 @@ import (
 // that lacks the mark Pinky left on the phone (driver.SetupPhoneChanged)
 // waits on its page for the person to trust it, which they do when they
 // reset the phone or set it up again, or to plug the phone in.
+//
+// With Settings › Phones' "Add new Android phones automatically" off, an
+// Android phone or emulator Pinky has not used waits the same way
+// (driver.SetupConfirmNew, newPhone): its page, its row in Settings ›
+// Phones and Add phone › Android show Use and Ignore.
 
 type (
 	// wifiSetter turns using iPhones and iPads over Wi-Fi on or off
@@ -30,8 +35,13 @@ type (
 	wifiSetter interface {
 		SetWiFi(on bool)
 	}
-	// foundChooser answers a phone found on Wi-Fi (gateway.UseFoundPhone,
-	// IgnoreFoundPhone).
+	// autoAddSetter turns adding new phones automatically on or off
+	// (gateway.SetAutoAdd).
+	autoAddSetter interface {
+		SetAutoAdd(on bool)
+	}
+	// foundChooser answers a phone found on Wi-Fi or a new one
+	// (gateway.UseFoundPhone, IgnoreFoundPhone).
 	foundChooser interface {
 		UseFoundPhone(deviceID string) error
 		IgnoreFoundPhone(ctx context.Context, deviceID string) error
@@ -79,6 +89,16 @@ func foundOnWiFi(d gateway.DeviceView) bool {
 	return d.Status != gateway.DeviceOffline && d.Info.State == driver.StateNeedsSetup && d.Info.Setup == driver.SetupConfirmWiFi
 }
 
+// newPhone reports whether a phone Pinky has not used waits for the person's
+// Use or Ignore because adding new phones automatically is off.
+func newPhone(d gateway.DeviceView) bool {
+	return d.Status != gateway.DeviceOffline && d.Info.State == driver.StateNeedsSetup && d.Info.Setup == driver.SetupConfirmNew
+}
+
+// waitsForUse reports whether a phone waits for the person's Use or
+// Ignore: found on Wi-Fi, or new.
+func waitsForUse(d gateway.DeviceView) bool { return foundOnWiFi(d) || newPhone(d) }
+
 // changedOnWiFi reports whether what answers for a phone over the network
 // lacks the mark Pinky left on the phone.
 func changedOnWiFi(d gateway.DeviceView) bool {
@@ -97,6 +117,14 @@ func lockedOnWiFi(d gateway.DeviceView) bool {
 func (a *app) applyWiFi(on bool) {
 	if ws, ok := a.api.(wifiSetter); ok {
 		a.setq.push("wifi", func() { ws.SetWiFi(on) })
+	}
+}
+
+// applyAutoAdd passes Settings › Phones' switch for new phones to the
+// gateway.
+func (a *app) applyAutoAdd(on bool) {
+	if s, ok := a.api.(autoAddSetter); ok {
+		a.setq.push("auto-add", func() { s.SetAutoAdd(on) })
 	}
 }
 
@@ -134,10 +162,10 @@ func (a *app) useFound(d gateway.DeviceView) {
 }
 
 // ignoreFound tells the gateway to leave the phone alone: it goes off the
-// list until it is plugged in.
+// list until it is plugged in (a new one: plugged in again).
 func (a *app) ignoreFound(d gateway.DeviceView) {
 	fc, ok := a.api.(foundChooser)
-	id, name := d.Info.ID, d.Info.Name
+	id, name, isNew := d.Info.ID, d.Info.Name, newPhone(d)
 	if !ok || a.foundBusy(id) {
 		return
 	}
@@ -153,6 +181,10 @@ func (a *app) ignoreFound(d gateway.DeviceView) {
 				return
 			}
 			a.forgetPhone(id, false)
+			if isNew {
+				a.toasts = append(a.toasts, locales.NewPhoneIgnored(name))
+				return
+			}
 			a.toasts = append(a.toasts, locales.FoundIgnored(name))
 		})
 	}()
@@ -179,27 +211,36 @@ func (a *app) foundButtons(c *mg.Context, d gateway.DeviceView, small bool) {
 	})
 }
 
-// foundPage is the Phone screen of a phone found on Wi-Fi: what it is, why
-// Pinky waits, and Use and Ignore.
+// foundPage is the Phone screen of a phone found on Wi-Fi, or of a new one:
+// what it is, why Pinky waits, and Use and Ignore.
 func (a *app) foundPage(c *mg.Context, d gateway.DeviceView) {
 	p := pal(c)
+	icon, title := icWifi, locales.FoundTitle(d.Info.Name)
+	useNote, ignoreNote := locales.FoundUseNote(), locales.FoundIgnoreNote()
+	if newPhone(d) {
+		icon, title = icAndroid, locales.NewPhoneTitle(d.Info.Name)
+		useNote, ignoreNote = locales.NewPhoneUseNote(), locales.NewPhoneIgnoreNote()
+	}
 	mg.Column(c).AlignItems(mg.Center).Gap(10).MaxWidth(440).Role(mg.RoleStatus).Children(func() {
-		mg.Icon(c, icWifi).FontSize(iconHero).TextColor(p.accentInk)
-		mg.Text(c, locales.FoundTitle(d.Info.Name)).FontSize(fsTitle3).FontWeight(fwSemibold).TextAlign(mg.Center)
+		mg.Icon(c, icon).FontSize(iconHero).TextColor(p.accentInk)
+		mg.Text(c, title).FontSize(fsTitle3).FontWeight(fwSemibold).TextAlign(mg.Center)
 		if line := foundLine(d); line != "" {
 			mg.Text(c, line).FontSize(fsSmall).TextColor(p.ink3)
 		}
 		mg.Text(c, foundDetail(d)).FontSize(fsSmall).TextColor(p.ink2).TextAlign(mg.Center)
 		mg.Box(c).Height(4)
 		a.foundButtons(c, d, false)
-		mg.Text(c, locales.FoundUseNote()).FontSize(fsCaption).TextColor(p.ink3).TextAlign(mg.Center)
-		mg.Text(c, locales.FoundIgnoreNote()).FontSize(fsCaption).TextColor(p.ink3).TextAlign(mg.Center)
+		mg.Text(c, useNote).FontSize(fsCaption).TextColor(p.ink3).TextAlign(mg.Center)
+		mg.Text(c, ignoreNote).FontSize(fsCaption).TextColor(p.ink3).TextAlign(mg.Center)
 	})
 }
 
 // foundDetail says why Pinky waits for the person to say whether a phone
-// it found is theirs.
+// it found, or a new one, is theirs.
 func foundDetail(d gateway.DeviceView) string {
+	if newPhone(d) {
+		return locales.NewPhoneDetail()
+	}
 	if d.Info.Platform == driver.Android {
 		return locales.FoundDetailAndroid()
 	}

@@ -386,11 +386,14 @@ func (a *app) settingsPhones(c *mg.Context) {
 			// Each phone is a group: its name and state, then what can be
 			// set for it, then Checkup and Remove at its foot.
 			group(c.Key(d.Info.ID)).Label(d.Info.Name).Children(func() {
-				if foundOnWiFi(d) {
-					// Found on Wi-Fi: nothing to set until the person says
-					// it is theirs (wifi.go).
+				if waitsForUse(d) {
+					// Found on Wi-Fi, or new: nothing to set until the
+					// person says it is theirs (wifi.go).
 					groupRow(c, mg.Row(c).Gap(sp4).AlignItems(mg.Center), true).Children(func() {
 						line := locales.SettingsPhonesFound()
+						if newPhone(d) {
+							line = locales.SettingsPhonesNew()
+						}
 						if l := foundLine(d); l != "" {
 							line = l + " · " + line
 						}
@@ -469,6 +472,11 @@ func (a *app) settingsPhones(c *mg.Context) {
 		}
 		if keepAwake {
 			a.awayKeepAwakeRow(c)
+		}
+	})
+	group(c).Children(func() {
+		if a.toggleRow(c, "auto-add", locales.SettingsPhonesAutoAdd(), locales.SettingsPhonesAutoAddDesc(), true, &a.settings.AutoAddPhones) {
+			a.applyAutoAdd(a.settings.AutoAddPhones)
 		}
 	})
 	a.webMirrorSettings(c)

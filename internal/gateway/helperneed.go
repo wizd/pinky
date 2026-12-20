@@ -12,18 +12,20 @@ import (
 
 // The helper on demand. An iPhone or iPad on iOS 27 or later left on
 // Automatic (Settings › Phones) runs over CoreDevice, which is quicker and
-// streams a smoother picture, but has no switches (phone_device, the
-// person's Rotate) and no second finger (phone_pinch). When the phone has
-// the WebDriverAgent helper installed, what needs one of these moves the
-// phone to the helper first, as an app that refuses screen sharing does
-// (taskconn.go):
+// streams a smoother picture, but of the switches has only the rotation
+// (a driver.SwitchHaver, once the phone said it turns that way) and a
+// foldable's fold, and no second finger (phone_pinch). When the phone has
+// the WebDriverAgent helper installed, what needs one of the others moves
+// the phone to the helper first, as an app that refuses screen sharing
+// does (taskconn.go):
 //
-//   - phone_device changing a switch moves the agent's task, which then
-//     goes on; reading the switches moves nothing;
+//   - phone_device changing a switch the phone lacks moves the agent's
+//     task, which then goes on; reading the switches moves nothing;
 //   - phone_pinch moves the task and returns stale with the screen read
 //     there, since the refs and points the agent pinched by were read over
 //     CoreDevice;
-//   - the person's Rotate moves the phone for them, even while they are in
+//   - the person's Rotate, on a phone that does not turn over CoreDevice
+//     (it did not answer yet), moves the phone for them, even while they are in
 //     control, and the phone goes back to CoreDevice switchBackAfter after
 //     it, once no task uses it. A turn made through the helper stays when
 //     the helper goes (iPhone Air, iOS 27.3: Calculator stayed landscape);

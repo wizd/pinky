@@ -102,6 +102,8 @@ type Input struct {
 	P    screen.Point
 	To   screen.Point
 	Text string
+	// Count is how many times a tap tapped, when more than once.
+	Count int
 }
 
 // Device is a scripted phone.
@@ -383,7 +385,11 @@ func (d *Device) Tap(ctx context.Context, p screen.Point, opt driver.TapOptions)
 		d.press(hit.ID)
 	}
 	d.mu.Unlock()
-	d.record(Input{Kind: kind, P: p})
+	in := Input{Kind: kind, P: p}
+	if n := opt.Taps(); n > 1 {
+		in.Count = n
+	}
+	d.record(in)
 	return nil
 }
 

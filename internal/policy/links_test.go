@@ -20,6 +20,8 @@ func TestIsLink(t *testing.T) {
 		"data:text/html,hi":                true,
 		"intent:#Intent;package=com.x;end": true,
 		"bitcoin:bc1qxyz":                  true,
+		"nano:nano_1abc":                   true,
+		"xrb:xrb_1abc":                     true,
 		"  https://example.com  ":          true,
 		"WeChat":                           false,
 		"com.tencent.mm":                   false,
@@ -127,6 +129,8 @@ func TestLinksMeetTheRulesOfATap(t *testing.T) {
 		{"upi payment", linkInput("upi://pay?pa=a@upi&am=100", dinely), Ask, Ask, "Payments", "Payments", Payment},
 		{"wechat pay", linkInput("weixin://wxpay/bizpayurl?pr=abc", wechat), Ask, Ask, "Payments", "Payments", Payment},
 		{"wechat app pay", linkInput("weixin://app/wx123/pay/?prepayid=1", wechat), Ask, Ask, "Payments", "Payments", Payment},
+		{"nano payment", linkInput("nano:nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3?amount=1000000000000000000000000000000", chrome), Ask, Ask, "Payments", "Payments", Payment},
+		{"legacy xrb payment", linkInput("xrb:xrb_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3", chrome), Ask, Ask, "Payments", "Payments", Payment},
 		{"wechat scan", linkInput("weixin://dl/scan", wechat), Ask, Allow, "Installs and links", "", OpenURL},
 		{"opened by a finance app", linkInput("alipays://platformapi/startapp?appId=1", alipay), Deny, Deny, "Finance apps", "Finance apps", Payment},
 		{"opened by a finance app the person allowed", func() Input {

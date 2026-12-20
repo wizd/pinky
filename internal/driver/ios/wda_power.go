@@ -87,18 +87,27 @@ type wdaPower struct {
 
 func (p *wdaPower) freshAX() {}
 
-// screenOn is the screen's state as far as WDA can tell, which is not the
-// backlight: an unlocked phone's screen counts as on, so Home is never
-// pressed on it (that would leave the app); a locked one's as off until
-// Home woke it.
-func (p *wdaPower) screenOn(ctx context.Context) (bool, error) {
+// backlight is the screen's state as far as WDA can tell, which is not the
+// backlight, given as a backlight state: an unlocked phone's screen counts
+// as on, so Home is never pressed on it (that would leave the app); a
+// locked one's as off until Home woke it.
+func (p *wdaPower) backlight(ctx context.Context) (string, error) {
 	locked, err := p.d.lockState(ctx)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return !locked || p.woke, nil
+	if !locked || p.woke {
+		return backlightOn, nil
+	}
+	return backlightOff, nil
+}
+
+func (p *wdaPower) note(msg string, args ...any) {
+	if p.d.log != nil {
+		p.d.log.Info(msg, append([]any{"device", p.d.info.ID}, args...)...)
+	}
 }
 
 func (p *wdaPower) locked(ctx context.Context) (bool, error) { return p.d.lockState(ctx) }

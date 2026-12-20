@@ -51,7 +51,7 @@ On the phone, the core's control socket has `steer`, `withdraw` and `continue` (
 
 ## Models
 
-Settings › Agents › Ask Pinky offers a list of services (`pilot.Services`): Anthropic, OpenAI, DeepSeek, Gemini, Kimi, OpenRouter, Qwen, SiliconFlow, Volcengine Ark, Zhipu GLM, Ollama, LM Studio, and two entries for any Anthropic-compatible or OpenAI-compatible address. Each preset knows its API, address and suggested models; each service keeps its own key, model and address. [model-services.md](model-services.md) has the list, its sources, the check on save and usage. All of them speak one of two APIs:
+Settings › Agents › Ask Pinky offers a list of services (`pilot.Services`): Anthropic, OpenAI, DeepSeek, Gemini, Kimi, OpenRouter, Qwen, SiliconFlow, Volcengine Ark, Zhipu GLM, Ollama, LM Studio, Rapid-MLX, and two entries for any Anthropic-compatible or OpenAI-compatible address. Each preset knows its API, address and suggested models; each service keeps its own key, model and address. [model-services.md](model-services.md) has the list, its sources, the check on save and usage. All of them speak one of two APIs:
 
 - **Anthropic-compatible** (`internal/pilot/claude.go`), the Messages API (version `2026-10-21`) over plain HTTP. Anthropic's Go SDK added about 19 MB to the binary (4 MB to the download) for this one endpoint, so Pinky sends the requests itself. Default model Claude Opus 5.5 (`claude-opus-5-5`); Settings offers Opus 5.5, Sonnet 5.5 and Haiku 5.5 at Anthropic's own address and a free model name elsewhere.
   - The system prompt and tools carry cache markers and never change during a task; the history only grows, thinking blocks go back as they came, and the conversation's last block carries the cache marker.

@@ -1653,6 +1653,24 @@ func (msgs Messages) AddAndroidFoundAllow(name string) string {
 	return Catalog.Format(msgs.locale, "addAndroidFoundAllow", map[string]any{"name": name})
 }
 
+// AddAndroidFoundNew says "Found {name}. Adding new phones automatically is off, so Pinky waits until you choose Use."
+// in the language the app shows.
+//
+// Add phone › Android: a plugged-in phone Pinky has not used waits for
+// Use or Ignore, which follow, because adding new Android phones
+// automatically is off in Settings › Phones. name is the phone's name.
+func AddAndroidFoundNew(name string) string { return In(i18n.Locale()).AddAndroidFoundNew(name) }
+
+// AddAndroidFoundNew says "Found {name}. Adding new phones automatically is off, so Pinky waits until you choose Use."
+// in the language of msgs.
+//
+// Add phone › Android: a plugged-in phone Pinky has not used waits for
+// Use or Ignore, which follow, because adding new Android phones
+// automatically is off in Settings › Phones. name is the phone's name.
+func (msgs Messages) AddAndroidFoundNew(name string) string {
+	return Catalog.Format(msgs.locale, "addAndroidFoundNew", map[string]any{"name": name})
+}
+
 // AddAndroidNamesDiffer says "Menu names change between models and system versions: where yours differ, go by the names on your phone."
 // in the language the app shows.
 //
@@ -8493,6 +8511,28 @@ func (msgs Messages) CheckReadingStuck() string {
 	return Catalog.Format(msgs.locale, "checkReadingStuck", nil)
 }
 
+// CheckReadingStuckIPad says "The iPad's accessibility service has stopped answering, so Pinky can't read the screen, though screenshots and taps s…"
+// in the language the app shows.
+//
+// checkReadingStuck on an iPad: the checkup of an iPad on iPadOS 27 or
+// later, reading the screen, failed. The iPad's accessibility service
+// (axauditd) answered no read for minutes while the iPad still sent
+// pictures; only restarting the iPad brings it back, and Pinky never
+// restarts a device itself. The driver's details (in English) follow.
+func CheckReadingStuckIPad() string { return In(i18n.Locale()).CheckReadingStuckIPad() }
+
+// CheckReadingStuckIPad says "The iPad's accessibility service has stopped answering, so Pinky can't read the screen, though screenshots and taps s…"
+// in the language of msgs.
+//
+// checkReadingStuck on an iPad: the checkup of an iPad on iPadOS 27 or
+// later, reading the screen, failed. The iPad's accessibility service
+// (axauditd) answered no read for minutes while the iPad still sent
+// pictures; only restarting the iPad brings it back, and Pinky never
+// restarts a device itself. The driver's details (in English) follow.
+func (msgs Messages) CheckReadingStuckIPad() string {
+	return Catalog.Format(msgs.locale, "checkReadingStuckIPad", nil)
+}
+
 // CheckReadingTitle says "Reading the screen"
 // in the language the app shows.
 //
@@ -14427,6 +14467,42 @@ func (msgs Messages) GwAskTap(label string) string {
 	return Catalog.Format(msgs.locale, "gwAskTap", map[string]any{"label": label})
 }
 
+// GwAskDoubleTap says "Double-tap “{label}”?"
+// in the language the app shows.
+//
+// An approval's title: double-tap the element with this label (two quick
+// taps). Shown only in other languages; in English the gateway's own words
+// show.
+func GwAskDoubleTap(label string) string { return In(i18n.Locale()).GwAskDoubleTap(label) }
+
+// GwAskDoubleTap says "Double-tap “{label}”?"
+// in the language of msgs.
+//
+// An approval's title: double-tap the element with this label (two quick
+// taps). Shown only in other languages; in English the gateway's own words
+// show.
+func (msgs Messages) GwAskDoubleTap(label string) string {
+	return Catalog.Format(msgs.locale, "gwAskDoubleTap", map[string]any{"label": label})
+}
+
+// GwAskTripleTap says "Triple-tap “{label}”?"
+// in the language the app shows.
+//
+// An approval's title: triple-tap the element with this label (three quick
+// taps). Shown only in other languages; in English the gateway's own words
+// show.
+func GwAskTripleTap(label string) string { return In(i18n.Locale()).GwAskTripleTap(label) }
+
+// GwAskTripleTap says "Triple-tap “{label}”?"
+// in the language of msgs.
+//
+// An approval's title: triple-tap the element with this label (three quick
+// taps). Shown only in other languages; in English the gateway's own words
+// show.
+func (msgs Messages) GwAskTripleTap(label string) string {
+	return Catalog.Format(msgs.locale, "gwAskTripleTap", map[string]any{"label": label})
+}
+
 // GwAskTypeInto says "Type into “{label}”?"
 // in the language the app shows.
 //
@@ -14743,6 +14819,42 @@ func (msgs Messages) GwDidTap(label string) string {
 	return Catalog.Format(msgs.locale, "gwDidTap", map[string]any{"label": label})
 }
 
+// GwDidDoubleTap says "Double-tapped “{label}”"
+// in the language the app shows.
+//
+// A step: the agent double-tapped (two quick taps) the element with this
+// label (read from the phone). Shown only in other languages; in English
+// the gateway's own words show.
+func GwDidDoubleTap(label string) string { return In(i18n.Locale()).GwDidDoubleTap(label) }
+
+// GwDidDoubleTap says "Double-tapped “{label}”"
+// in the language of msgs.
+//
+// A step: the agent double-tapped (two quick taps) the element with this
+// label (read from the phone). Shown only in other languages; in English
+// the gateway's own words show.
+func (msgs Messages) GwDidDoubleTap(label string) string {
+	return Catalog.Format(msgs.locale, "gwDidDoubleTap", map[string]any{"label": label})
+}
+
+// GwDidTripleTap says "Triple-tapped “{label}”"
+// in the language the app shows.
+//
+// A step: the agent triple-tapped (three quick taps) the element with this
+// label (read from the phone). Shown only in other languages; in English
+// the gateway's own words show.
+func GwDidTripleTap(label string) string { return In(i18n.Locale()).GwDidTripleTap(label) }
+
+// GwDidTripleTap says "Triple-tapped “{label}”"
+// in the language of msgs.
+//
+// A step: the agent triple-tapped (three quick taps) the element with this
+// label (read from the phone). Shown only in other languages; in English
+// the gateway's own words show.
+func (msgs Messages) GwDidTripleTap(label string) string {
+	return Catalog.Format(msgs.locale, "gwDidTripleTap", map[string]any{"label": label})
+}
+
 // GwDidTapAt says "Tapped at {x},{y}"
 // in the language the app shows.
 //
@@ -14759,6 +14871,42 @@ func (msgs Messages) GwDidTapAt(x string, y string) string {
 	return Catalog.Format(msgs.locale, "gwDidTapAt", map[string]any{"x": x, "y": y})
 }
 
+// GwDidDoubleTapAt says "Double-tapped at {x},{y}"
+// in the language the app shows.
+//
+// A step: the agent double-tapped (two quick taps) at a point of the
+// screen, in pixels. Shown only in other languages; in English the
+// gateway's own words show.
+func GwDidDoubleTapAt(x string, y string) string { return In(i18n.Locale()).GwDidDoubleTapAt(x, y) }
+
+// GwDidDoubleTapAt says "Double-tapped at {x},{y}"
+// in the language of msgs.
+//
+// A step: the agent double-tapped (two quick taps) at a point of the
+// screen, in pixels. Shown only in other languages; in English the
+// gateway's own words show.
+func (msgs Messages) GwDidDoubleTapAt(x string, y string) string {
+	return Catalog.Format(msgs.locale, "gwDidDoubleTapAt", map[string]any{"x": x, "y": y})
+}
+
+// GwDidTripleTapAt says "Triple-tapped at {x},{y}"
+// in the language the app shows.
+//
+// A step: the agent triple-tapped (three quick taps) at a point of the
+// screen, in pixels. Shown only in other languages; in English the
+// gateway's own words show.
+func GwDidTripleTapAt(x string, y string) string { return In(i18n.Locale()).GwDidTripleTapAt(x, y) }
+
+// GwDidTripleTapAt says "Triple-tapped at {x},{y}"
+// in the language of msgs.
+//
+// A step: the agent triple-tapped (three quick taps) at a point of the
+// screen, in pixels. Shown only in other languages; in English the
+// gateway's own words show.
+func (msgs Messages) GwDidTripleTapAt(x string, y string) string {
+	return Catalog.Format(msgs.locale, "gwDidTripleTapAt", map[string]any{"x": x, "y": y})
+}
+
 // GwDidTapBare says "Tapped"
 // in the language the app shows.
 //
@@ -14773,6 +14921,40 @@ func GwDidTapBare() string { return In(i18n.Locale()).GwDidTapBare() }
 // languages; in English the gateway's own words show.
 func (msgs Messages) GwDidTapBare() string {
 	return Catalog.Format(msgs.locale, "gwDidTapBare", nil)
+}
+
+// GwDidDoubleTapBare says "Double-tapped"
+// in the language the app shows.
+//
+// A step: the agent double-tapped (two quick taps), without a known place.
+// Shown only in other languages; in English the gateway's own words show.
+func GwDidDoubleTapBare() string { return In(i18n.Locale()).GwDidDoubleTapBare() }
+
+// GwDidDoubleTapBare says "Double-tapped"
+// in the language of msgs.
+//
+// A step: the agent double-tapped (two quick taps), without a known place.
+// Shown only in other languages; in English the gateway's own words show.
+func (msgs Messages) GwDidDoubleTapBare() string {
+	return Catalog.Format(msgs.locale, "gwDidDoubleTapBare", nil)
+}
+
+// GwDidTripleTapBare says "Triple-tapped"
+// in the language the app shows.
+//
+// A step: the agent triple-tapped (three quick taps), without a known
+// place. Shown only in other languages; in English the gateway's own words
+// show.
+func GwDidTripleTapBare() string { return In(i18n.Locale()).GwDidTripleTapBare() }
+
+// GwDidTripleTapBare says "Triple-tapped"
+// in the language of msgs.
+//
+// A step: the agent triple-tapped (three quick taps), without a known
+// place. Shown only in other languages; in English the gateway's own words
+// show.
+func (msgs Messages) GwDidTripleTapBare() string {
+	return Catalog.Format(msgs.locale, "gwDidTripleTapBare", nil)
 }
 
 // GwDidTurn says "Turned with two fingers"
@@ -15679,6 +15861,42 @@ func (msgs Messages) GwDoTap(label string) string {
 	return Catalog.Format(msgs.locale, "gwDoTap", map[string]any{"label": label})
 }
 
+// GwDoDoubleTap says "double-tap “{label}”"
+// in the language the app shows.
+//
+// What a step asked for or would have done, after "Waiting for you: " and
+// the like: double-tap (two quick taps) the element with this label. Shown
+// only in other languages; in English the gateway's own words show.
+func GwDoDoubleTap(label string) string { return In(i18n.Locale()).GwDoDoubleTap(label) }
+
+// GwDoDoubleTap says "double-tap “{label}”"
+// in the language of msgs.
+//
+// What a step asked for or would have done, after "Waiting for you: " and
+// the like: double-tap (two quick taps) the element with this label. Shown
+// only in other languages; in English the gateway's own words show.
+func (msgs Messages) GwDoDoubleTap(label string) string {
+	return Catalog.Format(msgs.locale, "gwDoDoubleTap", map[string]any{"label": label})
+}
+
+// GwDoTripleTap says "triple-tap “{label}”"
+// in the language the app shows.
+//
+// What a step asked for or would have done, after "Waiting for you: " and
+// the like: triple-tap (three quick taps) the element with this label.
+// Shown only in other languages; in English the gateway's own words show.
+func GwDoTripleTap(label string) string { return In(i18n.Locale()).GwDoTripleTap(label) }
+
+// GwDoTripleTap says "triple-tap “{label}”"
+// in the language of msgs.
+//
+// What a step asked for or would have done, after "Waiting for you: " and
+// the like: triple-tap (three quick taps) the element with this label.
+// Shown only in other languages; in English the gateway's own words show.
+func (msgs Messages) GwDoTripleTap(label string) string {
+	return Catalog.Format(msgs.locale, "gwDoTripleTap", map[string]any{"label": label})
+}
+
 // GwDoTapAt says "tap at {x},{y}"
 // in the language the app shows.
 //
@@ -15695,6 +15913,42 @@ func (msgs Messages) GwDoTapAt(x string, y string) string {
 	return Catalog.Format(msgs.locale, "gwDoTapAt", map[string]any{"x": x, "y": y})
 }
 
+// GwDoDoubleTapAt says "double-tap at {x},{y}"
+// in the language the app shows.
+//
+// What a step asked for: double-tap (two quick taps) at a point of the
+// screen. Shown only in other languages; in English the gateway's own words
+// show.
+func GwDoDoubleTapAt(x string, y string) string { return In(i18n.Locale()).GwDoDoubleTapAt(x, y) }
+
+// GwDoDoubleTapAt says "double-tap at {x},{y}"
+// in the language of msgs.
+//
+// What a step asked for: double-tap (two quick taps) at a point of the
+// screen. Shown only in other languages; in English the gateway's own words
+// show.
+func (msgs Messages) GwDoDoubleTapAt(x string, y string) string {
+	return Catalog.Format(msgs.locale, "gwDoDoubleTapAt", map[string]any{"x": x, "y": y})
+}
+
+// GwDoTripleTapAt says "triple-tap at {x},{y}"
+// in the language the app shows.
+//
+// What a step asked for: triple-tap (three quick taps) at a point of the
+// screen. Shown only in other languages; in English the gateway's own words
+// show.
+func GwDoTripleTapAt(x string, y string) string { return In(i18n.Locale()).GwDoTripleTapAt(x, y) }
+
+// GwDoTripleTapAt says "triple-tap at {x},{y}"
+// in the language of msgs.
+//
+// What a step asked for: triple-tap (three quick taps) at a point of the
+// screen. Shown only in other languages; in English the gateway's own words
+// show.
+func (msgs Messages) GwDoTripleTapAt(x string, y string) string {
+	return Catalog.Format(msgs.locale, "gwDoTripleTapAt", map[string]any{"x": x, "y": y})
+}
+
 // GwDoTapBare says "tap"
 // in the language the app shows.
 //
@@ -15709,6 +15963,42 @@ func GwDoTapBare() string { return In(i18n.Locale()).GwDoTapBare() }
 // languages; in English the gateway's own words show.
 func (msgs Messages) GwDoTapBare() string {
 	return Catalog.Format(msgs.locale, "gwDoTapBare", nil)
+}
+
+// GwDoDoubleTapBare says "double-tap"
+// in the language the app shows.
+//
+// What a step asked for: a double tap (two quick taps) without a known
+// place. Shown only in other languages; in English the gateway's own words
+// show.
+func GwDoDoubleTapBare() string { return In(i18n.Locale()).GwDoDoubleTapBare() }
+
+// GwDoDoubleTapBare says "double-tap"
+// in the language of msgs.
+//
+// What a step asked for: a double tap (two quick taps) without a known
+// place. Shown only in other languages; in English the gateway's own words
+// show.
+func (msgs Messages) GwDoDoubleTapBare() string {
+	return Catalog.Format(msgs.locale, "gwDoDoubleTapBare", nil)
+}
+
+// GwDoTripleTapBare says "triple-tap"
+// in the language the app shows.
+//
+// What a step asked for: a triple tap (three quick taps) without a known
+// place. Shown only in other languages; in English the gateway's own words
+// show.
+func GwDoTripleTapBare() string { return In(i18n.Locale()).GwDoTripleTapBare() }
+
+// GwDoTripleTapBare says "triple-tap"
+// in the language of msgs.
+//
+// What a step asked for: a triple tap (three quick taps) without a known
+// place. Shown only in other languages; in English the gateway's own words
+// show.
+func (msgs Messages) GwDoTripleTapBare() string {
+	return Catalog.Format(msgs.locale, "gwDoTripleTapBare", nil)
 }
 
 // GwDoTurn says "turn with two fingers"
@@ -16823,6 +17113,24 @@ func GwStatusNeedsYou(title string) string { return In(i18n.Locale()).GwStatusNe
 // own words show.
 func (msgs Messages) GwStatusNeedsYou(title string) string {
 	return Catalog.Format(msgs.locale, "gwStatusNeedsYou", map[string]any{"title": title})
+}
+
+// GwStatusNewPhone says "New phone"
+// in the language the app shows.
+//
+// A phone's status: an Android phone or emulator Pinky has not used, which
+// waits for the person to choose Use or Ignore because adding new phones
+// automatically is off.
+func GwStatusNewPhone() string { return In(i18n.Locale()).GwStatusNewPhone() }
+
+// GwStatusNewPhone says "New phone"
+// in the language of msgs.
+//
+// A phone's status: an Android phone or emulator Pinky has not used, which
+// waits for the person to choose Use or Ignore because adding new phones
+// automatically is off.
+func (msgs Messages) GwStatusNewPhone() string {
+	return Catalog.Format(msgs.locale, "gwStatusNewPhone", nil)
 }
 
 // GwStatusNotSeenOnWiFi says "Not seen on Wi-Fi"
@@ -20325,6 +20633,88 @@ func NeedsUnblockHow(app string, rule string, agent string) string {
 // such as Finance apps.
 func (msgs Messages) NeedsUnblockHow(app string, rule string, agent string) string {
 	return Catalog.Format(msgs.locale, "needsUnblockHow", map[string]any{"app": app, "rule": rule, "agent": agent})
+}
+
+// NewPhoneDetail says "It's connected to this computer, but Pinky hasn't used it, and adding new phones automatically is off in Settings …"
+// in the language the app shows.
+//
+// The page of a new Android phone or emulator that waits for Use or Ignore:
+// why Pinky waits.
+func NewPhoneDetail() string { return In(i18n.Locale()).NewPhoneDetail() }
+
+// NewPhoneDetail says "It's connected to this computer, but Pinky hasn't used it, and adding new phones automatically is off in Settings …"
+// in the language of msgs.
+//
+// The page of a new Android phone or emulator that waits for Use or Ignore:
+// why Pinky waits.
+func (msgs Messages) NewPhoneDetail() string {
+	return Catalog.Format(msgs.locale, "newPhoneDetail", nil)
+}
+
+// NewPhoneIgnoreNote says "If you ignore it, it stays off the list until you plug it in again, start the emulator again or restart Pinky."
+// in the language the app shows.
+//
+// Under the Use and Ignore buttons of a new Android phone or emulator: how
+// an ignored one comes back.
+func NewPhoneIgnoreNote() string { return In(i18n.Locale()).NewPhoneIgnoreNote() }
+
+// NewPhoneIgnoreNote says "If you ignore it, it stays off the list until you plug it in again, start the emulator again or restart Pinky."
+// in the language of msgs.
+//
+// Under the Use and Ignore buttons of a new Android phone or emulator: how
+// an ignored one comes back.
+func (msgs Messages) NewPhoneIgnoreNote() string {
+	return Catalog.Format(msgs.locale, "newPhoneIgnoreNote", nil)
+}
+
+// NewPhoneIgnored says "Ignoring {name}. To use it after all, plug it in again, or turn on Add new Android phones automatically in Settings …"
+// in the language the app shows.
+//
+// A notice after the person chose Ignore for a new Android phone or
+// emulator. name is the phone's name.
+func NewPhoneIgnored(name string) string { return In(i18n.Locale()).NewPhoneIgnored(name) }
+
+// NewPhoneIgnored says "Ignoring {name}. To use it after all, plug it in again, or turn on Add new Android phones automatically in Settings …"
+// in the language of msgs.
+//
+// A notice after the person chose Ignore for a new Android phone or
+// emulator. name is the phone's name.
+func (msgs Messages) NewPhoneIgnored(name string) string {
+	return Catalog.Format(msgs.locale, "newPhoneIgnored", map[string]any{"name": name})
+}
+
+// NewPhoneTitle says "Pinky hasn't used {phone}"
+// in the language the app shows.
+//
+// The page of an Android phone or emulator Pinky has not used, which waits
+// for Use or Ignore because adding new phones automatically is off. phone
+// is its name.
+func NewPhoneTitle(phone string) string { return In(i18n.Locale()).NewPhoneTitle(phone) }
+
+// NewPhoneTitle says "Pinky hasn't used {phone}"
+// in the language of msgs.
+//
+// The page of an Android phone or emulator Pinky has not used, which waits
+// for Use or Ignore because adding new phones automatically is off. phone
+// is its name.
+func (msgs Messages) NewPhoneTitle(phone string) string {
+	return Catalog.Format(msgs.locale, "newPhoneTitle", map[string]any{"phone": phone})
+}
+
+// NewPhoneUseNote says "Pinky then sets it up and connects to it, as with any phone you add."
+// in the language the app shows.
+//
+// Under the Use and Ignore buttons of a new Android phone or emulator: what
+// Use does.
+func NewPhoneUseNote() string { return In(i18n.Locale()).NewPhoneUseNote() }
+
+// NewPhoneUseNote says "Pinky then sets it up and connects to it, as with any phone you add."
+// in the language of msgs.
+//
+// Under the Use and Ignore buttons of a new Android phone or emulator: what
+// Use does.
+func (msgs Messages) NewPhoneUseNote() string {
+	return Catalog.Format(msgs.locale, "newPhoneUseNote", nil)
 }
 
 // PairingAddrField says "IP address and port"
@@ -28413,6 +28803,38 @@ func (msgs Messages) SettingsPhonesAdd() string {
 	return Catalog.Format(msgs.locale, "settingsPhonesAdd", nil)
 }
 
+// SettingsPhonesAutoAdd says "Add new Android phones automatically"
+// in the language the app shows.
+//
+// Settings › Phones: the switch that lets Pinky set up and connect to an
+// Android phone or emulator it has not used as soon as it connects. Off,
+// such a phone waits for Use or Ignore.
+func SettingsPhonesAutoAdd() string { return In(i18n.Locale()).SettingsPhonesAutoAdd() }
+
+// SettingsPhonesAutoAdd says "Add new Android phones automatically"
+// in the language of msgs.
+//
+// Settings › Phones: the switch that lets Pinky set up and connect to an
+// Android phone or emulator it has not used as soon as it connects. Off,
+// such a phone waits for Use or Ignore.
+func (msgs Messages) SettingsPhonesAutoAdd() string {
+	return Catalog.Format(msgs.locale, "settingsPhonesAutoAdd", nil)
+}
+
+// SettingsPhonesAutoAddDesc says "When an Android phone or emulator Pinky hasn't used connects to this computer, Pinky sets it up and connects to it. T…"
+// in the language the app shows.
+//
+// Settings › Phones: under settingsPhonesAutoAdd.
+func SettingsPhonesAutoAddDesc() string { return In(i18n.Locale()).SettingsPhonesAutoAddDesc() }
+
+// SettingsPhonesAutoAddDesc says "When an Android phone or emulator Pinky hasn't used connects to this computer, Pinky sets it up and connects to it. T…"
+// in the language of msgs.
+//
+// Settings › Phones: under settingsPhonesAutoAdd.
+func (msgs Messages) SettingsPhonesAutoAddDesc() string {
+	return Catalog.Format(msgs.locale, "settingsPhonesAutoAddDesc", nil)
+}
+
 // SettingsPhonesCheckupLabel says "Checkup of {name}"
 // in the language the app shows.
 //
@@ -28505,6 +28927,24 @@ func SettingsPhonesNeedsSetup() string { return In(i18n.Locale()).SettingsPhones
 // trusted…).
 func (msgs Messages) SettingsPhonesNeedsSetup() string {
 	return Catalog.Format(msgs.locale, "settingsPhonesNeedsSetup", nil)
+}
+
+// SettingsPhonesNew says "New phone"
+// in the language the app shows.
+//
+// Settings › Phones: the status of an Android phone or emulator Pinky has
+// not used, while adding new phones automatically is off; Use and Ignore
+// follow it.
+func SettingsPhonesNew() string { return In(i18n.Locale()).SettingsPhonesNew() }
+
+// SettingsPhonesNew says "New phone"
+// in the language of msgs.
+//
+// Settings › Phones: the status of an Android phone or emulator Pinky has
+// not used, while adding new phones automatically is off; Use and Ignore
+// follow it.
+func (msgs Messages) SettingsPhonesNew() string {
+	return Catalog.Format(msgs.locale, "settingsPhonesNew", nil)
 }
 
 // SettingsPhonesNone says "No phones yet."

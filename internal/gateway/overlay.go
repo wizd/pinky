@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/DIYgod/pinky/internal/driver"
@@ -17,8 +18,8 @@ import (
 // asks a driver that can tell (driver.OverlayChecker) where such windows
 // have come since the read. A tap whose point lies in one is not sent: the
 // call returns stale with the screen as it is now. A window the read showed
-// does not count: the read left out the app's elements under it, and a tap
-// on its own elements is meant for it. A look that could not tell no longer
+// does not count where the read left out the app's elements under it: a
+// tap there is aimed at the window's own elements. A look that could not tell no longer
 // lets every tap go: on 2026.1214.5 a recent failed look made the check
 // pass at once, and a banner took a Back button's tap again.
 
@@ -99,6 +100,70 @@ func (g *Gateway) coveredTap(ctx context.Context, l *lease, a Action, p *prep, c
 		"Nothing was done: a notification or alert came over %d,%d after the screen was read (at %d,%d, %dx%d), "+
 			"and the tap would have gone to it instead. The screen now is below: wait for it to go, or act on it.",
 		p.point.X, p.point.Y, r.X, r.Y, r.W, r.H))
+}
+
+// A banner can still come down between the check and the touch, or while
+// SpringBoard draws it and does not list it yet: on 2026.1215.7 two taps on
+// Back buttons at the top of the screen opened other apps after checks
+// that found nothing. A tap that leaves its app for another, from an app's
+// own screen, then returns uncertain instead of settled, saying which app
+// came up, so that an agent that did not mean to open it goes back rather
+// than going on there. A tap on a notification is meant to open its app.
+// On an iPhone the status bar's breadcrumb back to the app that opened
+// this one, at the top left, may take a tap on a button just below it
+// (2026.1216.2: taps at 120,252 on a 1206-pixel-wide screen, after checks
+// that skip the status bar, opened the app it names), so the note names
+// it too.
+
+// tapSwitched returns the note of a tap that left the app it was aimed on
+// (from) for another (next), or "" for any other action or outcome: a tap
+// on the home screen or other system UI, on a background display, on a
+// notification, one after which the phone is locked or shows no app, or one
+// that led to a screen no notification opens (opensOverApps), or back.
+func (g *Gateway) tapSwitched(l *lease, a Action, p *prep, from, next *screen.Screen, onBG bool) string {
+	if a.Tool != "tap" || onBG || from == nil || next == nil || from.Locked || next.Locked || noApp(from) || noApp(next) {
+		return ""
+	}
+	if sameApp(from.App, next.App) || g.opensOverApps(from.App) || g.opensOverApps(next.App) {
+		return ""
+	}
+	if p != nil && p.target != nil {
+		if _, ok := screen.NotificationApp(p.target.ID); ok {
+			return ""
+		}
+	}
+	was, _ := g.agentView(l, from)
+	now, _ := g.agentView(l, next)
+	fromName, toName := appLabel(was.App), appLabel(now.App)
+	if fromName == "" || toName == "" {
+		return ""
+	}
+	return fmt.Sprintf("The tap went out, and %s is in front now instead of %s. If the tap was meant to open %s, go on. "+
+		"If not, a notification or alert may have come over that place just before the touch and taken it, "+
+		"or, for a tap at the top left of an iPhone, the status bar's ◀ link back to the app that opened %s: "+
+		"do not act in %s and do not repeat the tap blindly; go back to %s and read its screen first. "+
+		"To press a button at the top left there again, tap lower inside it by x and y.",
+		toName, fromName, toName, fromName, toName, fromName)
+}
+
+// androidSheets are the packages of what Android itself shows over an app
+// that asks for it, each an app of its own in front of the one that asked.
+// Not the file picker: it is the Files app, which a notification can open.
+var androidSheets = []string{
+	// The permission dialog.
+	"com.android.permissioncontroller", "com.google.android.permissioncontroller",
+	// The share sheet and "Open with", from Android 14 on and before.
+	"com.android.intentresolver", "android",
+	// The photo picker.
+	"com.android.providers.media.module", "com.google.android.providers.media.module",
+}
+
+// opensOverApps reports whether app is one that a tap in another app leads
+// to and back from as a matter of course, and a notification does not open:
+// the home screen and other system UI, and Android's permission dialog,
+// share sheet and photo picker.
+func (g *Gateway) opensOverApps(app screen.App) bool {
+	return g.policy.IsSystem(app) || slices.Contains(androidSheets, app.ID)
 }
 
 // overlayOn returns the place of over that holds pt, if one does.
