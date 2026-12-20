@@ -9,11 +9,14 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/DIYgod/pinky/internal/desktop"
+	"github.com/DIYgod/pinky/internal/localops"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/net/websocket"
 )
@@ -71,11 +74,15 @@ const (
 
 // Link keeps one connection to the platform.
 type Link struct {
-	Cfg      *Config
-	Host     Host
-	Version  string // Pinky's version
-	Platform string // windows, macos, linux
-	Log      *slog.Logger
+	Cfg         *Config
+	Host        Host
+	Desktop     *desktop.Service   // optional: auto-created on demand when DesktopOK is enabled
+	LocalOps    *localops.Service  // optional: auto-created on demand when ShellMode/FileMode is enabled
+	MachineID   string             // optional override for Cfg.MachineID
+	DesktopName string             // display name for this computer's desktop device
+	Version     string             // Pinky's version
+	Platform    string             // windows, macos, linux
+	Log         *slog.Logger
 	// OnState hears when the link signs in to the platform (connected) and
 	// when it drops, with why; nil hears nothing. Settings shows it.
 	OnState func(connected bool, err error)
@@ -83,13 +90,15 @@ type Link struct {
 	wmu sync.Mutex
 	ws  *websocket.Conn
 
-	mu        sync.Mutex
-	phones    map[string]Phone // platform id -> phone
-	reported  string           // the phone list last sent, as JSON
-	sessions  map[string]*jobSession
-	grantInit bool
-	grantOK   bool
-	welcomed  bool
+	mu          sync.Mutex
+	phones      map[string]Phone // platform id -> phone
+	reported    string           // the devices list last sent, as JSON
+	sessions    map[string]*jobSession
+	grantInit   bool
+	grantOK     bool
+	cfgInit     bool
+	liveCfg     Config
+	welcomed    bool
 }
 
 type jobSession struct {
@@ -105,6 +114,8 @@ type jobGrant struct {
 }
 
 type inJob struct {
+	ID    string    `json:"id"`
+	Title string    `json:"title"`
 	Grant *jobGrant `json:"grant"`
 }
 
@@ -129,6 +140,24 @@ type wirePhone struct {
 	Platform string `json:"platform"`
 	Model    string `json:"model,omitempty"`
 	Online   bool   `json:"online"`
+}
+
+type wireDesktopCaps struct {
+	Platform   string                   `json:"platform,omitempty"`
+	Version    string                   `json:"version,omitempty"`
+	GUI        bool                     `json:"gui"`
+	Shell      localops.Mode            `json:"shell"`
+	File       localops.Mode            `json:"file"`
+	Workspaces []localops.WireWorkspace `json:"workspaces,omitempty"`
+}
+
+type wireDesktop struct {
+	Kind    string          `json:"kind"`
+	ID      string          `json:"id"`
+	Machine string          `json:"machine"`
+	Name    string          `json:"name"`
+	Online  bool            `json:"online"`
+	Caps    wireDesktopCaps `json:"caps"`
 }
 
 // Run connects, and connects again after a drop with backoff, until ctx
@@ -287,6 +316,108 @@ func (l *Link) grantEnabledLocked() bool {
 	return l.grantOK
 }
 
+func (l *Link) runtimeCfgLocked() Config {
+	if !l.cfgInit {
+		if l.Cfg != nil {
+			l.liveCfg = *l.Cfg
+		}
+		l.cfgInit = true
+	}
+	return l.liveCfg
+}
+
+func (l *Link) runtimeCfg() Config {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.runtimeCfgLocked()
+}
+
+func (l *Link) machineID() string {
+	if machineIDRe.MatchString(l.MachineID) {
+		return l.MachineID
+	}
+	if id := l.runtimeCfg().MachineID; machineIDRe.MatchString(id) {
+		return id
+	}
+	return ""
+}
+
+func (l *Link) desktopDisplayName() string {
+	if s := strings.TrimSpace(l.DesktopName); s != "" {
+		return s
+	}
+	if host, err := os.Hostname(); err == nil && strings.TrimSpace(host) != "" {
+		return strings.TrimSpace(host) + " 桌面"
+	}
+	return "桌面"
+}
+
+func (l *Link) desktopService() *desktop.Service {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.Desktop != nil {
+		return l.Desktop
+	}
+	var approver desktop.Approver
+	if a, ok := l.Host.(desktop.Approver); ok {
+		approver = a
+	}
+	l.Desktop = desktop.NewService(desktop.Options{
+		Approver:    approver,
+		AutoApprove: func() bool { return l.runtimeCfg().DesktopAuto },
+		FullMode:    func() bool { return l.runtimeCfg().DesktopFull },
+	})
+	return l.Desktop
+}
+
+func (l *Link) localOpsService() *localops.Service {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.LocalOps != nil {
+		return l.LocalOps
+	}
+	l.LocalOps = localops.NewService(func() localops.Config {
+		return l.runtimeCfg().LocalOpsConfig()
+	})
+	return l.LocalOps
+}
+
+// SyncConfig updates runtime-toggleable pairing options (phone grants, desktop
+// GUI, localops modes, workspaces) and pushes an updated config frame if live.
+func (l *Link) SyncConfig(c *Config) {
+	if c == nil {
+		return
+	}
+	l.SetGrantOK(c.GrantOK)
+	l.mu.Lock()
+	was := l.runtimeCfgLocked()
+	next := *c
+	next.Workspaces = append([]localops.Workspace(nil), c.Workspaces...)
+	l.liveCfg = next
+	l.cfgInit = true
+	welcomed := l.welcomed
+	deskSvc := l.Desktop
+	l.mu.Unlock()
+	if was.GrantDesk && !next.GrantDesk && deskSvc != nil {
+		deskSvc.DropGrants()
+	}
+	if welcomed {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		devices := l.buildWireDevices(ctx)
+		b, _ := json.Marshal(devices)
+		l.mu.Lock()
+		l.reported = string(b)
+		l.mu.Unlock()
+		_ = l.send(map[string]any{
+			"type":      "config",
+			"devices":   devices,
+			"grantOk":   next.GrantOK,
+			"grantDesk": next.GrantDesk,
+		})
+	}
+}
+
 func (l *Link) grantEnabled() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -324,23 +455,59 @@ func (l *Link) hello(ctx context.Context, nonce string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	list, _ := l.listPhones(ctx)
+	list := l.buildWireDevices(ctx)
 	l.mu.Lock()
 	b, _ := json.Marshal(list)
 	l.reported = string(b)
 	grantOK := l.grantEnabledLocked()
+	rcfg := l.runtimeCfgLocked()
 	l.mu.Unlock()
-	err = l.send(map[string]any{
+	msg := map[string]any{
 		"type": "hello", "deviceId": l.Cfg.DeviceID, "sig": sig, "kind": "pinky",
 		"version": l.Version, "name": l.Cfg.Name, "platform": l.Platform, "devices": list,
 		"grantOk": grantOK,
-	})
+	}
+	if rcfg.DesktopActive() || rcfg.GrantDesk {
+		msg["grantDesk"] = rcfg.GrantDesk
+	}
+	err = l.send(msg)
 	return grantOK, err
+}
+
+func (l *Link) buildWireDevices(ctx context.Context) []any {
+	phones, _ := l.listPhones(ctx)
+	out := make([]any, 0, len(phones)+1)
+	rcfg := l.runtimeCfg()
+	if mid := l.machineID(); mid != "" && rcfg.DesktopActive() {
+		lo := rcfg.LocalOpsConfig()
+		out = append(out, wireDesktop{
+			Kind:    "desktop",
+			ID:      DesktopID(mid),
+			Machine: mid,
+			Name:    l.desktopDisplayName(),
+			Online:  true,
+			Caps: wireDesktopCaps{
+				Platform:   l.Platform,
+				Version:    l.Version,
+				GUI:        rcfg.DesktopOK,
+				Shell:      lo.ShellMode,
+				File:       lo.FileMode,
+				Workspaces: lo.WireWorkspaces(),
+			},
+		})
+	}
+	for _, p := range phones {
+		out = append(out, p)
+	}
+	return out
 }
 
 // listPhones asks Pinky for its phones and remembers which platform id is
 // which phone.
 func (l *Link) listPhones(ctx context.Context) ([]wirePhone, error) {
+	if l.Host == nil {
+		return nil, nil
+	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	phones, err := l.Host.Phones(cctx)
@@ -361,7 +528,7 @@ func (l *Link) listPhones(ctx context.Context) ([]wirePhone, error) {
 	return out, nil
 }
 
-// watchPhones tells the platform when a phone comes, goes or changes.
+// watchPhones tells the platform when a phone or desktop capability changes.
 func (l *Link) watchPhones(ctx context.Context) {
 	t := time.NewTicker(phonesEvery)
 	defer t.Stop()
@@ -371,11 +538,7 @@ func (l *Link) watchPhones(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		list, err := l.listPhones(ctx)
-		if err != nil {
-			l.Log.Debug("vcorp: list phones", "err", err)
-			continue
-		}
+		list := l.buildWireDevices(ctx)
 		b, _ := json.Marshal(list)
 		l.mu.Lock()
 		same := string(b) == l.reported
@@ -441,12 +604,20 @@ func parseGrant(j *inJob) (*jobGrant, *cmdError) {
 }
 
 func (l *Link) command(ctx context.Context, m inMsg) {
-	phoneID := ""
+	targetID := ""
 	if m.To != nil {
-		phoneID = m.To.Device
+		targetID = m.To.Device
+	}
+	isDeskCmd := m.Cmd == "apps" || m.Cmd == "desktop" || m.Cmd == "shell" || m.Cmd == "file"
+	fromKind := "mobile"
+	if isDeskCmd {
+		fromKind = "desktop"
+		if targetID == "" {
+			targetID = DesktopID(l.machineID())
+		}
 	}
 	reply := func(ok bool, data any, e *cmdError) {
-		r := map[string]any{"type": "res", "id": m.ID, "ok": ok, "from": map[string]string{"device": phoneID, "kind": "mobile"}}
+		r := map[string]any{"type": "res", "id": m.ID, "ok": ok, "from": map[string]string{"device": targetID, "kind": fromKind}}
 		if data != nil {
 			r["data"] = data
 		}
@@ -462,14 +633,23 @@ func (l *Link) command(ctx context.Context, m inMsg) {
 		reply(false, nil, gerr)
 		return
 	}
+	if isDeskCmd {
+		if grant != nil && strings.HasPrefix(targetID, "ph_") {
+			reply(false, nil, &cmdError{"GRANT_SCOPE", "organization member tasks on a phone can only use phone commands"})
+			return
+		}
+		l.desktopCommand(ctx, m, targetID, grant, reply)
+		return
+	}
 	if m.Cmd != "phone" {
 		if grant != nil {
 			reply(false, nil, &cmdError{"GRANT_SCOPE", "organization member tasks on Pinky can only use phone commands"})
 			return
 		}
-		reply(false, nil, &cmdError{"CLOUD_DENIED", "Pinky only takes phone commands, not " + m.Cmd})
+		reply(false, nil, &cmdError{"CLOUD_DENIED", "Pinky does not support command " + m.Cmd})
 		return
 	}
+	phoneID := targetID
 	var p cmdParams
 	if err := json.Unmarshal(m.Params, &p); err != nil || p.Tool == "" {
 		reply(false, nil, &cmdError{"BAD_PARAMS", `phone takes {"tool":"phone_…","args":{…}}`})
@@ -630,18 +810,117 @@ func (l *Link) dropSession(jobID string, s *jobSession) {
 	go s.cs.Close()
 }
 
-// endJob ends the task's MCP session; Pinky ends its task and frees the
-// phone.
+// endJob ends the task's MCP session and cleans up any PC desktop/shell sessions.
 func (l *Link) endJob(jobID string) {
 	l.mu.Lock()
 	s := l.sessions[jobID]
 	delete(l.sessions, jobID)
+	desk := l.Desktop
+	lo := l.LocalOps
 	l.mu.Unlock()
+	if desk != nil {
+		desk.EndJob(jobID)
+	}
+	if lo != nil {
+		lo.EndJob(jobID)
+	}
 	if s == nil {
 		return
 	}
 	l.Log.Info("vcorp: task ended", "job", jobID)
 	l.releaseSession(s, "The cloud task ended without releasing the phone.")
+}
+
+func (l *Link) desktopCommand(ctx context.Context, m inMsg, targetID string, grant *jobGrant, reply func(bool, any, *cmdError)) {
+	rcfg := l.runtimeCfg()
+	myDeskID := DesktopID(l.machineID())
+	if myDeskID == "" || !rcfg.DesktopActive() {
+		reply(false, nil, &cmdError{"NO_DEVICE", "这台电脑上的 Pinky 没有开启电脑控制能力。请在 Pinky 设置中开启，或运行 pinky vcorp desktop on。"})
+		return
+	}
+	if targetID != "" && targetID != myDeskID {
+		reply(false, nil, &cmdError{"DEVICE_NOT_HERE", "设备 " + targetID + " 不在这台 Pinky 上"})
+		return
+	}
+	var params map[string]any
+	if len(m.Params) > 0 {
+		if err := json.Unmarshal(m.Params, &params); err != nil {
+			reply(false, nil, &cmdError{"BAD_PARAMS", "参数必须是 JSON 对象"})
+			return
+		}
+	}
+	if params == nil {
+		params = map[string]any{}
+	}
+	jobID := m.JobID
+	if jobID == "" && m.Job != nil {
+		jobID = m.Job.ID
+	}
+	jobTitle := ""
+	if m.Job != nil {
+		jobTitle = m.Job.Title
+	}
+
+	if m.Cmd == "shell" || m.Cmd == "file" {
+		if grant != nil {
+			reply(false, nil, &cmdError{"GRANT_SCOPE", "组织成员授权任务不能使用 shell 或 file 命令"})
+			return
+		}
+		lo := l.localOpsService()
+		var (
+			res map[string]any
+			err error
+		)
+		if m.Cmd == "shell" {
+			res, err = lo.RunShell(ctx, jobID, params)
+		} else {
+			res, err = lo.FileOp(ctx, params)
+		}
+		if err != nil {
+			var le *localops.Error
+			if errors.As(err, &le) {
+				reply(false, nil, &cmdError{le.Code, le.Message})
+			} else {
+				reply(false, nil, &cmdError{"INTERNAL", err.Error()})
+			}
+			return
+		}
+		reply(true, res, nil)
+		return
+	}
+
+	if !rcfg.DesktopOK {
+		reply(false, nil, &cmdError{"NO_DEVICE", "这台电脑没有开启桌面 GUI 控制。请在 Pinky 设置中开启「桌面应用控制」，或运行 pinky vcorp desktop on。"})
+		return
+	}
+	var deskGrant *desktop.Grant
+	if grant != nil {
+		if !rcfg.GrantDesk {
+			reply(false, nil, &cmdError{"GRANT_OFF", "这台电脑的主人没有在 Pinky 里打开「允许组织成员操作这台电脑」"})
+			return
+		}
+		deskGrant = &desktop.Grant{ID: grant.ID, For: grant.For}
+	}
+	svc := l.desktopService()
+	var (
+		res map[string]any
+		err error
+	)
+	if m.Cmd == "apps" {
+		res, err = svc.RequestApps(ctx, jobID, jobTitle, deskGrant, params)
+	} else {
+		res, err = svc.Run(ctx, jobID, jobTitle, deskGrant, params)
+	}
+	if err != nil {
+		var de *desktop.Error
+		if errors.As(err, &de) {
+			reply(false, nil, &cmdError{de.Code, de.Message})
+		} else {
+			reply(false, nil, &cmdError{"INTERNAL", err.Error()})
+		}
+		return
+	}
+	reply(true, res, nil)
 }
 
 func (l *Link) releaseSession(s *jobSession, summary string) {

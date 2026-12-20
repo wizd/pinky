@@ -32,15 +32,27 @@ type Vcorp interface {
 	SetGrantOK(on bool) error
 }
 
+// VcorpDesktop is an optional extension implemented by Vcorp backends that
+// support exposing this computer's desktop GUI and local shell/file controls.
+type VcorpDesktop interface {
+	SetDesktopOK(on bool) error
+	SetDesktopAuto(on bool) error
+	SetLocalOpsMode(mode string) error
+}
+
 // VcorpStatus is the pairing and the link's state.
 type VcorpStatus struct {
-	Paired    bool
-	Account   string
-	Origin    string
-	Name      string // the name the platform shows for this Pinky
-	Connected bool
-	GrantOK   bool   // organization members may use shared phones
-	Err       string // why the link is down, after a drop
+	Paired         bool
+	Account        string
+	Origin         string
+	Name           string // the name the platform shows for this Pinky
+	Connected      bool
+	GrantOK        bool   // organization members may use shared phones
+	DesktopOK      bool   // expose this computer's desktop GUI via agent-desktop
+	DesktopAuto    bool   // auto-approve owner desktop app requests & sensitive actions
+	LocalOpsMode   string // off | workspace | full
+	WorkspaceCount int    // number of registered workspace folders
+	Err            string // why the link is down, after a drop
 }
 
 // DefaultVcorpOrigin is the platform the address field suggests.
@@ -187,6 +199,45 @@ func (a *app) vcorpPaired(c *mg.Context, st VcorpStatus) {
 	if a.toggleRowFor(c, "vcorp-grant", locales.VcorpGrantTitle(), locales.VcorpGrantDesc(), false, &grantOn) {
 		a.vcorpSetGrant(grantOn)
 	}
+	if _, hasDesk := a.opt.Vcorp.(VcorpDesktop); hasDesk {
+		deskOn := st.DesktopOK
+		if a.toggleRowFor(c, "vcorp-desktop", "Control this computer (Desktop GUI)", "Let cloud tasks operate apps on this computer directly through Pinky (approvals stay here).", false, &deskOn) {
+			a.vcorpSetDesktop(deskOn)
+		}
+		if st.DesktopOK {
+			autoOn := st.DesktopAuto
+			if a.toggleRowFor(c, "vcorp-desktop-auto", "Auto-approve my desktop tasks", "Skip per-task app approval and sensitive button prompts for your own cloud tasks.", false, &autoOn) {
+				a.vcorpSetDesktopAuto(autoOn)
+			}
+		}
+		mode := st.LocalOpsMode
+		if mode == "" {
+			mode = "off"
+		}
+		desc := "Off: shell and file commands are blocked. Configure folders via `pinky vcorp workspace add <path>`."
+		if mode == "workspace" {
+			desc = fmt.Sprintf("Workspace mode (%d folders): shell and file commands stay inside registered workspace directories.", st.WorkspaceCount)
+		} else if mode == "full" {
+			desc = "Full mode: unrestricted local shell and file access for your own cloud tasks."
+		}
+		settingRow(c, "Local shell & files", desc, false, func() {
+			mg.Row(c).Gap(6).AlignItems(mg.Center).Shrink(0).Children(func() {
+				for _, opt := range []struct{ id, label string }{
+					{"off", "Off"},
+					{"workspace", "Workspace"},
+					{"full", "Full"},
+				} {
+					optBtn := btnOpt{small: true}
+					if mode == opt.id {
+						optBtn.kind = btnPrimary
+					}
+					if button(c.Key("vcorp-lo-"+opt.id), opt.label, optBtn).Clicked() && mode != opt.id {
+						a.vcorpSetLocalOps(opt.id)
+					}
+				}
+			})
+		})
+	}
 	settingRow(c, locales.VcorpUnpairTitle(), locales.VcorpUnpairDesc(), true, func() {
 		mg.Row(c).Gap(sp2).AlignItems(mg.Center).Shrink(0).Children(func() {
 			if !v.unpairAsk {
@@ -278,6 +329,66 @@ func (a *app) vcorpSetGrant(on bool) {
 		a.post(func() {
 			if err != nil {
 				v.err = locales.VcorpErrGrant(err.Error())
+			}
+			a.vcorpRefresh()
+		})
+	}()
+}
+
+func (a *app) vcorpSetDesktop(on bool) {
+	d, ok := a.opt.Vcorp.(VcorpDesktop)
+	if !ok {
+		return
+	}
+	v := &a.vcorp
+	v.err = ""
+	v.st.DesktopOK = on
+	v.stGen++
+	go func() {
+		err := d.SetDesktopOK(on)
+		a.post(func() {
+			if err != nil {
+				v.err = err.Error()
+			}
+			a.vcorpRefresh()
+		})
+	}()
+}
+
+func (a *app) vcorpSetDesktopAuto(on bool) {
+	d, ok := a.opt.Vcorp.(VcorpDesktop)
+	if !ok {
+		return
+	}
+	v := &a.vcorp
+	v.err = ""
+	v.st.DesktopAuto = on
+	v.stGen++
+	go func() {
+		err := d.SetDesktopAuto(on)
+		a.post(func() {
+			if err != nil {
+				v.err = err.Error()
+			}
+			a.vcorpRefresh()
+		})
+	}()
+}
+
+func (a *app) vcorpSetLocalOps(mode string) {
+	d, ok := a.opt.Vcorp.(VcorpDesktop)
+	if !ok {
+		return
+	}
+	v := &a.vcorp
+	v.err = ""
+	v.st.LocalOpsMode = mode
+	v.stGen++
+	go func() {
+		err := d.SetLocalOpsMode(mode)
+		a.post(func() {
+			if err != nil {
+				v.err = err.Error()
 			}
 			a.vcorpRefresh()
 		})

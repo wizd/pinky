@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"time"
+
+	"github.com/DIYgod/pinky/internal/localops"
 )
 
 // Feature is what a gateway that keeps the link itself says in its hello
@@ -62,9 +64,16 @@ func Supervise(ctx context.Context, file string, mk func(*Config) *Link, log *sl
 			go func() { r.done <- l.Run(lctx) }()
 			cur = r
 			log.Info("vcorp: linking to the platform", "origin", c.Origin, "account", c.Account)
-		case cur.cfg.GrantOK != c.GrantOK:
+		case cur.cfg.GrantOK != c.GrantOK || !sameRuntimeConfig(cur.cfg, *c):
 			cur.cfg.GrantOK = c.GrantOK
-			cur.link.SetGrantOK(c.GrantOK)
+			cur.cfg.DesktopOK = c.DesktopOK
+			cur.cfg.DesktopAuto = c.DesktopAuto
+			cur.cfg.DesktopFull = c.DesktopFull
+			cur.cfg.GrantDesk = c.GrantDesk
+			cur.cfg.ShellMode = c.ShellMode
+			cur.cfg.FileMode = c.FileMode
+			cur.cfg.Workspaces = append([]localops.Workspace(nil), c.Workspaces...)
+			cur.link.SyncConfig(c)
 		}
 		if cur != nil {
 			select {
@@ -101,6 +110,20 @@ func samePairing(a, b Config) bool {
 	return a.Origin == b.Origin && a.DeviceID == b.DeviceID && a.Account == b.Account && a.Key == b.Key && a.Name == b.Name
 }
 
+func sameRuntimeConfig(a, b Config) bool {
+	if a.DesktopOK != b.DesktopOK || a.DesktopAuto != b.DesktopAuto || a.DesktopFull != b.DesktopFull ||
+		a.GrantDesk != b.GrantDesk || a.ShellMode != b.ShellMode || a.FileMode != b.FileMode ||
+		len(a.Workspaces) != len(b.Workspaces) {
+		return false
+	}
+	for i := range a.Workspaces {
+		if a.Workspaces[i] != b.Workspaces[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // waitChange waits for the pairing at file to differ from c.
 func waitChange(ctx context.Context, file string, c *Config, t *time.Ticker) error {
 	for {
@@ -110,7 +133,7 @@ func waitChange(ctx context.Context, file string, c *Config, t *time.Ticker) err
 		case <-t.C:
 		}
 		now, err := Load(file)
-		if err != nil || c == nil || *now != *c {
+		if err != nil || c == nil || !samePairing(*now, *c) || now.GrantOK != c.GrantOK || !sameRuntimeConfig(*now, *c) {
 			return nil
 		}
 	}

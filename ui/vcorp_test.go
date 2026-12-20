@@ -63,6 +63,36 @@ func (f *fakeVcorp) SetGrantOK(on bool) error {
 	return nil
 }
 
+func (f *fakeVcorp) SetDesktopOK(on bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.st.Paired {
+		return errors.New("not paired")
+	}
+	f.st.DesktopOK = on
+	return nil
+}
+
+func (f *fakeVcorp) SetDesktopAuto(on bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.st.Paired {
+		return errors.New("not paired")
+	}
+	f.st.DesktopAuto = on
+	return nil
+}
+
+func (f *fakeVcorp) SetLocalOpsMode(mode string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.st.Paired {
+		return errors.New("not paired")
+	}
+	f.st.LocalOpsMode = mode
+	return nil
+}
+
 func vcorpApp(t *testing.T) (*testApp, *mg.Tester, *fakeVcorp) {
 	t.Helper()
 	ta := newTestApp(t, fakeapi.OnePhone)
@@ -156,6 +186,21 @@ func TestVcorpGrantToggle(t *testing.T) {
 		t.Fatal(err)
 	}
 	ta.waitFor(t, "grant disabled", func() bool { tt.Frame(); return !f.Status().GrantOK })
+}
+
+func TestVcorpDesktopAndLocalOpsControls(t *testing.T) {
+	ta, tt, f := vcorpApp(t)
+	f.st = VcorpStatus{Paired: true, Account: "a@b.c", Origin: "https://maker.vcorp.ai", Connected: true, LocalOpsMode: "off"}
+	tt.Frame()
+	ta.waitFor(t, "desktop toggle", func() bool { tt.Frame(); return hasText(tt, "Control this computer (Desktop GUI)") })
+	if err := tt.Click("Control this computer (Desktop GUI)"); err != nil {
+		t.Fatal(err)
+	}
+	ta.waitFor(t, "desktop enabled", func() bool { tt.Frame(); return f.Status().DesktopOK })
+	if err := tt.Click("Workspace"); err != nil {
+		t.Fatal(err)
+	}
+	ta.waitFor(t, "workspace mode", func() bool { tt.Frame(); return f.Status().LocalOpsMode == "workspace" })
 }
 
 // TestVcorpScreenshots draws the form, the confirm step and the paired

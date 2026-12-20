@@ -26,18 +26,106 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+
+	"github.com/DIYgod/pinky/internal/desktop"
+	"github.com/DIYgod/pinky/internal/localops"
 )
 
 // Config is what pairing leaves on this computer, in the config folder next
 // to the agent token, readable by this user only.
 type Config struct {
-	Origin   string `json:"origin"`            // https://maker.example.com
-	DeviceID string `json:"deviceId"`          // the platform's id for this Pinky
-	Account  string `json:"account"`           // the account it is paired with, for display
-	Key      string `json:"key"`               // PKCS#8, base64
-	Name     string `json:"name"`              // shown on the platform
-	GrantOK  bool   `json:"grantOk,omitempty"` // allow organization members to use shared phones
+	Origin      string               `json:"origin"`                // https://maker.example.com
+	DeviceID    string               `json:"deviceId"`              // the platform's id for this Pinky
+	Account     string               `json:"account"`               // the account it is paired with, for display
+	Key         string               `json:"key"`                   // PKCS#8, base64
+	Name        string               `json:"name"`                  // shown on the platform
+	GrantOK     bool                 `json:"grantOk,omitempty"`     // allow organization members to use shared phones
+	DesktopOK   bool                 `json:"desktopOk,omitempty"`   // expose this computer's desktop (GUI via agent-desktop)
+	DesktopAuto bool                 `json:"desktopAuto,omitempty"` // auto-approve owner desktop app requests & sensitive actions
+	DesktopFull bool                 `json:"desktopFull,omitempty"` // owner desktop full mode (bypasses GUI allowlist)
+	GrantDesk   bool                 `json:"grantDesk,omitempty"`   // allow organization members to use shared desktop GUI
+	ShellMode   localops.Mode        `json:"shellMode,omitempty"`   // off | workspace | full
+	FileMode    localops.Mode        `json:"fileMode,omitempty"`    // off | workspace | full
+	Workspaces  []localops.Workspace `json:"workspaces,omitempty"`  // authorized workspace directories
+	MachineID   string               `json:"machineId,omitempty"`   // stable m_<16hex> machine id shared with vcorp-chrome when present
+}
+
+// LocalOpsConfig returns the normalized localops configuration.
+func (c Config) LocalOpsConfig() localops.Config {
+	return localops.Config{
+		ShellMode:  localops.NormalizeMode(string(c.ShellMode)),
+		FileMode:   localops.NormalizeMode(string(c.FileMode)),
+		Workspaces: append([]localops.Workspace(nil), c.Workspaces...),
+	}
+}
+
+// DesktopActive reports whether this computer exposes any PC desktop capability.
+func (c Config) DesktopActive() bool {
+	lo := c.LocalOpsConfig()
+	return c.DesktopOK || lo.ShellMode != localops.ModeOff || lo.FileMode != localops.ModeOff
+}
+
+var machineIDRe = regexp.MustCompile(`^m_[0-9a-f]{16}$`)
+
+// EnsureMachineID returns a stable m_<16hex> identifier for this computer.
+// It checks vcorp-chrome's shared machine-id file first so Pinky and Chrome on
+// the same PC map to the same desktop row on the platform; otherwise it reads
+// or generates one inside configDir.
+func EnsureMachineID(configDir string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if raw, err := os.ReadFile(desktop.MachineIDFilePath(home)); err == nil {
+			if id := strings.TrimSpace(string(raw)); machineIDRe.MatchString(id) {
+				return id
+			}
+		}
+	}
+	localPath := ""
+	if configDir != "" {
+		localPath = filepath.Join(configDir, "machine-id")
+		if raw, err := os.ReadFile(localPath); err == nil {
+			if id := strings.TrimSpace(string(raw)); machineIDRe.MatchString(id) {
+				return id
+			}
+		}
+	}
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	id := "m_" + hex.EncodeToString(b[:])
+	if localPath != "" {
+		_ = os.MkdirAll(filepath.Dir(localPath), 0o700)
+		_ = os.WriteFile(localPath, []byte(id+"\n"), 0o600)
+	}
+	return id
+}
+
+// DesktopID is the local device id reported to the platform for this PC.
+func DesktopID(machineID string) string {
+	if !machineIDRe.MatchString(machineID) {
+		return ""
+	}
+	return "desktop-" + machineID
+}
+
+// EnsureWorkspace registers or updates an authorized workspace directory on c
+// and returns its deterministic workspace id.
+func EnsureWorkspace(c *Config, absPath, name string) string {
+	clean := filepath.Clean(absPath)
+	id := localops.WorkspaceID(clean)
+	label := strings.TrimSpace(name)
+	if label == "" {
+		label = filepath.Base(clean)
+	}
+	for i := range c.Workspaces {
+		if c.Workspaces[i].ID == id {
+			c.Workspaces[i].Name = label
+			c.Workspaces[i].Path = clean
+			return id
+		}
+	}
+	c.Workspaces = append(c.Workspaces, localops.Workspace{ID: id, Name: label, Path: clean})
+	return id
 }
 
 // File is where the config lives in a config folder.
