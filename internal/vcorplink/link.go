@@ -831,7 +831,14 @@ func (l *Link) endJob(jobID string) {
 	l.releaseSession(s, "The cloud task ended without releasing the phone.")
 }
 
-func (l *Link) desktopCommand(ctx context.Context, m inMsg, targetID string, grant *jobGrant, reply func(bool, any, *cmdError)) {
+func (l *Link) desktopCommand(ctx context.Context, m inMsg, targetID string, grant *jobGrant, sendReply func(bool, any, *cmdError)) {
+	l.Log.Info("vcorp: desktop cmd", "cmd", m.Cmd, "job", m.JobID, "target", targetID, "grant", grant != nil)
+	reply := func(ok bool, data any, e *cmdError) {
+		if !ok && e != nil {
+			l.Log.Warn("vcorp: desktop cmd failed", "cmd", m.Cmd, "job", m.JobID, "code", e.Code, "msg", e.Message)
+		}
+		sendReply(ok, data, e)
+	}
 	rcfg := l.runtimeCfg()
 	myDeskID := DesktopID(l.machineID())
 	if myDeskID == "" || !rcfg.DesktopActive() {

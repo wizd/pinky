@@ -41,24 +41,34 @@ func FindBinary() string {
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	platName := fmt.Sprintf("agent-desktop-%s-%s%s", plat, runtime.GOARCH, ext)
+	arch := runtime.GOARCH
+	altArch := ""
+	if arch == "amd64" {
+		altArch = "x64"
+	}
+	platNames := []string{fmt.Sprintf("agent-desktop-%s-%s%s", plat, arch, ext)}
+	if altArch != "" {
+		platNames = append(platNames, fmt.Sprintf("agent-desktop-%s-%s%s", plat, altArch, ext))
+	}
 	plainName := "agent-desktop" + ext
 
 	if exe, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exe)
-		candidates := []string{
-			filepath.Join(exeDir, platName),
-			filepath.Join(exeDir, plainName),
-			filepath.Join(exeDir, "helpers", platName),
-			filepath.Join(exeDir, "helpers", plainName),
-		}
+		var candidates []string
 		if runtime.GOOS == "darwin" {
 			helpers := filepath.Join(exeDir, "..", "Helpers")
-			candidates = append([]string{
-				filepath.Join(helpers, platName),
-				filepath.Join(helpers, plainName),
-			}, candidates...)
+			for _, n := range platNames {
+				candidates = append(candidates, filepath.Join(helpers, n))
+			}
+			candidates = append(candidates, filepath.Join(helpers, plainName))
 		}
+		for _, n := range platNames {
+			candidates = append(candidates, filepath.Join(exeDir, n), filepath.Join(exeDir, "helpers", n))
+		}
+		candidates = append(candidates,
+			filepath.Join(exeDir, plainName),
+			filepath.Join(exeDir, "helpers", plainName),
+		)
 		for _, p := range candidates {
 			if st, err := os.Stat(p); err == nil && !st.IsDir() {
 				return p
