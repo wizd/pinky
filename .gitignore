@@ -31,6 +31,10 @@ android/standalone/.gradle/
 android/standalone/.kotlin/
 android/standalone/build/
 android/standalone/local.properties
+docs/notes/virtual-display-probe/.gradle/
+docs/notes/virtual-display-probe/.kotlin/
+docs/notes/virtual-display-probe/**/build/
+docs/notes/virtual-display-probe/local.properties
 *.apk
 !internal/apppkg/testdata/*.apk
 *.aab
