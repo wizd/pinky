@@ -221,8 +221,10 @@ func runSetup(ctx context.Context, setup, dir string) error {
 	return nil
 }
 
-// fileVersion is the version in an executable's version resource: 2026.1107.1
-// for 2026.1107.1.0.
+// fileVersion is the version in an executable's version resource: its
+// FileVersion string where that is a release version, since the numbers
+// beside it leave out a VCorp build's revision (0 for 2026.1225.4-vcorp.2),
+// else the numbers, 2026.1107.1 for 2026.1107.1.0.
 func fileVersion(exe string) (string, error) {
 	size, err := windows.GetFileVersionInfoSize(exe, nil)
 	if err != nil {
@@ -231,6 +233,9 @@ func fileVersion(exe string) (string, error) {
 	buf := make([]byte, size)
 	if err := windows.GetFileVersionInfo(exe, 0, size, unsafe.Pointer(&buf[0])); err != nil {
 		return "", err
+	}
+	if v := fileVersionString(buf); IsRelease(v) {
+		return v, nil
 	}
 	var fixed *windows.VS_FIXEDFILEINFO
 	var n uint32
@@ -245,6 +250,22 @@ func fileVersion(exe string) (string, error) {
 		v += fmt.Sprintf(".%d", b)
 	}
 	return v, nil
+}
+
+// fileVersionString is the FileVersion string of a version resource, in the
+// first of its languages, or "".
+func fileVersionString(buf []byte) string {
+	var lang *[2]uint16
+	var n uint32
+	if err := windows.VerQueryValue(unsafe.Pointer(&buf[0]), `\VarFileInfo\Translation`, unsafe.Pointer(&lang), &n); err != nil || lang == nil || n < 4 {
+		return ""
+	}
+	var text *uint16
+	key := fmt.Sprintf(`\StringFileInfo\%04x%04x\FileVersion`, lang[0], lang[1])
+	if err := windows.VerQueryValue(unsafe.Pointer(&buf[0]), key, unsafe.Pointer(&text), &n); err != nil || text == nil || n == 0 {
+		return ""
+	}
+	return windows.UTF16ToString(unsafe.Slice(text, n))
 }
 
 // startPinky starts Pinky.exe from its folder with its arguments and

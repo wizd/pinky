@@ -16,6 +16,8 @@
 //	release mcpb -version <v> -out <file>
 //	                                 the MCP bundle for Claude Desktop
 //	release newer <a> [<b>]          whether version a is newer than b
+//	release vcorp-next               the next version of the VCorp fork
+//	release vcorp-manifest ...       its latest.json and changelog.json
 //
 // Versions are the date in Asia/Shanghai and that day's count, as
 // 2026.1107.2 (see Version); tags are v<version>.
@@ -74,6 +76,11 @@ func usage() {
                              Claude Desktop
   newer <a> [<b>]            exit 0 when version a is newer than b (or b is
                              empty), 1 otherwise
+  vcorp-next                 print the version the VCorp fork's next release
+                             gets
+  vcorp-manifest -dir <dir> -version <version> -repo owner/name
+                             write a VCorp release's latest.json and
+                             changelog.json in dir
 `)
 }
 
@@ -98,6 +105,9 @@ func main() {
 		"zip":      runZip,
 		"mcpb":     runMCPB,
 		"newer":    runNewer,
+
+		"vcorp-next":     runVCorpNext,
+		"vcorp-manifest": runVCorpManifest,
 	}[cmd]
 	if run == nil {
 		usage()

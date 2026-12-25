@@ -51,9 +51,12 @@ const iphoneKitEnv = "PINKY_IPHONE_KIT"
 
 // KitRepo and KitTagPrefix name the GitHub repository and tag prefix whose
 // releases carry the iPhone app kit; overridden with -ldflags for fork builds.
+// KitMirror, set the same way, is a copy of the releases that is asked first,
+// for computers that cannot reach GitHub (update.Mirror); "" is none.
 var (
 	KitRepo      = "DIYgod/pinky"
 	KitTagPrefix = "v"
+	KitMirror    = ""
 )
 
 // iphoneKitURL is where a release's kit is; a var for tests.
@@ -113,7 +116,7 @@ func iphoneKit(ctx context.Context, client *http.Client, cache, dir string) (str
 func openKit(ctx context.Context, client *http.Client, archive string) (*os.File, error) {
 	for fetched := false; ; fetched = true {
 		if _, err := os.Stat(archive); err != nil {
-			if err := download(ctx, client, iphoneKitURL(PinkyVersion), archive, PinkyKitSHA256); err != nil {
+			if err := downloadKit(ctx, client, archive); err != nil {
 				return nil, err
 			}
 		}
@@ -135,6 +138,18 @@ func openKit(ctx context.Context, client *http.Client, archive string) (*os.File
 			return nil, errKitMismatch(sum)
 		}
 	}
+}
+
+// downloadKit fetches this release's kit into archive, from the mirror where
+// there is one, else or when that fails from GitHub.
+func downloadKit(ctx context.Context, client *http.Client, archive string) error {
+	if KitMirror != "" {
+		url := strings.TrimRight(KitMirror, "/") + "/" + PinkyVersion + "/pinky-iphone-" + PinkyVersion + ".tar.gz"
+		if err := download(ctx, client, url, archive, PinkyKitSHA256); err == nil || ctx.Err() != nil {
+			return err
+		}
+	}
+	return download(ctx, client, iphoneKitURL(PinkyVersion), archive, PinkyKitSHA256)
 }
 
 // fileSHA256 is the file's SHA-256 in hex, read from its start; the file is

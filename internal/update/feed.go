@@ -22,8 +22,14 @@ import (
 
 // Repo is the GitHub repository whose releases carry Pinky's builds and
 // the feed, latest.json (docs/RELEASING.md). It must be public: Pinky
-// fetches without credentials.
-const Repo = "DIYgod/pinky"
+// fetches without credentials. Fork builds override it with -ldflags.
+var Repo = "DIYgod/pinky"
+
+// Mirror is the HTTPS address of a copy of Repo's releases for computers
+// that cannot reach GitHub: latest.json, and each release's files under
+// <version>/. Pinky asks it first and GitHub when it fails; "" is none.
+// Fork builds set it with -ldflags (docs/notes/vcorp-release.md).
+var Mirror = ""
 
 // FeedEnv overrides the feed's URL, for tests and staging feeds, such as
 // http://127.0.0.1:8080/latest.json.

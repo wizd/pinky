@@ -1,0 +1,62 @@
+name: VCorp Windows update
+
+# update-windows.yml with VCorp versions (2026.1107.1-vcorp.1), whose revision
+# a Windows version resource holds only as text: an installed Pinky updates
+# itself from a local feed, and the helper rolls back a version that exits as
+# it starts. Nothing is published. It installs Pinky for the current user, so
+# it runs on GitHub's runner only.
+on:
+  push:
+    branches: [vcorp]
+    paths:
+      - internal/update/**
+      - ui/update.go
+      - cmd/pinky/main.go
+      - cmd/pinky/update*.go
+      - cmd/pinky/mygo.json
+      - go.mod
+      - go.sum
+      - .github/workflows/vcorp-update-windows.yml
+  workflow_dispatch:
+
+concurrency:
+  group: vcorp-update-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  update:
+    name: Update on Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build three versions and their installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=${RUNNER_TEMP//\\//}
+          mkdir -p "$tmp/setups"
+          for v in 2026.1107.1-vcorp.1 2026.1107.1-vcorp.2 2026.1107.1-vcorp.3; do
+            sed -i "s/^\( *\"version\": *\"\)[^\"]*\"/\1$v\"/" cmd/pinky/mygo.json
+            MYGO_INSPECTOR=1 GOFLAGS=-tags=e2e MYGO_LDFLAGS="-X main.version=$v" \
+              go tool mygo build -platform windows/amd64 -o "$tmp/build-$v" cmd/pinky
+            cp "$tmp/build-$v/windows-amd64/pinky-setup-$v-amd64.exe" "$tmp/setups/"
+          done
+          git checkout -- cmd/pinky/mygo.json
+          ls -l "$tmp/setups"
+      - name: Install, update, roll back
+        shell: bash
+        run: |
+          tmp=${RUNNER_TEMP//\\//}
+          PINKY_E2E_SETUPS="$tmp/setups" go test -tags e2e -count=1 -run TestWindowsUpdate -v -timeout 30m ./cmd/pinky/

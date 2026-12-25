@@ -21,11 +21,23 @@ import (
 // as `go run ./cmd/pinky`. They never update themselves.
 const DevVersion = "0.0.0-dev"
 
+// vcorpMark separates a VCorp build's revision from the version of Pinky it
+// is built on: 2026.1225.4-vcorp.2 is the second VCorp release on 2026.1225.4
+// (docs/notes/vcorp-release.md).
+const vcorpMark = "-vcorp."
+
 // Parse reads a version: integers separated by dots, such as 2026.1107.1 or
-// 0.1.0, with an optional leading "v". It reports false for anything else,
-// such as 0.0.0-dev.
+// 0.1.0, with an optional leading "v". The revision of a VCorp build is a
+// fourth part, so 2026.1225.4-vcorp.2 is newer than 2026.1225.4 and older
+// than 2026.1225.5. It reports false for anything else, such as 0.0.0-dev.
 func Parse(v string) ([]int, bool) {
 	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if base, revision, ok := strings.Cut(v, vcorpMark); ok {
+		if strings.Count(base, ".") != 2 || strings.Contains(revision, ".") {
+			return nil, false
+		}
+		v = base + "." + revision
+	}
 	if v == "" {
 		return nil, false
 	}

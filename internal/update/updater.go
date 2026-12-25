@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,13 @@ var ErrDevelopment = errors.New("development builds don't update themselves")
 // FeedTimeout bounds the feed's link in Check, whose callers allow a minute,
 // so that a link that hangs leaves time for GitHub's API.
 var FeedTimeout = 20 * time.Second
+
+// MirrorTimeout bounds the mirror's feed and changelog, so that a mirror
+// that hangs leaves time for GitHub.
+var MirrorTimeout = 10 * time.Second
+
+// errNoMirror stands for the mirror's answer where there is no mirror.
+var errNoMirror = errors.New("no mirror")
 
 // Updater checks the feed for the running Pinky and gets what it offers.
 // Its methods may be called from any goroutine.
@@ -38,6 +46,10 @@ type Updater struct {
 	// is GitHubAPI for the default feed, and no fallback for another Feed
 	// or $PINKY_UPDATE_FEED.
 	API string
+	// Mirror is asked for the feed and the packages before their links. ""
+	// is the build's Mirror for the default feed, and none for another Feed
+	// or $PINKY_UPDATE_FEED.
+	Mirror string
 	// Cache keeps a download while it is unpacked and checked.
 	Cache string
 	// Downloads is where a release the person installs by hand goes, such
@@ -144,12 +156,36 @@ func (u *Updater) platform() string {
 	return Platform()
 }
 
-// Check reads the feed and returns a newer release with a build for this
-// computer, or nil when Pinky is current. It returns ErrDevelopment for
-// development builds, without asking the feed.
-func (u *Updater) Check(ctx context.Context) (*Release, error) {
-	if !IsRelease(u.Version) {
-		return nil, ErrDevelopment
+func (u *Updater) mirror() string {
+	m := u.Mirror
+	if m == "" && u.Feed == "" && strings.TrimSpace(os.Getenv(FeedEnv)) == "" {
+		m = Mirror
+	}
+	return strings.TrimRight(m, "/")
+}
+
+// mirrored is asset a of a release as the mirror has it, or false without a
+// mirror. The feed's size and checksum hold for it too.
+func (u *Updater) mirrored(version string, a Asset) (Asset, bool) {
+	m := u.mirror()
+	if m == "" {
+		return Asset{}, false
+	}
+	a.URL = m + "/" + url.PathEscape(version) + "/" + url.PathEscape(assetName(a.URL))
+	return a, true
+}
+
+// fetchFeed reads the feed from the mirror, where there is one, then from
+// its link, then through GitHub's API.
+func (u *Updater) fetchFeed(ctx context.Context) (Feed, error) {
+	if m := u.mirror(); m != "" {
+		mctx, cancel := context.WithTimeout(ctx, MirrorTimeout)
+		f, err := FetchFeed(mctx, u.client(), m+"/latest.json", u.Version)
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return f, err
+		}
+		u.logger().Warn("update: the mirror's feed failed, trying GitHub", "err", err)
 	}
 	feedURL := u.Feed
 	if feedURL == "" {
@@ -162,10 +198,21 @@ func (u *Updater) Check(ctx context.Context) (*Release, error) {
 		u.logger().Warn("update: the feed failed, trying GitHub's API", "err", err)
 		f2, err2 := fetchFeedAPI(ctx, u.client(), api, u.Version)
 		if err2 != nil {
-			return nil, fmt.Errorf("%w (through GitHub's API: %v)", err, err2)
+			return Feed{}, fmt.Errorf("%w (through GitHub's API: %v)", err, err2)
 		}
-		f, err = f2, nil
+		return f2, nil
 	}
+	return f, err
+}
+
+// Check reads the feed and returns a newer release with a build for this
+// computer, or nil when Pinky is current. It returns ErrDevelopment for
+// development builds, without asking the feed.
+func (u *Updater) Check(ctx context.Context) (*Release, error) {
+	if !IsRelease(u.Version) {
+		return nil, ErrDevelopment
+	}
+	f, err := u.fetchFeed(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +281,16 @@ func (u *Updater) Prepare(ctx context.Context, r Release, progress func(done, to
 			return openAssetAPI(ctx, u.client(), api, u.Version, r.Feed, assetName(r.Asset.URL))
 		}
 	}
-	file, err := download(ctx, u.client(), r.Asset, dir, u.Version, progress, alt)
+	var file string
+	err := errNoMirror
+	if a, ok := u.mirrored(r.Version, r.Asset); ok {
+		if file, err = download(ctx, u.client(), a, dir, u.Version, progress, nil); err != nil {
+			log.Warn("update: the mirror's download failed, trying GitHub", "version", r.Version, "err", err)
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		file, err = download(ctx, u.client(), r.Asset, dir, u.Version, progress, alt)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -275,7 +331,19 @@ func (u *Updater) Changelog(ctx context.Context, r Release) ([]ChangelogEntry, e
 			return openAssetAPI(ctx, u.client(), api, u.Version, r.Feed, name)
 		}
 	}
-	data, err := fetchAsset(ctx, u.client(), *r.Changelog, u.Version, maxChangelogSize, alt)
+	var data []byte
+	err := errNoMirror
+	if a, ok := u.mirrored(r.Version, *r.Changelog); ok {
+		mctx, cancel := context.WithTimeout(ctx, MirrorTimeout)
+		data, err = fetchAsset(mctx, u.client(), a, u.Version, maxChangelogSize, nil)
+		cancel()
+		if err != nil {
+			log.Warn("update: the mirror's changelog failed, trying GitHub", "version", r.Version, "err", err)
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		data, err = fetchAsset(ctx, u.client(), *r.Changelog, u.Version, maxChangelogSize, alt)
+	}
 	if err != nil {
 		return nil, err
 	}
