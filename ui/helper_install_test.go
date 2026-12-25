@@ -184,9 +184,10 @@ func TestIPhoneHelperInstallTeams(t *testing.T) {
 }
 
 // TestIPhoneHelperInstallLite: once Pinky installed its lite app (a free
-// Apple ID's), a dialog says what to do on the phone: install LocalDevVPN
-// from the App Store, give it Pinky's addresses and connect it. The steps
-// the install showed meanwhile are the usual ones.
+// Apple ID's), a dialog says what to do on the phone: download LocalDevVPN
+// again from the App Store's purchases, give it Pinky's addresses and
+// connect it. It links to no store page, which LocalDevVPN no longer has.
+// The steps the install showed meanwhile are the usual ones.
 func TestIPhoneHelperInstallLite(t *testing.T) {
 	ta, id := installApp(t)
 	var opened string
@@ -217,12 +218,9 @@ func TestIPhoneHelperInstallLite(t *testing.T) {
 			t.Errorf("the dialog lacks %q: %q", want, tt.Texts())
 		}
 	}
-	// The same app and addresses as the command line says.
-	if localDevVPNStore != ios.LocalDevVPNStore || localDevVPNTunnelIP != ios.LocalDevVPNTunnelIP || localDevVPNDeviceIP != ios.LocalDevVPNDeviceIP {
-		t.Errorf("LocalDevVPN differs from internal/driver/ios's")
-	}
-	if err := tt.Click(locales.HelperLiteStore()); err != nil || opened != localDevVPNStore {
-		t.Errorf("the App Store link: %v, opened %q", err, opened)
+	// The same addresses as the command line says.
+	if localDevVPNTunnelIP != ios.LocalDevVPNTunnelIP || localDevVPNDeviceIP != ios.LocalDevVPNDeviceIP {
+		t.Errorf("LocalDevVPN's addresses differ from internal/driver/ios's")
 	}
 	if err := tt.Click(locales.HelperLiteDone()); err != nil {
 		t.Fatal(err)
@@ -230,6 +228,9 @@ func TestIPhoneHelperInstallLite(t *testing.T) {
 	tt.Frame()
 	if ta.helper.liteOpen || hasText(tt, locales.HelperLiteTitle(name)) {
 		t.Errorf("the dialog stays: %q", tt.Texts())
+	}
+	if opened != "" {
+		t.Errorf("the dialog opened %q", opened)
 	}
 
 	// The full app needs nothing more.

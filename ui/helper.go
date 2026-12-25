@@ -335,20 +335,21 @@ func (a *app) helperInstallingPage(c *mg.Context, d gateway.DeviceView) {
 	})
 }
 
-// LocalDevVPN, which Pinky's lite iPhone app needs on the phone, and the
-// addresses to give it there: as internal/driver/ios says them on the
-// command line (LocalDevVPNStore and the rest) and Pinky on the iPhone
-// shows them (ios/app/App/LocalDevVPN.swift).
+// The addresses to give LocalDevVPN, which Pinky's lite iPhone app needs
+// on the phone: as internal/driver/ios says them on the command line
+// (LocalDevVPNTunnelIP and LocalDevVPNDeviceIP) and Pinky on the iPhone
+// shows them (ios/app/App/LocalDevVPN.swift). LocalDevVPN left the App
+// Store in December 2026 (#383), so there is no store page to link to.
 const (
-	localDevVPNStore    = "https://apps.apple.com/app/localdevvpn/id6755608044"
 	localDevVPNTunnelIP = "10.7.0.2/30"
 	localDevVPNDeviceIP = "10.7.0.1/32"
 )
 
 // liteDialog says what to do on the phone after Pinky installed its lite
-// app there (driver.HelperLite): install LocalDevVPN from the App Store,
-// give it Pinky's addresses and connect it. Pinky on this computer needs
-// none of it; Pinky on the iPhone needs it to run tasks by itself.
+// app there (driver.HelperLite): download LocalDevVPN again from the App
+// Store's purchases (it is no longer in the store), give it Pinky's
+// addresses and connect it. Pinky on this computer needs none of it;
+// Pinky on the iPhone needs it to run tasks by itself.
 func (a *app) liteDialog(c *mg.Context) {
 	st := &a.helper
 	if !st.liteOpen {
@@ -373,9 +374,6 @@ func (a *app) liteDialog(c *mg.Context) {
 				}
 			})
 			mg.Row(c).Gap(14).Justify(mg.End).AlignItems(mg.Center).Children(func() {
-				if linkButton(c, locales.HelperLiteStore()).Tooltip(localDevVPNStore).Clicked() {
-					openURL(c, localDevVPNStore, func(error) {})
-				}
 				if button(c, locales.HelperLiteDone(), btnOpt{kind: btnPrimary}).Clicked() {
 					st.liteOpen = false
 				}

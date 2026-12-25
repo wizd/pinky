@@ -77,6 +77,11 @@ type Info struct {
 	// VirtualID is the VirtualPhone.ID a virtual phone runs as, to start
 	// it again from its page while it is offline; "" when not known.
 	VirtualID string `json:",omitempty"`
+	// Unread: the phone could not say its name, such as one adb lists as
+	// offline or waiting to be allowed. Name and Model are only what its
+	// connection says (adb's serial, its model code), and the gateway
+	// keeps the ones it knows the phone by.
+	Unread bool `json:",omitempty"`
 }
 
 // WiFiConnection is what an iPhone's provider knows of its Wi-Fi connection:
@@ -681,9 +686,23 @@ type Waker interface {
 // PIN was entered (a wrong PIN: one attempt used), or ErrPINNotEntered when
 // it stopped before entering anything (the PIN pad never appeared, the
 // phone refuses attempts for now). It never retries: phones lock out or
-// wipe after repeated failures.
+// wipe after repeated failures. An empty pin is for a lock screen that asks
+// for nothing (OpenLockReporter): ErrPINNotEntered when it asks after all.
 type Unlocker interface {
 	Unlock(ctx context.Context, pin string) error
+}
+
+// OpenLockReporter tells whether the phone's lock screen asks for anything.
+// Android's Swipe, which a phone has until the person sets a PIN, does not:
+// it protects nothing, as on an iPhone without a passcode, so the gateway
+// opens it without a PIN (Unlocker, with an empty one). Optional: without
+// it a lock counts as one that needs a PIN.
+type OpenLockReporter interface {
+	// LockState reads whether the lock screen shows, as LockReporter.Locked
+	// does, and whether it opens without a PIN, password or pattern, which
+	// it tells while the phone is unlocked too. A phone that does not say
+	// counts as one that needs them.
+	LockState(ctx context.Context) (locked, open bool, err error)
 }
 
 // DiskImageDownloader is a Provider that can download the developer disk
@@ -762,7 +781,7 @@ const (
 	HelperUnlock     HelperStep = "unlock"     // Xcode waits for the phone to be unlocked
 	// HelperLite is news rather than a step: the app Pinky installs is its
 	// lite build, without a VPN of its own (the team cannot sign one, as a
-	// free Apple ID's cannot), which needs LocalDevVPN from the App Store to
+	// free Apple ID's cannot), which needs LocalDevVPN (no longer in the App Store, #383) to
 	// run tasks on the phone itself. It comes once Xcode has built that
 	// app, and the steps go on; clients tell the person once the install
 	// is done, and keep showing the step before it meanwhile.
@@ -1508,15 +1527,18 @@ type Away struct {
 // tailnet address the person enters, for a computer that reaches the
 // tailnet some other way than Tailscale's own app (a proxy with a
 // Tailscale outbound, say), so that the provider cannot read Tailscale's
-// status here. The provider cannot see how this computer routes the
-// traffic either: the connection is only as private as that route.
+// status here, or for a phone that runs Tailscale in userspace, so that
+// the phone does not show its tailnet address. The provider does not check
+// how this computer routes the traffic: the connection is only as private
+// as that route.
 type TailnetByHand interface {
 	// SetAwayAt sets a phone up as SetAway does, at addr, the phone's
 	// tailnet address. The phone must be connected by cable or Wi-Fi.
 	// The address must be in Tailscale's ranges (else ErrNotTailnetAddr)
 	// and the phone's own on its VPN (else ErrAddrNotOnPhone): on its VPN
-	// interface, or on none of its interfaces while a VPN that runs
-	// Tailscale in userspace is up; this
+	// interface, or on none of its interfaces while a VPN is up or
+	// Tailscale on this computer lists it as an Android device online
+	// (Tailscale in userspace on the phone); this
 	// computer must reach the phone there (else ErrAddrUnreachable, or
 	// ErrNotListening when something answers but not the phone's adb);
 	// and what answers there must be this phone (else ErrNotThePhone).
@@ -1877,6 +1899,17 @@ var (
 	// may simply try again.
 	ErrConnDropped = errors.New("the connection to the phone dropped before it answered")
 )
+
+// RetryAfterError is an error of Observe that says when the driver asks
+// the phone again: a read sooner fails at once, without asking it, as an
+// iPhone's reads do while its accessibility service does not answer
+// (GitHub issues #273 and #381). What reads the screen on its own, with no
+// agent waiting for the answer (the task's recording), waits RetryAfter
+// before it reads again. Find it with errors.As.
+type RetryAfterError interface {
+	error
+	RetryAfter() time.Duration
+}
 
 // BusyError is ErrBusy with who holds the phone: By "phone" for Pinky on
 // the phone running a task of its own, Task that task's name when it has

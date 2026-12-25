@@ -28,6 +28,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/DIYgod/pinky/internal/gateway"
 	"github.com/DIYgod/pinky/internal/mcp"
 	"github.com/DIYgod/pinky/internal/screen"
 	"github.com/DIYgod/pinky/internal/secret"
@@ -415,7 +416,7 @@ func (r *Runner) start(cfg Config, req Request) (*run, error) {
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
 	now := time.Now()
-	ru := &run{r: r, cancel: cancel, req: req, read: map[string]bool{}, changed: make(chan struct{}),
+	ru := &run{r: r, cancel: cancel, req: req, owner: req.Agent.Owner, read: map[string]bool{}, changed: make(chan struct{}),
 		st: Status{Device: req.Device, Task: task, Config: cfg, Started: now, Resumed: now, ID: newID(), By: req.Agent.Name, Scheduled: req.Scheduled}}
 	_, ru.st.Priced = priceOf(cfg)
 	r.runs[req.Device] = ru
@@ -583,14 +584,14 @@ func (r *Runner) continueLocked(device, text string, quotes []string) error {
 	if ru == nil {
 		return ErrCannotContinue
 	}
-	return r.continueRunLocked(ru, text, "", quotes)
+	return r.continueRunLocked(ru, text, gateway.AgentInfo{}, quotes)
 }
 
 // continueRunLocked continues ru, the last task on its phone (Continue),
 // with a message from the person, with the passages of Pinky's reply they
-// quoted, or from the agent that handed Pinky the task (Message.From). The
-// caller holds r.mu.
-func (r *Runner) continueRunLocked(ru *run, text, from string, quotes []string) error {
+// quoted, or from the agent that handed Pinky the task (Message.From);
+// agent is zero for the person. The caller holds r.mu.
+func (r *Runner) continueRunLocked(ru *run, text string, agent gateway.AgentInfo, quotes []string) error {
 	ru.mu.Lock()
 	switch {
 	case ru.st.Running():
@@ -604,7 +605,12 @@ func (r *Runner) continueRunLocked(ru *run, text, from string, quotes []string) 
 		return ErrEmpty
 	}
 	if text != "" || len(quotes) > 0 {
-		ru.addLocked(text, from, quotes)
+		ru.addLocked(text, agent.Name, quotes)
+	}
+	// The stretch is the person's own doing, or its agent's session's.
+	ru.byPerson = agent.Name == ""
+	if !ru.byPerson {
+		ru.owner = agent.Owner
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
 	now := time.Now()
@@ -783,6 +789,11 @@ type run struct {
 	changed chan struct{}
 	// note is what the model wrote before its next call (Step.Note).
 	note string
+	// owner is the MCP session that handed Pinky the task, or carried it on
+	// last (gateway.AgentInfo.Owner); byPerson says that the person
+	// continued it since (gateway.AgentInfo.PersonContinued).
+	owner    *gateway.Session
+	byPerson bool
 	// attended is what the model is told when the person continues a
 	// scheduled task that nobody watched (attendLocked).
 	attended string
@@ -882,7 +893,7 @@ var leftOut = map[string]bool{
 	"phone_files": true, "phone_logs": true,
 	// Pinky's own agent hands no task to itself.
 	"phone_task_run": true, "phone_task_status": true, "phone_task_wait": true, "phone_task_cancel": true,
-	"phone_task_list": true, "phone_task_steer": true,
+	"phone_task_list": true, "phone_task_steer": true, "phone_task_export": true,
 }
 
 // waits are the tools that wait for the person: their time does not count
@@ -895,6 +906,7 @@ func (ru *run) work(ctx context.Context) (End, string) {
 	cfg, device, task, taskID, m, sch := ru.st.Config, ru.st.Device, ru.st.Task, ru.st.TaskID, ru.m, ru.st.Scheduled
 	attended := ru.attended
 	ru.attended = ""
+	owner, byPerson := ru.owner, ru.byPerson
 	ru.mu.Unlock()
 	key, err := ru.r.opt.Key(ctx, cfg.KeyName())
 	if cfg.KeyOptional() && (errors.Is(err, secret.ErrNotFound) || err == nil) {
@@ -928,10 +940,11 @@ func (ru *run) work(ctx context.Context) (End, string) {
 	if ru.req.Agent.Name != "" {
 		// An agent's task works as that agent, also when the person
 		// continues it: its scope, its approval as a new agent, a Stop
-		// that keeps it off the phone.
+		// that keeps it off the phone. The person's own Continue needs no
+		// Allow after a Stop.
 		connect = func(ctx context.Context, t sdk.Transport) error {
 			agent := ru.req.Agent
-			agent.Unattended = unattended
+			agent.Unattended, agent.Owner, agent.PersonContinued = unattended, owner, byPerson
 			return ru.r.opt.Server.ConnectFor(ctx, t, agent, taskID)
 		}
 	}
@@ -1014,13 +1027,22 @@ func (ru *run) work(ctx context.Context) (End, string) {
 		}
 	}
 	switch {
-	case ctx.Err() != nil || res.status == "stopped":
+	case ctx.Err() != nil:
 		return ru.stoppedEnd()
+	case res.status == "stopped":
+		end, why := ru.stoppedEnd()
+		if ru.req.Agent.Name != "" {
+			// A Stop the person has not allowed the agent back from: the
+			// agent learns when it may ask again.
+			why = res.message()
+		}
+		return end, why
 	case res.isError:
 		return Error, res.message()
 	case res.status == "approval_denied":
-		// An agent's first connection the person did not allow.
-		return Error, res.message()
+		// An agent's first connection, or its return after a Stop, that
+		// the person did not allow.
+		return Error, res.denial()
 	}
 	if taskID == "" {
 		taskID = ru.r.opt.Server.TaskOf(device, ru.req.Agent.Name)
@@ -1151,14 +1173,20 @@ func (ru *run) loop(ctx context.Context, cs *sdk.ClientSession, m model, tools [
 			text = nudge
 			continue
 		}
+		dropped := false
 		for i, c := range t.calls {
 			rest = t.calls[i:]
 			switch {
-			case c.name == finishName:
-				return ru.finish(ctx, cs, c)
+			case dropped:
+				// The model chose it before it knew.
+				results = append(results, result{id: c.id, text: "error: not_run\nThe phone went offline during an earlier call, " +
+					"so Pinky did not run this one. Read that call's result first.", isError: true})
+				continue
 			case c.bad != "":
 				results = append(results, result{id: c.id, text: "error: invalid_argument\n" + c.bad, isError: true})
 				continue
+			case c.name == finishName:
+				return ru.finish(ctx, cs, c)
 			case leftOut[c.name] || !has(tools, c.name):
 				results = append(results, result{id: c.id, text: "error: unknown_tool\nThere is no tool " + c.name + ".", isError: true})
 				continue
@@ -1178,6 +1206,7 @@ func (ru *run) loop(ctx context.Context, cs *sdk.ClientSession, m model, tools [
 				return ru.stoppedEnd()
 			}
 			results = append(results, result{id: c.id, text: res.text, images: res.images, isError: res.isError})
+			dropped = res.dropped
 			if g := ru.guideFor(res.text); g != "" {
 				guide = append(guide, g)
 			}
@@ -1292,6 +1321,7 @@ type phoneResult struct {
 	isError    bool
 	status     string // settled, approval_pending, …, or the error's code
 	approvalID string
+	dropped    bool // the phone was offline, and call waited for it
 }
 
 // message is what a result says after its status line.
@@ -1302,6 +1332,18 @@ func (p phoneResult) message() string {
 		return line
 	}
 	return p.status
+}
+
+// denial is what an approval_denied result says, with the person's note
+// after it, which has a line of its own before the message.
+func (p phoneResult) denial() string {
+	_, rest, _ := strings.Cut(p.text, "\n")
+	note, msg, ok := strings.Cut(rest, "\n")
+	if !ok || !strings.HasPrefix(note, "note: ") {
+		return p.message()
+	}
+	msg, _, _ = strings.Cut(msg, "\n")
+	return msg + " (" + note + ")"
 }
 
 // call calls a tool, waiting on by itself while the person decides on an
@@ -1328,6 +1370,20 @@ func (ru *run) call(ctx context.Context, cs *sdk.ClientSession, name string, arg
 			return phoneResult{text: "error: internal\n" + err.Error(), isError: true, status: "internal"}
 		}
 		p := parse(res)
+		if p.status == string(gateway.ErrDeviceOffline) && name != "phone_connect" {
+			// A phone on Wi-Fi may drop off for a moment. The model cannot
+			// wait, only call again and again, and soon gives up.
+			p.dropped = true
+			back, step := ru.r.opt.Server.WaitBack(ctx, ru.req.Device)
+			switch {
+			case back:
+				p.text += "\nPinky waited, and the phone is back. Look at the screen, then go on."
+			case step:
+				p.text += "\nPinky waited, and the phone is connected again, but waits for the person to do a step first. Look at the screen: the result says which step. Then ask for it with phone_handoff."
+			default:
+				p.text += "\nPinky waited, but the phone did not come back. End the task with finish: say what you did and that the phone went offline."
+			}
+		}
 		if p.status != "approval_pending" {
 			return p
 		}

@@ -248,6 +248,11 @@ type Device struct {
 	framesAfter time.Time // no frames of the video for pictures until then (capture.go); guarded by mu
 	sampledAt   time.Time // when noteRead last logged a quicker read (sampleNow); guarded by mu
 	safariNoTunnel atomic.Bool // set when Safari could not reach host IPv6 inside CoreDevice tunnel
+	// pacedLogged says noteRead logged a paced read since the last read that
+	// asked the phone, and pacedSkipped counts the paced reads it left out
+	// since (notePaced); guarded by mu.
+	pacedLogged  bool
+	pacedSkipped int
 
 	imageDir string // Pinky's folder for developer disk images (checkup.go)
 

@@ -108,7 +108,7 @@ func (g *Gateway) sharedResultLocked(s *Session) *Result {
 	if list := g.phonesLocked(s); list != "" {
 		msg += " Phones of this session: " + list + "."
 	} else {
-		msg += " Connected phones: " + g.deviceListLocked() + "."
+		msg += " Connected phones:" + g.deviceListLocked()
 	}
 	return errResult(ErrInvalidArgument, "%s", msg)
 }
@@ -143,7 +143,7 @@ func (g *Gateway) otherTaskResultLocked(s *Session, d *device, l *lease) *Result
 	holder := fmt.Sprintf("%s · %s", l.session.agent.Name, l.task.title)
 	res := errResult(ErrLeaseHeld, "%s is running another task of %s: “%s”. Nothing was changed. "+
 		"If that task is yours and finished, end it first with phone_release (device %q). If it is not yours, another conversation may share this session: "+
-		"leave it alone and pass device to use another phone. Connected phones: %s.",
+		"leave it alone and pass device to use another phone. Connected phones:%s",
 		d.name(), whose, l.task.title, d.id, g.deviceListLocked())
 	res.Holder = holder
 	return res

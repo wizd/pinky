@@ -85,7 +85,7 @@ func (g *Gateway) saveStepLocked(t *task, st StepView, intent, screenText string
 	}
 	rec := history.Step{TaskID: t.id, Index: st.Index, Tool: st.Tool, Args: st.Args, Intent: intent, Text: st.Text,
 		Status: st.Status, Started: st.At, Elapsed: st.Elapsed, Before: st.Before, After: st.After,
-		ScreenText: screenText, Target: st.Target, Point: st.Point}
+		ScreenText: screenText, Target: st.Target, Point: st.Point, Screen: st.Screen}
 	g.rec.do(func(ctx context.Context) error { return g.store.SaveStep(ctx, rec) })
 }
 
@@ -101,7 +101,7 @@ func (g *Gateway) recordStep(l *lease, step int, a Action, c Call, p *prep, res 
 	sa, sc := shown(a, c, p)
 	st := StepView{Text: describe(a, p), Tool: "phone_" + a.Tool, Args: sa.args(sc), Status: status, At: start,
 		Elapsed: time.Since(start), Before: before, After: after}
-	if p != nil && !(p.secret && a.Tool == "tap") { // not which key of a passcode
+	if p != nil && !(p.secret && pressesKey(a)) { // not which key of a passcode
 		if p.target != nil {
 			st.Target = p.target.Bounds
 		}
@@ -111,6 +111,7 @@ func (g *Gateway) recordStep(l *lease, step int, a Action, c Call, p *prep, res 
 		case a.Tool == "swipe", p.drag != nil:
 			st.Point = p.from
 		}
+		st.Screen = screenSize(p.input.Screen)
 	}
 	if p != nil {
 		if len(p.exempted) > 0 && (res.Status == StatusSettled || res.Status == StatusUncertain) {
@@ -131,7 +132,8 @@ func (g *Gateway) recordStep(l *lease, step int, a Action, c Call, p *prep, res 
 func (g *Gateway) recordRefusal(l *lease, c Call, a Action, p *prep, res *Result) {
 	if p == nil {
 		// Refused before the screen was read: any text may be a password.
-		p = &prep{secret: true}
+		// Where a swipe or drag went is kept: no key is known to be there.
+		p = &prep{secret: a.Tool != "swipe" && a.Tool != "drag"}
 	}
 	sa, sc := shown(a, c, p)
 	c.Intent = sc.Intent
@@ -149,12 +151,20 @@ func (g *Gateway) recordRefusal(l *lease, c Call, a Action, p *prep, res *Result
 		status = string(res.Error)
 	}
 	st := StepView{Text: text, Tool: "phone_" + a.Tool, Args: sa.args(sc), Status: status, At: time.Now()}
-	if p.target != nil && !(p.secret && a.Tool == "tap") {
-		st.Target = p.target.Bounds
+	if p.target != nil && !(p.secret && pressesKey(a)) {
+		st.Target, st.Screen = p.target.Bounds, screenSize(p.input.Screen)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.addStepLocked(l.task, st, c.Intent, "")
+}
+
+// screenSize is the size of the screen a step acts on, for StepView.Screen.
+func screenSize(s *screen.Screen) screen.Size {
+	if s == nil {
+		return screen.Size{}
+	}
+	return screen.Size{W: s.Width, H: s.Height}
 }
 
 // openStep records the step an approval holds and remembers it, so the call
@@ -164,7 +174,7 @@ func (g *Gateway) openStep(l *lease, info approval.Info, tool, args, text string
 	defer g.mu.Unlock()
 	t := l.task
 	idx := g.addStepLocked(t, StepView{Text: text, Tool: tool, Args: args, Status: string(StatusPending), At: info.Created,
-		Before: before, Target: target, Point: point}, "", "")
+		Before: before, Target: target, Point: point, Screen: info.Screen}, "", "")
 	t.approvals++
 	if t.ended.IsZero() && t.state == TaskWorking {
 		t.state = TaskWaiting
@@ -350,6 +360,10 @@ func (g *Gateway) endLease(l *lease, outcome, summary string) {
 // endLeaseLocked ends a lease: the task ends with outcome, open approvals
 // are withdrawn and in-flight driver calls are cancelled.
 func (g *Gateway) endLeaseLocked(l *lease, outcome, summary string) {
+	g.finishLeaseLocked(l, outcome, summary, true)
+}
+
+func (g *Gateway) finishLeaseLocked(l *lease, outcome, summary string, noteStop bool) {
 	if l.ended {
 		return
 	}
@@ -381,9 +395,8 @@ func (g *Gateway) endLeaseLocked(l *lease, outcome, summary string) {
 		}
 		l.session.pausedOn[d.id] = true
 	}
-	if outcome == OutcomeStopped {
-		l.session.barred[d.id] = true
-		g.noteStopLocked(l.session, d.id)
+	if outcome == OutcomeStopped && noteStop {
+		g.noteStopLocked(l.session, d.id, l.task.title)
 	}
 	l.cancel()
 	t := l.task

@@ -374,9 +374,6 @@ struct SettingsView: View {
                 LabeledContent("VPN", value: vpnText)
             }
             LabeledContent("Pinky's core runs in", value: m.inApp ? String(localized: "This app") : String(localized: "The VPN"))
-            if m.inApp && m.vpn == .off {
-                Link("Get LocalDevVPN in the App Store", destination: LocalDevVPN.store)
-            }
             if !m.inApp {
                 if m.vpn == .off {
                     Button("Turn on") { Task { await m.connect() } }

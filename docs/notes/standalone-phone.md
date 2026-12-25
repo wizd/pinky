@@ -385,6 +385,7 @@ Pinky on a Mac reaches an iPhone's developer services through a CoreDevice tunne
 **The route**
 
 - LocalDevVPN is a packet-tunnel app on the App Store. It routes one address, 10.7.0.1, and swaps the source and destination of every packet, so traffic sent there comes back into the phone's own network stack ([PacketTunnelProvider.swift](https://github.com/jkcoxson/LocalDevVPN/blob/main/TunnelProv/PacketTunnelProvider.swift#L59-L91) [P]).
+  - 2026-12-21 ([#383](https://github.com/DIYgod/pinky/issues/383)): Apple has removed LocalDevVPN from the App Store. Its store page is gone in every storefront; whoever downloaded it before can download the last version again from their purchases ([README](https://github.com/jkcoxson/LocalDevVPN) [P]). No replacement is in the App Store yet.
 - An app holding a RemotePairing ("RPPairing") file then does pair-verify, the TLS-PSK tunnel and RSD in userspace against its own phone, as Pinky does from a Mac ([StikDebug](https://github.com/StikDebug/StikDebug/blob/main/StikDebug/Device/JITEnableContext.swift) [P], [SideStore's minimuxer](https://github.com/SideStore/minimuxer/blob/develop/DeviceGateway/idevice/IdeviceGateway.swift#L263-L302) [P]).
 - StikDebug needs no special entitlement for this ([entitlements](https://github.com/StikDebug/StikDebug/blob/main/StikDebug/StikDebug.entitlements) [P]).
 

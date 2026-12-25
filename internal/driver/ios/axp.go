@@ -3,6 +3,7 @@ package ios
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -48,9 +49,16 @@ type axpDict map[any]any
 type keyedArchive struct {
 	objects []any
 	depth   int
+	read    int // objects read so far, an object once for each reference to it
 }
 
-const maxArchiveDepth = 200
+const (
+	maxArchiveDepth = 200
+	// maxArchiveReads ends archives whose objects refer to each other so
+	// that depth alone allows 2^200 reads. A tree of 1,000 elements with 20
+	// attributes each is some 60,000.
+	maxArchiveReads = 1 << 20
+)
 
 // unarchiveAXP decodes an NSKeyedArchiver archive into Go values: the AXP
 // classes above, axpDict, []any, axpRect, string, []byte, and plist scalars.
@@ -79,8 +87,11 @@ func (a *keyedArchive) resolve(v any) (any, error) {
 	if !ok {
 		return v, nil
 	}
-	if int(uid) >= len(a.objects) {
+	if uint64(uid) >= uint64(len(a.objects)) {
 		return nil, fmt.Errorf("object %d out of range", uid)
+	}
+	if a.read++; a.read > maxArchiveReads {
+		return nil, errors.New("keyed archive refers to itself too often")
 	}
 	a.depth++
 	defer func() { a.depth-- }()
@@ -113,7 +124,11 @@ func (a *keyedArchive) resolve(v any) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			out[normKey(k)] = v
+			// A key no Go map takes (an array, data, an object of an unknown
+			// class) would panic: nothing looks it up, so leave it out.
+			if k = normKey(k); k == nil || reflect.TypeOf(k).Comparable() {
+				out[k] = v
+			}
 		}
 		return out, nil
 	case "NSArray", "NSMutableArray", "NSSet", "NSMutableSet", "NSOrderedSet":
@@ -190,7 +205,7 @@ func (a *keyedArchive) resolve(v any) (any, error) {
 
 func (a *keyedArchive) className(v any) string {
 	uid, ok := v.(plist.UID)
-	if !ok || int(uid) >= len(a.objects) {
+	if !ok || uint64(uid) >= uint64(len(a.objects)) {
 		return ""
 	}
 	m, _ := a.objects[uid].(map[string]any)

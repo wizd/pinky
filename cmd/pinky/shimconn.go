@@ -21,7 +21,8 @@ import (
 //
 //   - when the app restarts for an update (update.Restarting), it waits for
 //     the new version, and the agent's requests wait with it. Requests the
-//     old gateway did not answer get an error to retry.
+//     old gateway did not answer are sent again, except tool calls, which
+//     may have acted on a phone: the agent hears so (settlePending).
 //   - when the person quits Pinky, it waits until they open it again, as
 //     long as the agent keeps the session. Meanwhile every request gets an
 //     answer at once that says Pinky is not running.
@@ -39,6 +40,7 @@ type shimSession struct {
 	closed       bool                      // gave up: writes fail
 	away         bool                      // Pinky quit: requests are answered here until it is back
 	init, inited []byte                    // the agent's initialize request and initialized notification
+	meta         json.RawMessage           // of an agent that needs no initialize: what its requests say of it (requestMeta)
 	pending      map[string]pendingRequest // by id
 	replayID     string
 	agentDone    bool
@@ -79,6 +81,7 @@ func (s *shimSession) run(conn net.Conn, br *bufio.Reader, stdin io.Reader) erro
 			}
 			return nil
 		}
+		_, own := conn.(quitConn)
 		err = errQuit
 		if update.Restarting(s.dirs.Config) {
 			conn, br, err = s.reconnect()
@@ -86,7 +89,7 @@ func (s *shimSession) run(conn net.Conn, br *bufio.Reader, stdin io.Reader) erro
 		if err != nil && !errors.Is(err, errAgentGone) {
 			// Pinky quit, or did not come back from its update: wait for
 			// the person to open it.
-			conn, br, err = s.awaitReopen()
+			conn, br, err = s.awaitReopen(own)
 		}
 		if err != nil {
 			s.giveUp()
@@ -140,6 +143,7 @@ type pendingRequest struct {
 	tool   string   // tools/call: the tool
 	args   []string // tools/call: the names of the arguments passed
 	cursor bool     // tools/list: a later page
+	listen bool     // subscriptions/listen, for changes of the tools
 }
 
 // jsonrpcHead is what the shim reads of a message.
@@ -171,6 +175,14 @@ func (s *shimSession) fromAgent(stdin io.Reader) {
 					s.init = append([]byte(nil), line...)
 				case h.Method == "notifications/initialized":
 					s.inited = append([]byte(nil), line...)
+				case h.Method == "notifications/cancelled":
+					s.unlistenLocked(line)
+				case s.init == nil && len(h.ID) > 0:
+					// The latest: a gateway may have refused the
+					// protocol version of an earlier request.
+					if meta := requestMeta(line); meta != nil {
+						s.meta = meta
+					}
 				}
 				s.mu.Unlock()
 				if len(h.ID) > 0 && h.Method != "" {
@@ -200,15 +212,17 @@ func (s *shimSession) fromAgent(stdin io.Reader) {
 // false once the shim gave up. Nothing is sent while there is no
 // connection, so what is pending when the gateway goes away went to the old
 // one. While Pinky is away after it quit, the shim answers requests itself
-// and drops notifications.
+// and drops notifications. A subscription to changes of the tools it keeps
+// for the Pinky that comes back.
 func (s *shimSession) send(line []byte, request, method string) bool {
 	s.mu.Lock()
 	for s.conn == nil && !s.closed && !s.away {
 		s.cond.Wait()
 	}
 	c, closed, away := s.conn, s.closed, s.away
-	if !closed && !away && request != "" {
-		p := pendingRequest{method: method, line: append([]byte(nil), line...)}
+	listen := method == "subscriptions/listen" && wantsTools(line)
+	if !closed && (!away || listen) && request != "" {
+		p := pendingRequest{method: method, line: append([]byte(nil), line...), listen: listen}
 		switch method {
 		case "tools/call":
 			p.tool, p.args = callTarget(line)
@@ -222,7 +236,9 @@ func (s *shimSession) send(line []byte, request, method string) bool {
 		return false
 	}
 	if away {
-		if request != "" {
+		if listen {
+			s.write(subscribed(request))
+		} else if request != "" {
 			s.write(awayAnswer(request, method, notRunning))
 		}
 		return true
@@ -290,18 +306,26 @@ func (s *shimSession) reconnect() (net.Conn, *bufio.Reader, error) {
 // awaitReopen waits, as long as the agent keeps its session, for the
 // person to open Pinky again after it quit. Meanwhile the shim answers the
 // agent's requests itself (send), starting with those the gateway left
-// unanswered. It does not start Pinky: quitting it is how the person stops
-// every agent.
-func (s *shimSession) awaitReopen() (net.Conn, *bufio.Reader, error) {
+// unanswered; own says those went to the shim's own server (shimquit.go),
+// not to a gateway. Subscriptions stay open: an agent told that one ended
+// may not subscribe again. It does not start Pinky: quitting it is how the
+// person stops every agent.
+func (s *shimSession) awaitReopen(own bool) (net.Conn, *bufio.Reader, error) {
 	s.mu.Lock()
 	s.away = true
 	left := s.pending
 	s.pending = map[string]pendingRequest{}
+	for id, p := range left {
+		if p.listen {
+			s.pending[id] = p
+			delete(left, id)
+		}
+	}
 	s.cond.Broadcast()
 	s.mu.Unlock()
 	for id, p := range left {
 		msg := notRunning
-		if p.method == "tools/call" {
+		if p.method == "tools/call" && !own {
 			msg = quitDuring // it may have acted on the phone
 		}
 		s.write(awayAnswer(id, p.method, msg))
@@ -347,7 +371,7 @@ func (s *shimSession) connectOnce() (net.Conn, *bufio.Reader, bool) {
 			s.settlePending(conn)
 			s.setConn(conn)
 			if changed {
-				s.write(toolsListChanged)
+				s.tellToolsChanged()
 			}
 			return conn, br, true
 		}
@@ -356,12 +380,15 @@ func (s *shimSession) connectOnce() (net.Conn, *bufio.Reader, bool) {
 	return nil, nil, false
 }
 
-// What the shim answers while Pinky is away.
+// What the shim answers while Pinky is away, and for a call that a restart
+// cut off.
 const (
 	notRunning = "Pinky is not running on this computer, so nothing was done. Ask the person to open Pinky; " +
 		"this connection picks it up by itself. Then call phone_connect again."
 	quitDuring = "Pinky quit during this call, which may or may not have acted on the phone. Ask the person to open " +
 		"Pinky again; this connection picks it up by itself. Then call phone_connect and observe before anything else."
+	restartDuring = "Pinky restarted during this call, which may or may not have acted on the phone. Call phone_connect " +
+		"and observe before anything else."
 )
 
 // awayAnswer is the shim's own answer to a request while Pinky is away: an
@@ -374,22 +401,23 @@ func awayAnswer(id, method, msg string) []byte {
 		return []byte(`{"jsonrpc":"2.0","id":` + id + `,"result":{}}` + "\n")
 	case "tools/call":
 		return []byte(`{"jsonrpc":"2.0","id":` + id + `,"result":{"content":[{"type":"text","text":` + string(text) +
-			`}],"isError":true}}` + "\n")
+			`}],"isError":true,"resultType":"complete"}}` + "\n")
 	}
 	return []byte(`{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32603,"message":` + string(text) + `}}` + "\n")
 }
 
 // replay sends the agent's initialize and initialized on a new connection,
 // if it had started its session (started), and notes the new gateway's
-// version.
+// version. An agent whose protocol has no initialize started with its first
+// request, and there is nothing to send again.
 func (s *shimSession) replay(conn net.Conn, br *bufio.Reader) (started bool, err error) {
 	s.mu.Lock()
-	init, inited := s.init, s.inited
+	init, inited, meta := s.init, s.inited, s.meta
 	s.seq++
 	id := fmt.Sprintf("pinky-reconnect-%d", s.seq)
 	s.mu.Unlock()
 	if init == nil {
-		return false, nil // the agent had not started its session
+		return meta != nil, nil
 	}
 	var msg map[string]json.RawMessage
 	if err := json.Unmarshal(init, &msg); err != nil {
@@ -429,22 +457,22 @@ func (s *shimSession) replay(conn net.Conn, br *bufio.Reader) (started bool, err
 // settlePending deals with what the old gateway left unanswered, most
 // often a request the agent sent as it went away: requests that only read
 // are sent again to the new one; a tool call may have acted on a phone, so
-// the agent gets an error and decides whether to call it again.
+// the agent hears so and looks at the phone before it goes on.
 func (s *shimSession) settlePending(conn net.Conn) {
 	s.mu.Lock()
 	var resend [][]byte
-	var failed []string
+	failed := map[string]string{} // id → method
 	for id, p := range s.pending {
 		if p.method == "tools/call" || p.method == "initialize" {
-			failed = append(failed, id)
+			failed[id] = p.method
 			delete(s.pending, id)
 		} else {
 			resend = append(resend, p.line)
 		}
 	}
 	s.mu.Unlock()
-	for _, id := range failed {
-		s.write([]byte(`{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32603,"message":"Pinky restarted to update itself; call the tool again"}}` + "\n"))
+	for id, method := range failed {
+		s.write(awayAnswer(id, method, restartDuring))
 	}
 	for _, line := range resend {
 		conn.Write(line)

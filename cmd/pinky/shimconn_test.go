@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
+	"net"
 	"os"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DIYgod/pinky/internal/api"
 )
@@ -69,6 +71,48 @@ func TestShimConnectsWithANewToken(t *testing.T) {
 	}
 }
 
+// A call that the shim's own server had not answered yet when the person
+// opened Pinky never reached a phone: the agent must not hear that Pinky
+// quit during it, which only a call on a gateway can.
+func TestCallAsPinkyOpens(t *testing.T) {
+	for name, c := range map[string]struct {
+		wrap func(shim, server net.Conn) net.Conn
+		want string
+	}{
+		"own server": {func(shim, server net.Conn) net.Conn { return quitConn{shim, server} }, notRunning},
+		"gateway":    {func(shim, _ net.Conn) net.Conn { return shim }, quitDuring},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := quitDirs(t) // no gateway there
+			agentIn, shimIn := io.Pipe()
+			shimOut, agentOut := io.Pipe()
+			s := newShimSession(d, "token", agentOut)
+			s.poll = 20 * time.Millisecond
+			shim, server := net.Pipe()
+			conn := c.wrap(shim, server)
+			done := make(chan error, 1)
+			go func() { done <- s.run(conn, bufio.NewReader(conn), agentIn) }()
+
+			go func() {
+				bufio.NewReader(server).ReadBytes('\n')
+				server.Close() // before it answers
+			}()
+			io.WriteString(shimIn, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"phone_connect"}}`+"\n")
+			got, err := bufio.NewReader(shimOut).ReadString('\n')
+			if want := string(awayAnswer("7", "tools/call", c.want)); err != nil || got != want {
+				t.Errorf("answer %q, %v, want %q", got, err, want)
+			}
+
+			shimIn.Close()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the shim did not end with the session")
+			}
+		})
+	}
+}
+
 // The shim's own answers while Pinky is closed are well-formed JSON-RPC:
 // an empty result to a ping, a tool error the model reads to a tool call,
 // an error to anything else.
@@ -80,6 +124,9 @@ func TestAwayAnswer(t *testing.T) {
 				Type, Text string
 			} `json:"content"`
 			IsError bool `json:"isError"`
+			// The protocol of 2026-07-28 demands it, and clients on it
+			// refuse a result without; older ones don't know it.
+			ResultType string `json:"resultType"`
 		} `json:"result"`
 		Error *struct {
 			Code    int    `json:"code"`
@@ -101,7 +148,8 @@ func TestAwayAnswer(t *testing.T) {
 		t.Errorf("ping: %+v", a)
 	}
 	a := parse(awayAnswer("7", "tools/call", quitDuring))
-	if string(a.ID) != "7" || a.Result == nil || !a.Result.IsError || len(a.Result.Content) != 1 || a.Result.Content[0].Text != quitDuring {
+	if string(a.ID) != "7" || a.Result == nil || !a.Result.IsError || len(a.Result.Content) != 1 || a.Result.Content[0].Text != quitDuring ||
+		a.Result.ResultType != "complete" {
 		t.Errorf("tools/call: %+v", a)
 	}
 	a = parse(awayAnswer("8", "tools/list", notRunning))

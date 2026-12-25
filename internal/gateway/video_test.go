@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/DIYgod/pinky/internal/demo"
 	"github.com/DIYgod/pinky/internal/driver"
 	"github.com/DIYgod/pinky/internal/recording"
+	"github.com/DIYgod/pinky/internal/screen"
 )
 
 // streamer sends packets of the test stream with PTS on the stream's own
@@ -572,4 +574,144 @@ func waitStatus(t *testing.T, g *Gateway, st DeviceStatus) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("the phone is %s, not %s", g.Devices()[0].Status, st)
+}
+
+// failingReadDev is a videoDev whose reads fail with err once it is set,
+// and that counts them.
+type failingReadDev struct {
+	*videoDev
+	mu    sync.Mutex
+	err   error
+	reads int
+}
+
+func (f *failingReadDev) Observe(ctx context.Context, opt driver.ObserveOptions) (*screen.Screen, error) {
+	f.mu.Lock()
+	err := f.err
+	if err != nil {
+		f.reads++
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return f.videoDev.Observe(ctx, opt)
+}
+
+func (f *failingReadDev) failWith(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err, f.reads = err, 0
+}
+
+func (f *failingReadDev) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads
+}
+
+// pacedReadError is a read's error that says when the driver asks the
+// phone again (driver.RetryAfterError), as an iPhone's paced read does.
+type pacedReadError struct{ wait time.Duration }
+
+func (e pacedReadError) Error() string             { return "the accessibility service did not answer" }
+func (e pacedReadError) RetryAfter() time.Duration { return e.wait }
+
+// TestRecordingBacksOffFailedReads (GitHub issue #381): once packets had
+// waited for videoConfirm, the recorder read the screen for each packet
+// that came after its last read ended. An iPhone whose accessibility
+// service did not answer failed each read at once for 15 s (paced), and
+// the recorder read again every 20 to 40 ms, as often as frames came. A
+// read of its own that fails holds off the next for videoConfirmRetry, or
+// for as long as the driver says it will not ask the phone.
+func TestRecordingBacksOffFailedReads(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		err  error
+		wait time.Duration // until the recorder reads again
+	}{
+		{"failed read", errors.New("accessibility walk: focus: context deadline exceeded"), videoConfirmRetry},
+		{"paced read", fmt.Errorf("reading: %w", pacedReadError{15 * time.Second}), 15 * time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// The test moves the clock seconds ahead: stamps after it go on
+			// from where they were, not from where the test left them.
+			clock.mu.Lock()
+			last := clock.last
+			clock.mu.Unlock()
+			t.Cleanup(func() {
+				clock.mu.Lock()
+				clock.last = last
+				clock.mu.Unlock()
+			})
+			clk := windowsClock(t)
+			start := stamp()
+			clk.mu.Lock()
+			clk.now = start
+			clk.mu.Unlock()
+			advance := func(d time.Duration) {
+				clk.mu.Lock()
+				clk.now = clk.now.Add(d)
+				clk.mu.Unlock()
+			}
+			vd := newVideoDev("pixel")
+			fd := &failingReadDev{videoDev: vd}
+			g := newVideoGateway(t, vd, func(o *Options) {
+				o.Providers = []driver.Provider{videoProvider{demo.NewProvider(driver.Android, vd.Device), fd}}
+			})
+			g.SetRecording(true)
+			connect(t, g, "Lunch")
+			vd.open(t)
+			d := deviceOf(t, g, "pixel")
+			g.mu.Lock()
+			v := d.video
+			g.mu.Unlock()
+			if v == nil {
+				t.Fatal("not recording")
+			}
+			pkts := testPackets(t)
+			// send hands the recorder a picture that arrives now, and waits
+			// for the read it started, if any.
+			n := 0
+			send := func(p driver.Packet) {
+				t.Helper()
+				p.PTS = time.Duration(n) * 20 * time.Millisecond
+				n++
+				v.packet(timedPacket{p: p, at: stamp()}, driver.H264)
+				for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+					v.mu.Lock()
+					reading := v.reading
+					v.mu.Unlock()
+					if !reading {
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("the recorder's read did not end")
+					}
+				}
+			}
+			fd.failWith(c.err)
+			send(pkts[0]) // configuration
+			send(pkts[1]) // key frame
+			advance(videoConfirm)
+			// Frames come every 20 ms for a second: one read, not one for each.
+			for i := range 50 {
+				send(pkts[2+i%8])
+				advance(20 * time.Millisecond)
+			}
+			if got := fd.count(); got != 1 {
+				t.Fatalf("frames over a second after a failed read started %d reads, want 1", got)
+			}
+			advance(c.wait - time.Second - 200*time.Millisecond)
+			send(pkts[2])
+			if got := fd.count(); got != 1 {
+				t.Fatalf("a frame before the wait was up started a read (%d reads)", got)
+			}
+			advance(time.Second)
+			send(pkts[3])
+			if got := fd.count(); got != 2 {
+				t.Fatalf("a frame after the wait was up: %d reads, want 2", got)
+			}
+		})
+	}
 }

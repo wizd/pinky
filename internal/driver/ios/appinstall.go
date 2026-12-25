@@ -216,15 +216,15 @@ func appBundleID(team string) string { return "pinky." + strings.ToLower(team) }
 var appSchemes = []string{"Pinky", liteScheme}
 
 // liteScheme is the kit's scheme without a packet tunnel: on the phone it
-// needs LocalDevVPN from the App Store to run tasks there
-// (driver.HelperLite).
+// needs LocalDevVPN to run tasks there (driver.HelperLite).
 const liteScheme = "PinkyLite"
 
-// LocalDevVPN, the App Store app the lite build needs on the phone, and
-// the addresses to give it there (docs/notes/iphone-app.md): its default
-// Tunnel IP, 10.7.1.1/32, gets no answer from the phone.
+// The addresses to give LocalDevVPN, the app the lite build needs on the
+// phone (docs/notes/iphone-app.md): its default Tunnel IP, 10.7.1.1/32,
+// gets no answer from the phone. Apple removed LocalDevVPN from the App
+// Store in December 2026 (#383); whoever downloaded it before can download
+// it again from their purchases.
 const (
-	LocalDevVPNStore    = "https://apps.apple.com/app/localdevvpn/id6755608044"
 	LocalDevVPNTunnelIP = "10.7.0.2/30"
 	LocalDevVPNDeviceIP = "10.7.0.1/32"
 )
@@ -232,9 +232,13 @@ const (
 // liteNextStep is what the person does on the phone after Pinky installed
 // the lite build, for the command line; clients say it in their words.
 func liteNextStep(phone string) string {
-	return fmt.Sprintf("This is Pinky's lite build: to run tasks on %s itself, it needs LocalDevVPN. "+
-		"On the phone, install LocalDevVPN from the App Store (%s), set Tunnel IP to %s and Device IP to %s "+
-		"in its Settings › Network Configuration, then tap Connect.\n", phone, LocalDevVPNStore, LocalDevVPNTunnelIP, LocalDevVPNDeviceIP)
+	return fmt.Sprintf("This is Pinky's lite build. Pinky on this computer can use %s as it is; "+
+		"for Pinky on the iPhone to run tasks on the phone by itself, it needs the app LocalDevVPN. "+
+		"LocalDevVPN is no longer in the App Store: if you downloaded it before, download it again "+
+		"from the App Store's Purchased list (tap your account, then Purchased). "+
+		"Then set Tunnel IP to %s and Device IP to %s in its Settings › Network Configuration, and tap Connect. "+
+		"With a paid Apple Developer account, Pinky installs its full build instead, with its own VPN and no need for LocalDevVPN.\n",
+		phone, LocalDevVPNTunnelIP, LocalDevVPNDeviceIP)
 }
 
 // appBuildArgs builds the kit's scheme for the phone, signed for team.

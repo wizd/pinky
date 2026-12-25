@@ -19,6 +19,7 @@ import (
 	"github.com/DIYgod/pinky/internal/driver"
 	"github.com/DIYgod/pinky/internal/gateway"
 	"github.com/DIYgod/pinky/internal/recording"
+	"github.com/DIYgod/pinky/internal/screen"
 	"github.com/DIYgod/pinky/internal/video"
 )
 
@@ -98,12 +99,14 @@ type recPlayer struct {
 	// A stream opens at the key frame at or before from and sends the
 	// pictures up to from at once. They wait in lead, unshown, so a jump
 	// rewinds neither the picture nor the time; the last of them is the
-	// picture at from, shown once the stream has caught up: when a picture
-	// past from comes, none comes for leadSettle, or the stream ends.
+	// picture at from, shown once the stream has caught up: when it is the
+	// one at target, a picture past from comes, none comes for leadSettle,
+	// or the stream ends.
 	lead    *video.Frame
 	leadAt  time.Time
-	settled bool // the picture at from shows
-	still   bool // paused: the stream only fetches the picture at from
+	target  time.Duration // the PTS of the picture at from, or -1 when the stream does not tell
+	settled bool          // the picture at from shows
+	still   bool          // paused: the stream only fetches the picture at from
 	// catching is set while Open feeds catch-up pictures through OnFrame:
 	// Take only keeps the newest, so each decoded picture is taken there
 	// before the next overwrites it, then advanced on the main thread.
@@ -118,8 +121,13 @@ type recPlayer struct {
 }
 
 // leadSettle is how long a stream sends no picture before the one waiting
-// in lead counts as the picture at from.
-const leadSettle = 150 * time.Millisecond
+// in lead counts as the picture at from. With target known it takes
+// leadLost: a busy computer can take long over the next picture, and only
+// one that does not decode never comes.
+const (
+	leadSettle = 150 * time.Millisecond
+	leadLost   = time.Second
+)
 
 // openRecording starts playing a task's recording from its start.
 func (a *app) openRecording(taskID string, rec gateway.RecordingView) {
@@ -158,7 +166,7 @@ func (pl *recPlayer) open(from time.Duration, run bool) {
 	ctx, cancel := context.WithCancel(pl.a.ctx)
 	pl.cancel = cancel
 	pl.from, pl.pos, pl.err, pl.first = from, from, nil, true
-	pl.lead, pl.settled, pl.still = nil, false, !run
+	pl.lead, pl.target, pl.settled, pl.still = nil, -1, false, !run
 	rp, rebase := pl.a.api.(recordingPlayer)
 	// Real files catch up in OnFrame; a fake's stream is taken on paint.
 	pl.catching.Store(!rebase)
@@ -178,6 +186,13 @@ func (pl *recPlayer) open(from time.Duration, run bool) {
 		}
 		var p *video.Player
 		if err == nil {
+			if s, ok := s.(interface{ At() time.Duration }); ok {
+				a.post(func() {
+					if pl.gen == gen {
+						pl.target = s.At().Truncate(time.Microsecond) // as the decoder keeps a PTS
+					}
+				})
+			}
 			opt := video.PlayerOptions{YUV: true}
 			if !rebase {
 				// Catch-up frames decode faster than paints: Take only keeps
@@ -337,7 +352,7 @@ func (pl *recPlayer) take(pt *mg.Painter) {
 	}
 	if pl.catching.Load() {
 		// OnFrame is taking catch-up pictures.
-		if pl.lead != nil && time.Since(pl.leadAt) >= leadSettle {
+		if pl.caughtUp() {
 			pl.settle()
 		}
 		return
@@ -345,13 +360,23 @@ func (pl *recPlayer) take(pt *mg.Painter) {
 	for !pl.settled {
 		f := p.Take()
 		if f == nil {
-			if pl.lead != nil && time.Since(pl.leadAt) >= leadSettle {
+			if pl.caughtUp() {
 				pl.settle()
 			}
 			return
 		}
 		pl.advance(f)
 	}
+}
+
+// caughtUp reports whether the stream has sent no picture for so long that
+// the one in lead counts as the one at from.
+func (pl *recPlayer) caughtUp() bool {
+	wait := leadSettle
+	if pl.target >= 0 {
+		wait = leadLost
+	}
+	return pl.lead != nil && time.Since(pl.leadAt) >= wait
 }
 
 // advance places f: catch-up frames wait in lead; once past from, a paused
@@ -364,6 +389,9 @@ func (pl *recPlayer) advance(f *video.Frame) {
 		pl.show(f, max(pl.pos, at))
 	case at < pl.from:
 		pl.keep(f)
+		if pl.target >= 0 && f.PTS >= pl.target {
+			pl.settle()
+		}
 	case pl.still && at > pl.from && pl.lead != nil && f.Seq == pl.lead.Seq+1:
 		pl.settle()
 	default:
@@ -515,12 +543,15 @@ func (a *app) recordingView(c *mg.Context, t gateway.TaskView, pl *recPlayer) {
 						pt.Clip(r, inner, func() { drawTurned(pt, bm, src, r, pl.turn) })
 					}
 					// What the step at this moment acted on, for a moment after
-					// its mark: in the picture's own pixels, as a picture
-					// halved fills the same box.
+					// its mark. A step from before its screen's size was kept
+					// has none on a recording made smaller, where its place
+					// is unknown.
 					if i := pl.markAt(pl.pos); i >= 0 && pl.picW > 0 {
 						mk := pl.rec.Marks[i]
 						if pl.pos-mk.At < 2*time.Second && mk.Step >= 0 && mk.Step < len(t.Steps) {
-							if s := t.Steps[mk.Step]; !s.Target.Empty() {
+							s := t.Steps[mk.Step]
+							known := s.Screen != (screen.Size{}) || max(pl.picW, pl.picH) > recording.Smaller.LongSide
+							if !s.Target.Empty() && known {
 								pt.Clip(r, inner, func() {
 									drawOverlay(pt, r, p, s, stepDone, shotMarks{}, float32(pl.picW), float32(pl.picH), false)
 								})
@@ -693,8 +724,9 @@ func (a *app) exportHistory(ids []string, name string) {
 		}
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(a.ctx, 2*time.Minute)
-		defer cancel()
+		// No time limit: all of a long history, with its recordings on a
+		// slow disk, can take many minutes.
+		ctx := a.ctx
 		base, err := a.exportTo()
 		var dir, path string
 		if err == nil {

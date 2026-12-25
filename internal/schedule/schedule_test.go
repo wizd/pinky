@@ -378,6 +378,38 @@ func TestCondition(t *testing.T) {
 	}
 }
 
+// "At most once a day" at 8:00 every day tells every day, also when the
+// clocks move forward in between and the two are 23 hours apart.
+func TestCooldownAcrossAClockChange(t *testing.T) {
+	ny := mustZone("America/New_York")
+	for _, c := range []struct {
+		name, from, to string
+		cooldown       int
+		want           bool
+	}{
+		{"a day, clocks forward", "2026-03-07 08:00", "2026-03-08 08:00", 24 * 60, true},
+		{"a day, clocks back", "2026-10-31 08:00", "2026-11-01 08:00", 24 * 60, true},
+		{"earlier the next day, clocks forward", "2026-03-07 08:00", "2026-03-08 07:00", 24 * 60, false},
+		{"half an hour, clocks forward", "2026-03-08 01:45", "2026-03-08 03:15", 60, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := newStore(t)
+			s, err := st.Save(Schedule{Task: "Check the weather", Condition: "it will rain", Cooldown: c.cooldown,
+				Repeat: Daily, Times: []string{"08:00"}, Zone: "America/New_York"}, at(ny, "2026-01-01 00:00"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			met := true
+			if _, r, err := st.finish(s.ID, Run{Due: at(ny, c.from), End: "done", Met: &met}); err != nil || !r.Notify {
+				t.Fatalf("the first time: %+v, %v", r, err)
+			}
+			if _, r, err := st.finish(s.ID, Run{Due: at(ny, c.to), End: "done", Met: &met}); err != nil || r.Notify != c.want {
+				t.Errorf("told = %v, %v, want %v", r.Notify, err, c.want)
+			}
+		})
+	}
+}
+
 func TestStore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "schedules.json")
 	st, _ := Open(path)
@@ -546,6 +578,217 @@ func TestTickWaitsFromWhenItIsFound(t *testing.T) {
 		h.wait(t)
 		if r := runs(st, s.ID); len(r) != 1 || r[0].End != "done" {
 			t.Errorf("runs: %+v", r)
+		}
+	})
+}
+
+// TestTickWaitsForThePhoneToConnect: a time due while the phone is away, as
+// it is while Pinky connects to it after a start or the computer's wake,
+// waits a little for it and is skipped only then.
+func TestTickWaitsForThePhoneToConnect(t *testing.T) {
+	setup := func(t *testing.T) (*Scheduler, *host, func() []Run) {
+		st := newStore(t)
+		sc := New(st)
+		t.Cleanup(sc.Close)
+		h := newHost()
+		h.check = SkipOffline
+		s, err := st.Save(Schedule{Task: "The only one", Repeat: Once, Date: "2026-11-13", Times: []string{"08:00"}}, at(shanghai, "2026-11-13 06:00"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Pinky starts at 08:20, and the phone is not there yet.
+		if next := sc.Tick(at(shanghai, "2026-11-13 08:20"), h); !next.Equal(at(shanghai, "2026-11-13 08:21")) {
+			t.Errorf("next tick %v, want a minute later", next)
+		}
+		runs := func() []Run { got, _ := st.Get(s.ID); return got.Runs }
+		if r := runs(); len(r) != 0 {
+			t.Fatalf("skipped without a wait: %+v", r)
+		}
+		return sc, h, runs
+	}
+
+	t.Run("it connects", func(t *testing.T) {
+		sc, h, runs := setup(t)
+		h.check = ""
+		sc.Tick(at(shanghai, "2026-11-13 08:21"), h)
+		h.wait(t)
+		if r := runs(); len(r) != 1 || r[0].End != "done" {
+			t.Errorf("runs: %+v", r)
+		}
+	})
+	t.Run("it does not", func(t *testing.T) {
+		sc, h, runs := setup(t)
+		sc.Tick(at(shanghai, "2026-11-13 08:22"), h)
+		if r := runs(); len(r) != 0 {
+			t.Fatalf("skipped before its 3 minutes: %+v", r)
+		}
+		sc.Tick(at(shanghai, "2026-11-13 08:23"), h)
+		if r := runs(); len(r) != 1 || r[0].End != Skipped || r[0].Reason != SkipOffline {
+			t.Errorf("runs: %+v", r)
+		}
+	})
+	t.Run("it drops off while the time waits for its task", func(t *testing.T) {
+		sc, h, runs := setup(t)
+		h.check = SkipBusy
+		sc.Tick(at(shanghai, "2026-11-13 08:22"), h)
+		h.check = SkipOffline
+		sc.Tick(at(shanghai, "2026-11-13 08:30"), h)
+		if r := runs(); len(r) != 0 {
+			t.Fatalf("skipped as it dropped off: %+v", r)
+		}
+		h.check = SkipBusy
+		sc.Tick(at(shanghai, "2026-11-13 08:31"), h)
+		h.check = ""
+		sc.Tick(at(shanghai, "2026-11-13 08:32"), h)
+		h.wait(t)
+		if r := runs(); len(r) != 1 || r[0].End != "done" {
+			t.Errorf("runs: %+v", r)
+		}
+	})
+	t.Run("it drops off after another schedule's task", func(t *testing.T) {
+		st := newStore(t)
+		sc := New(st)
+		defer sc.Close()
+		h := newHost()
+		release := make(chan struct{})
+		h.run = func(s Schedule, r Run) Run {
+			if s.Task == "The first" {
+				<-release
+			}
+			r.End = "done"
+			return r
+		}
+		created := at(shanghai, "2026-11-13 06:00")
+		if _, err := st.Save(Schedule{Task: "The first", Repeat: Once, Date: "2026-11-13", Times: []string{"08:00"}}, created); err != nil {
+			t.Fatal(err)
+		}
+		second, err := st.Save(Schedule{Task: "The second", Repeat: Once, Date: "2026-11-13", Times: []string{"08:02"}}, created)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs := func() []Run { got, _ := st.Get(second.ID); return got.Runs }
+		h.check = SkipOffline
+		sc.Tick(at(shanghai, "2026-11-13 08:20"), h)
+		h.check = ""
+		sc.Tick(at(shanghai, "2026-11-13 08:21"), h) // the first runs, and the second waits for it
+		sc.Tick(at(shanghai, "2026-11-13 08:30"), h)
+		close(release)
+		h.wait(t)
+		// The phone was there for the first's task; it has been away
+		// since now, not since 08:20.
+		h.check = SkipOffline
+		sc.Tick(at(shanghai, "2026-11-13 08:31"), h)
+		if r := runs(); len(r) != 0 {
+			t.Fatalf("skipped as it dropped off: %+v", r)
+		}
+		h.check = ""
+		sc.Tick(at(shanghai, "2026-11-13 08:32"), h)
+		h.wait(t)
+		if r := runs(); len(r) != 1 || r[0].End != "done" {
+			t.Errorf("the second's runs: %+v", r)
+		}
+	})
+	t.Run("it comes and goes past the longest wait", func(t *testing.T) {
+		sc, h, runs := setup(t)
+		h.check = SkipBusy
+		sc.Tick(at(shanghai, "2026-11-13 08:34"), h)
+		h.check = SkipOffline
+		sc.Tick(at(shanghai, "2026-11-13 08:35"), h)
+		if r := runs(); len(r) != 1 || r[0].Reason != SkipOffline {
+			t.Errorf("runs: %+v", r)
+		}
+	})
+}
+
+func TestSchedulerCloseAndRunNowConcurrency(t *testing.T) {
+	now := at(shanghai, "2026-11-13 09:00")
+
+	t.Run("no start after close", func(t *testing.T) {
+		st := newStore(t)
+		sc := New(st)
+		s, err := st.Save(Schedule{Task: "Check mail", Repeat: Daily, Times: []string{"08:00"}}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc.Close()
+
+		ran := make(chan struct{}, 1)
+		h := newHost()
+		h.run = func(s Schedule, r Run) Run {
+			ran <- struct{}{}
+			r.End = "error"
+			return r
+		}
+		if err := sc.RunNow(s.ID, now, h); err == nil {
+			t.Fatal("RunNow succeeded after Close()")
+		}
+		select {
+		case <-ran:
+			t.Fatal("Host.Run executed after Close() returned")
+		case <-time.After(50 * time.Millisecond):
+		}
+	})
+
+	t.Run("concurrent RunNow and Close", func(t *testing.T) {
+		st := newStore(t)
+		s, err := st.Save(Schedule{Task: "Check mail", Repeat: Daily, Times: []string{"08:00"}}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 50 {
+			sc := New(st)
+			h := newHost()
+			gate := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-gate
+				_ = sc.RunNow(s.ID, now, h)
+			}()
+			go func() {
+				defer wg.Done()
+				<-gate
+				sc.Close()
+			}()
+			close(gate)
+			wg.Wait()
+		}
+	})
+
+	t.Run("concurrent RunNow TOCTOU", func(t *testing.T) {
+		st := newStore(t)
+		s, err := st.Save(Schedule{Task: "Check mail", Repeat: Daily, Times: []string{"08:00"}}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 50 {
+			sc := New(st)
+			release := make(chan struct{})
+			h := newHost()
+			h.run = func(s Schedule, r Run) Run {
+				<-release
+				r.End = "done"
+				return r
+			}
+			gate := make(chan struct{})
+			errs := make([]error, 2)
+			var wg sync.WaitGroup
+			for i := range 2 {
+				wg.Add(1)
+				go func(idx int) {
+					defer wg.Done()
+					<-gate
+					errs[idx] = sc.RunNow(s.ID, now, h)
+				}(i)
+			}
+			close(gate)
+			wg.Wait()
+			close(release)
+			sc.Close()
+			if (errs[0] == nil) == (errs[1] == nil) {
+				t.Fatalf("concurrent RunNow results = %v, want one nil and one ErrRunning", errs)
+			}
 		}
 	})
 }

@@ -1558,22 +1558,6 @@
         }
       }
     },
-    "Get LocalDevVPN in the App Store" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "App Store で LocalDevVPN を入手"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "从 App Store 获取 LocalDevVPN"
-          }
-        }
-      }
-    },
     "In LocalDevVPN, open Settings › Network Configuration and set:" : {
       "comment" : "Settings › Network Configuration is LocalDevVPN's screen, named as LocalDevVPN names it",
       "localizations" : {
@@ -1706,8 +1690,25 @@
         }
       }
     },
+    "LocalDevVPN is no longer in the App Store. If you downloaded it before, open the App Store, tap your account, then Purchased, and download it again. Pinky on a computer can use this iPhone without it." : {
+      "comment" : "Setting up LocalDevVPN, in the lite build: Apple removed it from the App Store; Purchased is the App Store's own name (Simplified Chinese 已购项目, Japanese 購入済み)",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "LocalDevVPN は App Store から削除されました。以前ダウンロードしたことがあれば、App Store を開き、アカウント › 「購入済み」からもう一度ダウンロードできます。パソコンの Pinky は、LocalDevVPN がなくてもこの iPhone を使えます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "LocalDevVPN 已从 App Store 下架。以前下载过的话，打开 App Store，点按你的账户，再点按「已购项目」，即可重新下载。电脑上的 Pinky 不需要它也能使用这台 iPhone。"
+          }
+        }
+      }
+    },
     "LocalDevVPN is off. Turn it on in LocalDevVPN to let Pinky reach this iPhone." : {
-      "comment" : "Phone not ready, in the build that relies on the App Store app LocalDevVPN",
+      "comment" : "Phone not ready, in the build that relies on the app LocalDevVPN",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2087,6 +2088,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只在服务器设置了密钥时需要。密钥保存在这台 iPhone 的钥匙串中，只发送给该服务。"
+          }
+        }
+      }
+    },
+    "Only the first %lld characters go with the task." : {
+      "comment" : "The task box: a shortcut passed along a longer text",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "タスクに付くのは最初の %lld 文字だけです。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有前 %lld 个字会随任务发送。"
           }
         }
       }
@@ -2568,22 +2586,6 @@
         }
       }
     },
-    "Pinky reaches this iPhone through LocalDevVPN, a free app from the App Store. Its VPN never leaves the phone." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pinky は、App Store の無料アプリ LocalDevVPN を通じてこの iPhone に接続します。その VPN はスマホの外に出ません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pinky 通过 App Store 上的免费 App LocalDevVPN 连接这台 iPhone。它的 VPN 不离开手机。"
-          }
-        }
-      }
-    },
     "Pinky reaches this iPhone through LocalDevVPN, with Tunnel IP %@ and Device IP %@ in its Settings › Network Configuration." : {
       "comment" : "Settings, lite build: Tunnel IP, Device IP and Settings › Network Configuration are LocalDevVPN's names; the arguments addresses",
       "localizations" : {
@@ -2619,6 +2621,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pinky 通过一个不离开手机的 VPN 连接这台 iPhone。"
+          }
+        }
+      }
+    },
+    "Pinky reaches this iPhone through the app LocalDevVPN. Its VPN never leaves the phone." : {
+      "comment" : "Setting up LocalDevVPN, in the lite build",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinky は、アプリ LocalDevVPN を通じてこの iPhone に接続します。その VPN はスマホの外に出ません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pinky 通过 App LocalDevVPN 连接这台 iPhone。它的 VPN 不离开手机。"
           }
         }
       }
@@ -3999,7 +4018,7 @@
       }
     },
     "Turn on LocalDevVPN" : {
-      "comment" : "Setup step, in the build that relies on the App Store app LocalDevVPN",
+      "comment" : "Setup step, in the build that relies on the app LocalDevVPN",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4409,6 +4428,23 @@
         }
       },
       "comment" : "App Intent parameter: text or a link that goes with the task"
+    },
+    "With a paid Apple Developer account, Pinky on a Mac installs the full Pinky instead, with its own VPN and no need for LocalDevVPN." : {
+      "comment" : "Setting up LocalDevVPN, in the lite build: the full build, with Pinky's own VPN, needs a paid developer account",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有料の Apple Developer アカウントがあれば、Mac の Pinky が専用の VPN を持つ完全版の Pinky をインストールするので、LocalDevVPN は必要ありません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有付费的 Apple 开发者账号时，Mac 上的 Pinky 会改装完整版的 Pinky，它有自己的 VPN，不需要 LocalDevVPN。"
+          }
+        }
+      }
     },
     "Withdraw" : {
       "localizations" : {

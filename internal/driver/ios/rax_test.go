@@ -128,6 +128,76 @@ func TestUnarchiveAXPRejects(t *testing.T) {
 	}
 }
 
+// A dictionary key that no Go map takes (an array, data, an object of a class
+// not known here) must not take Pinky down with the goroutine that reads the
+// phone: that entry is left out and the rest is read.
+func TestUnarchiveAXPUnusableKeys(t *testing.T) {
+	for name, key := range map[string]func(w *keyedWriter) plist.UID{
+		"array": func(w *keyedWriter) plist.UID {
+			return w.add(map[string]any{"$class": w.class("NSArray"), "NS.objects": []any{}})
+		},
+		"data":          func(w *keyedWriter) plist.UID { return w.add([]byte{1, 2}) },
+		"unknown class": func(w *keyedWriter) plist.UID { return w.add(map[string]any{"$class": w.class("NSUUID")}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := archive(t, func(w *keyedWriter) plist.UID {
+				return w.add(map[string]any{
+					"$class":     w.class("NSDictionary"),
+					"NS.keys":    []any{key(w), w.add(int64(axpAttrLabel))},
+					"NS.objects": []any{w.add("lost"), w.add("Family")},
+				})
+			})
+			v, err := unarchiveAXP(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d, _ := v.(axpDict); len(d) != 1 || d[axpAttrLabel] != "Family" {
+				t.Errorf("decoded %#v, want only the label", v)
+			}
+		})
+	}
+}
+
+// An object number above MaxInt64 is out of range, not a negative index.
+func TestUnarchiveAXPHugeUID(t *testing.T) {
+	const huge = plist.UID(1 << 63)
+	for name, root := range map[string]func(w *keyedWriter) plist.UID{
+		"object": func(*keyedWriter) plist.UID { return huge },
+		"class":  func(w *keyedWriter) plist.UID { return w.add(map[string]any{"$class": huge}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, err := unarchiveAXP(archive(t, root))
+			if name == "object" && err == nil {
+				t.Errorf("decoded %#v, want an error", v)
+			}
+		})
+	}
+}
+
+// A response that is its own element and its own result: an element that does
+// not decode is passed over, so within maxArchiveDepth alone this is 2^200
+// objects. Reading it must end.
+func TestUnarchiveAXPBranchingCycle(t *testing.T) {
+	b := archive(t, func(w *keyedWriter) plist.UID {
+		cls := w.class("AXPTranslatorResponse")
+		self := plist.UID(len(w.objects))
+		return w.add(map[string]any{"$class": cls, "associatedTranslationObject": self, "resultData": self})
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := unarchiveAXP(b)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a cycle decoded without error")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("still reading after 20 s")
+	}
+}
+
 func TestTreeFromDump(t *testing.T) {
 	app := &axpObject{PID: 1, ID: 100, IsApp: true}
 	a, b, c := &axpObject{PID: 1, ID: 1}, &axpObject{PID: 1, ID: 2}, &axpObject{PID: 1, ID: 3}

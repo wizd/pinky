@@ -74,8 +74,8 @@ func TestAXStuckRun(t *testing.T) {
 	if v := s.view(); !v.stuck || v.reads != 5 || v.lasted != stuckFor+2*stuckGap || v.cause != errSilent {
 		t.Errorf("view = %+v", v)
 	}
-	if was, lasted := s.answered(); !was || lasted != stuckFor+2*stuckGap {
-		t.Errorf("answered = %v, %v", was, lasted)
+	if o := s.answered(); !o.was || o.lasted != stuckFor+2*stuckGap {
+		t.Errorf("answered = %+v", o)
 	}
 	if s.view().stuck || s.count() != 0 {
 		t.Error("an answer did not end the run")
@@ -83,7 +83,7 @@ func TestAXStuckRun(t *testing.T) {
 	if _, _, ok := s.found(t0); ok {
 		t.Error("found a run an answer ended")
 	}
-	if was, _ := s.answered(); was {
+	if s.answered().was {
 		t.Error("an answer without a run says one was found")
 	}
 	// Two reads are too few, however far apart; a gap of more than
@@ -106,6 +106,7 @@ func TestAXStuckRun(t *testing.T) {
 // with the read's own error, and the checkup fails until a read is
 // answered.
 func TestStuckDaemonTellsTheAgent(t *testing.T) {
+	newFakeAXD(t, nil) // no axauditd to end (axend_test.go has that)
 	p := newFallbackPhone()
 	p.insp.walkErr = errSilentWalk
 	p.d.lastShot.Store(time.Now().UnixNano()) // the gateway took a screenshot lately
@@ -182,6 +183,7 @@ func TestStuckDaemonTellsTheAgent(t *testing.T) {
 // read it; a phone that gives none is not found stuck. A frame of the live
 // video counts as a picture.
 func TestStuckNeedsAPicture(t *testing.T) {
+	newFakeAXD(t, nil)
 	p := newFallbackPhone()
 	p.insp.walkErr = errSilentWalk
 	var refuse atomic.Bool
@@ -397,6 +399,7 @@ func TestSilentDaemonWarnsEarly(t *testing.T) {
 // person may have restarted the iPhone meanwhile), and the first that
 // does says so at once. Another phone begins with nothing.
 func TestStuckRunOutlivesTheConnection(t *testing.T) {
+	newFakeAXD(t, nil)
 	info := driver.Info{ID: "00008150-0001STUCKAGAIN"}
 	p := newFallbackPhone()
 	p.d.stuck = newDevice(info, fakeLink(), nil).stuck
@@ -485,6 +488,7 @@ func TestSilentDaemonPacesReads(t *testing.T) {
 // TestStuckWordsNameTheIPad (GitHub issue #273): on an iPad the agent's
 // words and the checkup name the iPad.
 func TestStuckWordsNameTheIPad(t *testing.T) {
+	newFakeAXD(t, nil)
 	p := newFallbackPhone()
 	p.d.info.Model = "iPad14,1"
 	p.insp.walkErr = errSilentWalk
@@ -508,5 +512,68 @@ func TestStuckWordsNameTheIPad(t *testing.T) {
 	}
 	if w := (&axSilentError{Reads: 2, Cause: errSilentWalk, Device: "iPad"}).Error(); !strings.HasPrefix(w, "the iPad's accessibility service did not answer") {
 		t.Errorf("the early warning on an iPad: %s", w)
+	}
+}
+
+// TestPacedReadsLogOnce (GitHub issue #381): a caller that read again at
+// once while reads were paced logged a line every 20 to 40 ms for the 15 s
+// of the wait. Only the first paced read after a read that asked the phone
+// is logged; the next read that asks counts the ones left out, and the
+// paced read after it is logged again.
+func TestPacedReadsLogOnce(t *testing.T) {
+	p := newFallbackPhone()
+	p.insp.walkErr = errSilentWalk
+	p.d.lastShot.Store(time.Now().UnixNano())
+	for range 2 {
+		p.read(t)
+	}
+	lines := func(src string) int { return strings.Count(p.logs.String(), "source="+src) }
+	inspected := lines("inspector")
+	const paced = 50
+	for range paced {
+		_, st, err := p.read(t)
+		var se *axSilentError
+		if st.Source != "paced" || !errors.As(err, &se) || se.Wait <= 0 {
+			t.Fatalf("a read within stuckRetry: source %q, %v", st.Source, err)
+		}
+	}
+	if n := lines("paced"); n != 1 {
+		t.Fatalf("%d paced reads logged %d lines, want 1:\n%s", paced, n, p.logs.String())
+	}
+
+	p.retryDue()
+	p.read(t)
+	if n := lines("inspector"); n != inspected+1 {
+		t.Fatalf("the read after stuckRetry logged %d lines, want 1:\n%s", n-inspected, p.logs.String())
+	}
+	if want := fmt.Sprintf("paced_reads_not_logged=%d", paced-1); !strings.Contains(p.logs.String(), want) {
+		t.Errorf("the read after stuckRetry does not count the paced reads left out (%s):\n%s", want, p.logs.String())
+	}
+	p.read(t)
+	if n := lines("paced"); n != 2 {
+		t.Errorf("the first paced read after a read that asked the phone was not logged: %d lines", n)
+	}
+}
+
+// The words of a read while the daemon does not answer say how long until
+// a read asks the phone again (driver.RetryAfterError): the paced wait, or
+// all of stuckRetry after a read that asked.
+func TestSilentReadRetryAfter(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want time.Duration
+	}{
+		{&axSilentError{Reads: 2, Wait: 4 * time.Second}, 4 * time.Second},
+		{&axSilentError{Reads: 2}, stuckRetry},
+		{&axStuckError{Wait: 9 * time.Second}, 9 * time.Second},
+		{&axStuckError{}, stuckRetry},
+		{&axEndedError{}, stuckEndedRetry},
+	} {
+		r, ok := errors.AsType[driver.RetryAfterError](fmt.Errorf("reading: %w", c.err))
+		if !ok {
+			t.Errorf("%T is no driver.RetryAfterError", c.err)
+		} else if got := r.RetryAfter(); got != c.want {
+			t.Errorf("%+v: RetryAfter %v, want %v", c.err, got, c.want)
+		}
 	}
 }

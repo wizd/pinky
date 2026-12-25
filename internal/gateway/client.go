@@ -68,6 +68,7 @@ func (g *Gateway) Devices() []DeviceView {
 			v.UnlockUntil = w.until
 		}
 		v.UnlockRefused = g.pinRefused[d.id]
+		v.LockOpen = d.online && d.opensLocked()
 		if !d.online {
 			v.LastSeen = d.lastSeen
 		}
@@ -273,9 +274,12 @@ func (g *Gateway) Needs() []NeedView {
 		}
 	}
 	for _, d := range g.sortedDevicesLocked() {
-		// None while an unlock window unlocks the phone at the next step,
-		// which it does not for the first unlock after a restart.
-		if l := d.lease; l != nil && d.locked && d.online && l.bg == nil && (g.windowForLocked(l, "") == nil || d.firstUnlock) {
+		// None while the next step unlocks the phone: an unlock window
+		// does, except for the first unlock after a restart, and a lock
+		// that asks for nothing is opened, unless that just failed
+		// (openlock.go).
+		opens := d.opensLocked() && !d.openFailed && g.mayUnlockLocked(d.lease, "")
+		if l := d.lease; l != nil && d.locked && d.online && l.bg == nil && !opens && (g.windowForLocked(l, "") == nil || d.firstUnlock) {
 			out = append(out, NeedView{ID: unlockNeedPrefix + d.id, Kind: NeedUnlock, DeviceID: d.id, DeviceName: d.name(),
 				Agent: l.session.agent.Name, TaskID: l.task.id, Title: "Unlock " + d.name(),
 				Detail:  fmt.Sprintf("%s is waiting for the phone to unlock · %s", l.session.agent.Name, l.task.title),
@@ -339,7 +343,7 @@ func (g *Gateway) History(ctx context.Context, q HistoryQuery) ([]TaskView, erro
 			State: TaskState(t.State), Started: t.Started, Ended: t.Ended}
 		for _, st := range steps {
 			v.Steps = append(v.Steps, StepView{Index: st.Index, Text: st.Text, Tool: st.Tool, Args: st.Args, Status: st.Status,
-				At: st.Started, Elapsed: st.Elapsed, Before: st.Before, After: st.After, Target: st.Target, Point: st.Point,
+				At: st.Started, Elapsed: st.Elapsed, Before: st.Before, After: st.After, Target: st.Target, Point: st.Point, Screen: st.Screen,
 				Quotes: quotesOf(st.Tool, st.Args)})
 		}
 		out = append(out, v)
@@ -438,6 +442,18 @@ func (g *Gateway) Decide(needID string, d Decision, note string) error {
 				}
 			}
 		}
+		return nil
+	case approval.KindAfterStop:
+		// Nothing on the phone waits on it: taking over answers no.
+		if d == TakeOver {
+			dec = approval.Deny
+		}
+		if err := g.decide(needID, dec, note); err != nil {
+			return err
+		}
+		// Kept from now on, as for a new agent: the agent may have ended
+		// its turn and come back later (afterstop.go).
+		g.afterStopDecided(info, dec)
 		return nil
 	}
 	if d == TakeOver {
@@ -575,7 +591,7 @@ func (g *Gateway) takeOver(d *device, byInput bool) {
 	// one may have opened in the meantime. A Recordings card stays: it asks
 	// about files on this computer, not about the phone.
 	gone := g.approvals.WithdrawWhere(func(i approval.Info) bool {
-		return i.Binding.Device == d.id && i.Kind != approval.KindHandoff && i.Rule != recordingsRule
+		return i.Binding.Device == d.id && i.Kind != approval.KindHandoff && i.Kind != approval.KindAfterStop && i.Rule != recordingsRule
 	}, reasonTookOver)
 	g.closePendingSteps(gone, string(StatusTookOver))
 	if changed {
@@ -634,7 +650,8 @@ func (g *Gateway) HandBack(deviceID, note string) error {
 }
 
 // Stop implements API: the device's lease ends, its pending actions are
-// cancelled, and the session may not use the device again.
+// cancelled, and the session's next phone_connect to the device asks the
+// person first (afterstop.go).
 func (g *Gateway) Stop(deviceID string) error {
 	d, err := g.device(deviceID)
 	if err != nil {
@@ -651,12 +668,24 @@ func (g *Gateway) Stop(deviceID string) error {
 // StopAll implements API: the emergency stop.
 func (g *Gateway) StopAll() error {
 	g.mu.Lock()
+	var leases []*lease
+	tasksBySession := map[*Session]map[string]string{}
 	for _, d := range g.devices {
-		if d.lease != nil {
-			d.lease.session.stopped = true
-			g.noteStopLocked(d.lease.session, "")
-			g.endLeaseLocked(d.lease, OutcomeStopped, "")
+		if l := d.lease; l != nil {
+			leases = append(leases, l)
+			if tasksBySession[l.session] == nil {
+				tasksBySession[l.session] = map[string]string{}
+			}
+			tasksBySession[l.session][d.id] = l.task.title
 		}
+	}
+	// One Stop all has one approval binding per agent and phone.
+	at := stamp()
+	for s, tasks := range tasksBySession {
+		g.addStopLocked(&stopNote{session: s, tasks: tasks, at: at})
+	}
+	for _, l := range leases {
+		g.finishLeaseLocked(l, OutcomeStopped, "", false)
 	}
 	g.mu.Unlock()
 	gone := g.approvals.WithdrawWhere(func(approval.Info) bool { return true }, OutcomeStopped)

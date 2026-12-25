@@ -150,6 +150,54 @@ func containsAny(s string, subs []string) bool {
 	return false
 }
 
+// cutLeadIns removes the words before a CJK label's verb that say when or
+// how: "立即免密支付" is "支付".
+func cutLeadIns(core string) string {
+	for {
+		rest := core
+		for _, l := range cjkLeadIns {
+			rest = strings.TrimPrefix(rest, l)
+		}
+		if rest == core {
+			return core
+		}
+		core = rest
+	}
+}
+
+// startsAction reports whether a CJK label's core starts with one of the
+// verbs, also after a lead-in ("继续安装") or, in a label as short as a
+// button's, a conjunction ("同意并支付", "確認して購入").
+func startsAction(core string, verbs []string) bool {
+	if hasPrefixAny(core, verbs) || hasPrefixAny(cutLeadIns(core), verbs) {
+		return true
+	}
+	if len([]rune(core)) > maxCJKRunes {
+		return false // a text that mentions the verb, not a button
+	}
+	for _, v := range verbs {
+		for _, joint := range []string{"并", "並", "して", "하고", "및"} {
+			if strings.Contains(core, joint+v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// afterAffirmative returns what follows an affirmative word and "and" or
+// "to": "pay" in "Yes, pay", "Agree and pay" and "Proceed to pay". It is
+// empty for other labels.
+func afterAffirmative(ws []string) []string {
+	if len(ws) < 2 || !affirmativeWords[ws[0]] {
+		return nil
+	}
+	if len(ws) > 2 && jointWords[ws[1]] {
+		return ws[2:]
+	}
+	return ws[1:]
+}
+
 // isCommitLabel reports whether a button label is a commit, in any
 // supported language.
 func isCommitLabel(label string) bool {
@@ -161,16 +209,8 @@ func isCommitLabel(label string) bool {
 		if core == "" || len([]rune(core)) > maxCJKRunes || containsAny(core, cjkNegatives) {
 			return false
 		}
-		if hasPrefixAny(core, cjkCommitPrefixes) {
+		if startsAction(core, cjkCommitPrefixes) {
 			return true
-		}
-		// "同意并支付", "確認して購入": a commit after a conjunction.
-		for _, p := range cjkCommitPrefixes {
-			for _, joint := range []string{"并", "並", "して", "하고", "및"} {
-				if strings.Contains(core, joint+p) {
-					return true
-				}
-			}
 		}
 		// Mixed labels such as "Send 发送" fall through to the word check.
 	}
@@ -184,8 +224,8 @@ func isCommitLabel(label string) bool {
 	if commitVerbs[ws[0]] || startsWithPhrase(ws, commitPhrases) {
 		return true
 	}
-	// "Yes, delete", "OK, send it".
-	if affirmativeWords[ws[0]] && len(ws) >= 2 && (commitVerbs[ws[1]] || startsWithPhrase(ws[1:], commitPhrases)) {
+	// "Yes, delete", "OK, send it", "Agree and pay", "Proceed to checkout".
+	if rest := afterAffirmative(ws); len(rest) > 0 && (commitVerbs[rest[0]] || startsWithPhrase(rest, commitPhrases)) {
 		return true
 	}
 	// "Slide to pay", "Swipe to confirm", "Tap to send".
@@ -288,14 +328,19 @@ func screenAsksCommit(s *screen.Screen, target *screen.Element) bool {
 
 func isInstallLabel(label string) bool {
 	if hasCJK(label) {
-		return hasPrefixAny(cjkCore(label), cjkInstallPrefixes)
+		core := cjkCore(label)
+		for _, all := range []string{"全部", "すべて", "모두"} {
+			core = strings.TrimPrefix(core, all)
+		}
+		return startsAction(core, cjkInstallPrefixes)
 	}
 	ws := labelWords(label)
 	if len(ws) == 0 {
 		// A price alone, such as "$4.99", buys an app in a store.
 		return hasCurrency(label)
 	}
-	return len(ws) <= maxCommitWords && installVerbs[ws[0]]
+	rest := afterAffirmative(ws)
+	return len(ws) <= maxCommitWords && (installVerbs[ws[0]] || len(rest) > 0 && installVerbs[rest[0]])
 }
 
 func isCallTarget(e *screen.Element) bool {
@@ -311,13 +356,15 @@ func isCallTarget(e *screen.Element) bool {
 	}
 	label := e.Label
 	if hasCJK(label) {
-		return hasPrefixAny(cjkCore(label), cjkCallPrefixes)
+		return startsAction(cjkCore(label), cjkCallPrefixes)
 	}
 	ws := labelWords(label)
 	if len(ws) == 0 || len(ws) > maxCommitWords {
 		return false
 	}
-	return callWords[ws[0]] || startsWithPhrase(ws, callPhrases)
+	rest := afterAffirmative(ws)
+	return callWords[ws[0]] || startsWithPhrase(ws, callPhrases) ||
+		len(rest) > 0 && (callWords[rest[0]] || startsWithPhrase(rest, callPhrases))
 }
 
 func isSettingLabel(label string) bool {
@@ -370,6 +417,30 @@ func isSendLabel(label string) bool {
 	}
 	ws := tokenize(label)
 	return len(ws) == 1 && sendWords[ws[0]]
+}
+
+// signOutPhrases and cjkSignOutLabels are labels that only sign out.
+// "Sign off" (approve) and 注销 (also: delete the account) may mean more.
+var signOutPhrases = phrases("sign out", "log out", "logout", "se déconnecter", "cerrar sesión",
+	"esci dall'account", "выйти из аккаунта")
+
+var cjkSignOutLabels = []string{"退出登录", "登出", "ログアウト", "ログアウトする", "로그아웃", "로그아웃하기"}
+
+// isSignOutLabel reports whether a label says only to sign out, which moves
+// no money: an amount elsewhere on the screen does not make the tap a
+// payment (GitHub issue #409). It stays a commit. "Sign out and pay" says
+// more, and is none.
+func isSignOutLabel(label string) bool {
+	if hasCJK(label) {
+		return contains(cjkSignOutLabels, cjkCore(label))
+	}
+	ws := tokenize(label)
+	for _, p := range signOutPhrases {
+		if len(ws) == len(p) && equalWords(ws, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // bareNumberRe matches a field's text that is a number alone, as a
@@ -965,8 +1036,36 @@ func isIDCodeWord(w string) bool {
 	return false
 }
 
+// keyPress returns the tap that a key or typed text comes to when a button
+// has the focus instead of a text field: Android presses the focused button
+// on Enter and on a space, which typing without a field sends as keys. It
+// reports false for anything else.
+func (in Input) keyPress() (Input, bool) {
+	if in.Target == nil || isInput(in.Target) {
+		return in, false
+	}
+	switch {
+	case in.Op == OpKey && in.Key == "enter":
+	case in.Op == OpType && (in.Submit || strings.ContainsAny(in.Text, " \n\r")):
+	default:
+		return in, false
+	}
+	in.Op = OpTap
+	return in, true
+}
+
 func isInput(e *screen.Element) bool {
 	return e != nil && (e.Role == screen.RoleInput || e.Has(screen.StateEditable))
+}
+
+// MovesMoney reports whether an element says by itself that it moves money:
+// Pay or Buy, or a commit with an amount in its label.
+func MovesMoney(e *screen.Element) bool {
+	if e == nil {
+		return false
+	}
+	commit, money := commitParts(e)
+	return money || isMoneyIcon(e) || commit && hasCurrency(e.Label)
 }
 
 // commitParts reports whether an element's label commits, and whether
@@ -1040,11 +1139,12 @@ func detect(in Input, cats []string) []Kind {
 			add(ChangeSetting)
 		}
 		// A payment: a commit that moves money by itself, or any commit on
-		// a screen that shows an amount, but for a chat's send button,
-		// whose message an amount in the chat's history does not make one.
+		// a screen that shows an amount, but for signing out and a chat's
+		// send button, whose message an amount in the chat's history does
+		// not make one.
 		if (hasKind(kinds, Commit) || hasKind(kinds, InstallApp)) &&
 			(money || isMoneyIcon(t) || hasCurrency(label) ||
-				(screenHasCurrency(in.Screen) && (hasKind(kinds, InstallApp) || !sendsChatMessage(t, in.Screen, cats)))) {
+				(screenHasCurrency(in.Screen) && (hasKind(kinds, InstallApp) || !isSignOutLabel(label) && !sendsChatMessage(t, in.Screen, cats)))) {
 			add(Payment)
 		}
 	case OpSwipe:
@@ -1052,13 +1152,20 @@ func detect(in Input, cats []string) []Kind {
 		// Only a slider commits by a swipe: a swipe that starts on anything
 		// else, a list or a button in it ("删除订单" in an order list),
 		// scrolls.
-		if t == nil || !slidesAlong(t, in.Move) {
-			break
+		if t != nil && slidesAlong(t, in.Move) {
+			if commit, money := commitParts(t); commit || isCommitIcon(t) {
+				add(Commit)
+				if money || isMoneyIcon(t) || hasCurrency(label) || screenHasCurrency(in.Screen) {
+					add(Payment)
+				}
+			}
 		}
-		if commit, money := commitParts(t); commit || isCommitIcon(t) {
-			add(Commit)
-			if money || isMoneyIcon(t) || hasCurrency(label) || screenHasCurrency(in.Screen) {
-				add(Payment)
+		// The phone may take it for a tap: whatever a tap there does.
+		if in.mayTap() {
+			tap := in
+			tap.Op = OpTap
+			for _, k := range detect(tap, cats) {
+				add(k)
 			}
 		}
 	case OpType:
@@ -1108,6 +1215,44 @@ func slidesAlong(t *screen.Element, move screen.Point) bool {
 		return true
 	}
 	return !(t.Bounds.W > t.Bounds.H && 3*abs(move.X) < abs(move.Y))
+}
+
+// defaultWobble is how far, in pixels, a finger may move and still tap when
+// the size of the screen is unknown.
+const defaultWobble = 30
+
+// mayTap reports whether the phone may take a swipe or drag for a tap on
+// in.Target. Phones do so when the finger hardly moves: Android allows 8 dp
+// and iOS about 10 points, both under 3% of a phone's width. They also press
+// a button, where nothing scrolls, when the finger moves further but lets go
+// on it. Something that scrolls, or covers a sixth of the screen or more (a
+// page, a web view), is no such button: a longer move on it scrolls.
+func (in Input) mayTap() bool {
+	if in.Op != OpSwipe || in.Stroke == nil {
+		return false
+	}
+	w, h := 0, 0
+	if in.Screen != nil {
+		w, h = in.Screen.Width, in.Screen.Height
+	}
+	wobble := defaultWobble
+	if w > 0 && h > 0 {
+		wobble = max(min(w, h)*3/100, 1)
+	}
+	from, to := in.Stroke.From, in.Stroke.To
+	if abs(to.X-from.X) <= wobble && abs(to.Y-from.Y) <= wobble {
+		return true
+	}
+	t := in.Target
+	if t == nil || t.Has(screen.StateScrollable) || t.Role == screen.RoleList || (w > 0 && h > 0 && t.Bounds.W*t.Bounds.H*6 >= w*h) {
+		return false
+	}
+	b := t.Bounds
+	if t.Source == screen.SourceOCR {
+		// The box hugs the letters; the button reaches about a line further.
+		b = screen.Rect{X: b.X - b.H, Y: b.Y - b.H, W: b.W + 2*b.H, H: 3 * b.H}
+	}
+	return b.Contains(from) && b.Contains(to)
 }
 
 func abs(n int) int {

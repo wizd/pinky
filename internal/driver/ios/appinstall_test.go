@@ -37,17 +37,22 @@ func TestAppBuildArgs(t *testing.T) {
 }
 
 // TestLiteNextStep: after installing the lite build, the command line
-// says what the phone needs: LocalDevVPN from the App Store, with Pinky's
-// addresses, connected.
+// says what the phone needs: LocalDevVPN, downloaded again from the App
+// Store's purchases (it left the store), with Pinky's addresses,
+// connected, and that a paid account needs none of it.
 func TestLiteNextStep(t *testing.T) {
 	if appSchemes[len(appSchemes)-1] != liteScheme {
 		t.Errorf("the lite build is not the last tried: %v", appSchemes)
 	}
 	s := liteNextStep("Sam's iPhone")
-	for _, want := range []string{"Sam's iPhone", "LocalDevVPN", LocalDevVPNStore, "Tunnel IP to 10.7.0.2/30", "Device IP to 10.7.0.1/32", "Connect"} {
+	for _, want := range []string{"Sam's iPhone", "LocalDevVPN", "no longer in the App Store", "Purchased",
+		"Tunnel IP to 10.7.0.2/30", "Device IP to 10.7.0.1/32", "Connect", "paid Apple Developer account"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("%q lacks %q", s, want)
 		}
+	}
+	if strings.Contains(s, "apps.apple.com") {
+		t.Errorf("%q links to a store page LocalDevVPN no longer has", s)
 	}
 }
 

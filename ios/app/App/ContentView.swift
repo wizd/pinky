@@ -25,6 +25,7 @@ struct ContentView: View {
     @ObservedObject private var drafts = Drafts.shared
     /// What a shortcut passed along with the task (NewTaskIntent).
     @State private var shared = ""
+    @State private var sharedCut = false
     /// The box's text when the mic started: what is heard goes after it.
     @State private var beforeVoice = ""
 
@@ -195,7 +196,12 @@ struct ContentView: View {
             if !shared.isEmpty {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "paperclip").foregroundStyle(.secondary)
-                    Text(verbatim: shared).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: shared).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                        if sharedCut {
+                            Text("Only the first \(NewTaskIntent.maxShared) characters go with the task.").font(.footnote)
+                        }
+                    }
                     Spacer(minLength: 0)
                     Button { shared = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
                         .buttonStyle(.borderless)
@@ -238,10 +244,10 @@ struct ContentView: View {
                 Button {
                     dictation.stop()
                     let t = text
-                    let with = shared
+                    let (with, cut) = (shared, sharedCut)
                     typing = false
                     Task {
-                        await m.startTask(t, shared: with)
+                        await m.startTask(t, shared: with, cut: cut)
                         if m.problem == nil {
                             text = ""
                             shared = ""
@@ -266,7 +272,7 @@ struct ContentView: View {
         guard let d = drafts.pending else { return }
         drafts.pending = nil
         if !d.task.isEmpty { text = d.task }
-        shared = d.shared
+        (shared, sharedCut) = (d.shared, d.cut)
         if !d.task.isEmpty || !d.shared.isEmpty { typing = d.task.isEmpty }
     }
 
@@ -366,21 +372,25 @@ struct EndedCard: View {
 }
 
 /// Turning on LocalDevVPN, in the build without a VPN of its own: where to
-/// get it, what to set in it and, when its tunnel is up with another
-/// address, which. The step is done once the tunnel is up with Pinky's
-/// address (AppModel.checkTunnel), which the app looks for every two
-/// seconds while it is in front.
+/// get it (no longer the App Store: Apple removed it in December 2026, and
+/// only whoever downloaded it before can download it again from their
+/// purchases, #383), what to set in it and, when its tunnel is up with
+/// another address, which. The step is done once the tunnel is up with
+/// Pinky's address (AppModel.checkTunnel), which the app looks for every
+/// two seconds while it is in front.
 struct LocalDevVPNSteps: View {
     @EnvironmentObject var m: AppModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Pinky reaches this iPhone through LocalDevVPN, a free app from the App Store. Its VPN never leaves the phone.")
+            Text("Pinky reaches this iPhone through the app LocalDevVPN. Its VPN never leaves the phone.")
                 .font(.callout).foregroundStyle(.secondary)
-            Link(destination: LocalDevVPN.store) {
-                Label("Get LocalDevVPN in the App Store", systemImage: "arrow.down.app")
-            }
-            .font(.callout.weight(.medium))
+            Text("LocalDevVPN is no longer in the App Store. If you downloaded it before, open the App Store, tap your account, then Purchased, and download it again. Pinky on a computer can use this iPhone without it.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("With a paid Apple Developer account, Pinky on a Mac installs the full Pinky instead, with its own VPN and no need for LocalDevVPN.")
+                .font(.footnote).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("In LocalDevVPN, open Settings › Network Configuration and set:")
                 Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {

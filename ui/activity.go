@@ -15,9 +15,17 @@ import (
 	"github.com/DIYgod/pinky/internal/gateway"
 )
 
+// activityBatch is how many tasks Activity reads at first, and how many
+// more each time the end of its list comes near.
+const activityBatch = 200
+
 // activityState is the Activity screen's: finished tasks by day.
 type activityState struct {
 	tasks   []gateway.TaskView
+	list    mg.ListState
+	focus   string // the task to give the keyboard focus, once its row is built
+	limit   int    // how many tasks to read
+	more    bool   // the last read got as many: the history goes on
 	loaded  bool
 	query   string
 	asked   string // the query of the last load
@@ -42,19 +50,26 @@ func (s *activityState) load(a *app) {
 	s.seq++
 	seq := s.seq
 	q := s.query
+	if q != s.asked || s.limit == 0 {
+		s.limit, s.list = activityBatch, mg.ListState{}
+	}
+	limit := s.limit
 	s.asked = q
 	s.lastRun = time.Now()
 	go func() {
-		tasks, err := a.api.History(a.ctx, gateway.HistoryQuery{Search: q, Limit: 200})
+		tasks, err := a.api.History(a.ctx, gateway.HistoryQuery{Search: q, Limit: limit})
 		a.post(func() {
 			if seq != s.seq {
 				return
 			}
 			if err != nil {
+				if s.more {
+					s.limit = len(s.tasks) // for older to try again
+				}
 				a.toasts = append(a.toasts, locales.ActivityReadFailed(err.Error()))
 				return
 			}
-			s.tasks, s.loaded = tasks, true
+			s.tasks, s.loaded, s.more = tasks, true, len(tasks) == limit
 			found := false
 			for _, t := range tasks {
 				found = found || t.ID == s.sel
@@ -67,6 +82,15 @@ func (s *activityState) load(a *app) {
 			}
 		})
 	}()
+}
+
+// older reads the next batch of older tasks, where there are any. While it
+// reads, a key held down does not start it over.
+func (s *activityState) older(a *app) {
+	if s.more && s.limit <= len(s.tasks) {
+		s.limit = len(s.tasks) + activityBatch
+		s.load(a)
+	}
 }
 
 func (a *app) activityPage(c *mg.Context) {
@@ -97,13 +121,16 @@ func (a *app) activityPage(c *mg.Context) {
 		})
 	})
 	mg.Row(c).Grow(1).MinHeight(0).AlignItems(mg.Stretch).Children(func() {
-		mg.Scroll(c).Basis(400).Grow(1).MinWidth(320).MaxWidth(520).BorderWidth(0, 1, 0, 0).BorderColor(p.line).Padding(sp3, sp3).Gap(2).
-			Label(locales.ActivityTasksLabel()).Children(func() {
-			if !s.loaded {
-				mg.Box(c).Padding(sp5).Center().Children(func() { spinner(c) })
-				return
-			}
-			if len(s.tasks) == 0 {
+		tasksPane := func(e mg.Element) mg.Element {
+			return e.Basis(400).Grow(1).MinWidth(320).MaxWidth(520).BorderWidth(0, 1, 0, 0).BorderColor(p.line).Padding(sp3, sp3).Gap(2).
+				Label(locales.ActivityTasksLabel())
+		}
+		if len(s.tasks) == 0 {
+			tasksPane(mg.Scroll(c)).Children(func() {
+				if !s.loaded {
+					mg.Box(c).Padding(sp5).Center().Children(func() { spinner(c) })
+					return
+				}
 				msg := locales.ActivityEmpty()
 				if s.query != "" {
 					msg = locales.ActivityNoMatch(s.query)
@@ -113,22 +140,30 @@ func (a *app) activityPage(c *mg.Context) {
 					ic = icSearch
 				}
 				emptyWell(c, ic, msg, nil)
-				return
-			}
+			})
+		} else {
 			now := c.Now()
-			group := ""
-			for _, t := range s.tasks {
-				if g := dayLabel(t.Started, now); g != group {
-					group = g
-					pad := float32(sp4)
-					if group == dayLabel(s.tasks[0].Started, now) {
-						pad = sp1
+			s.list.Key = func(i int) any { return s.tasks[i].ID }
+			s.list.KeepOffset = true // a task that finishes shows at the top
+			s.list.NearEnd = 20
+			s.list.EndReached = func(int) { s.older(a) }
+			// One stop of Tab, with the detail after it: the arrows move
+			// among the tasks.
+			tasksPane(mg.List(c, &s.list, len(s.tasks), func(i int) {
+				t := s.tasks[i]
+				day := dayLabel(t.Started, now)
+				mg.Column(c).FillWidth().Gap(2).Children(func() {
+					if i == 0 || day != dayLabel(s.tasks[i-1].Started, now) {
+						pad := float32(sp4)
+						if i == 0 {
+							pad = sp1
+						}
+						mg.Text(c, day).FontSize(fsCaption).FontWeight(fwSemibold).TextColor(p.ink3).Padding(pad, rowInset, 6, rowInset)
 					}
-					mg.Text(c, group).FontSize(fsCaption).FontWeight(fwSemibold).TextColor(p.ink3).Padding(pad, rowInset, 6, rowInset)
-				}
-				a.activityRow(c.Key(t.ID), t)
-			}
-		})
+					a.activityKeys(a.activityRow(c, t), i)
+				})
+			})).FocusGroup(mg.Vertical)
+		}
 		mg.Scroll(c).Basis(460).Grow(999).MinWidth(0).Padding(sp6, sp8).Gap(sp5).Label(locales.ActivityDetailLabel()).Children(func() {
 			var t *gateway.TaskView
 			for i := range s.tasks {
@@ -267,7 +302,30 @@ func allowedLater(t gateway.TaskView) bool {
 	return false
 }
 
-func (a *app) activityRow(c *mg.Context, t gateway.TaskView) {
+// activityKeys has the keys go to the ends of the list from row, of task i:
+// its focus group knows only the rows in view, and goes round among them.
+func (a *app) activityKeys(row mg.Element, i int) {
+	s := &a.act
+	last := len(s.tasks) - 1
+	to := -1
+	if row.Shortcut(0, mg.KeyHome) || i == 0 && row.Shortcut(0, mg.KeyUp) {
+		to = 0
+	}
+	if row.Shortcut(0, mg.KeyEnd) || i == last && row.Shortcut(0, mg.KeyDown) {
+		to = last
+		s.older(a)
+	}
+	if to >= 0 {
+		s.focus = s.tasks[to].ID
+		s.list.ScrollIntoView(to)
+	}
+	if s.focus == s.tasks[i].ID {
+		s.focus = ""
+		row.Focus()
+	}
+}
+
+func (a *app) activityRow(c *mg.Context, t gateway.TaskView) mg.Element {
 	p := pal(c)
 	on := a.act.sel == t.ID
 	row := mg.ButtonBase(c).Padding(10, sp3, 10, rowInset).Radius(rControl).Gap(sp3).AlignItems(mg.Center).Justify(mg.Start).FillWidth().Label(t.Title)
@@ -300,6 +358,7 @@ func (a *app) activityRow(c *mg.Context, t gateway.TaskView) {
 			}
 		})
 	})
+	return row
 }
 
 func nonBlank(s ...string) []string {

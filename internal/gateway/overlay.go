@@ -156,12 +156,14 @@ var androidSheets = []string{
 	"com.android.intentresolver", "android",
 	// The photo picker.
 	"com.android.providers.media.module", "com.google.android.providers.media.module",
+	// The sheet to sign in with a passkey or password, from Android 14 on.
+	"com.android.credentialmanager",
 }
 
 // opensOverApps reports whether app is one that a tap in another app leads
 // to and back from as a matter of course, and a notification does not open:
 // the home screen and other system UI, and Android's permission dialog,
-// share sheet and photo picker.
+// share sheet, photo picker and sign-in sheet.
 func (g *Gateway) opensOverApps(app screen.App) bool {
 	return g.policy.IsSystem(app) || slices.Contains(androidSheets, app.ID)
 }

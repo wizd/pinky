@@ -1,13 +1,14 @@
 import Darwin
 import Foundation
 
-/// LocalDevVPN, the App Store app whose VPN turns the phone's connections
-/// to 10.7.0.1 back to the phone itself: the lite build, which has no
-/// packet tunnel of its own, reaches this iPhone through it. Desktop Pinky
-/// tells the person the same app and addresses after installing the lite
-/// build (internal/driver/ios, LocalDevVPNStore).
+/// LocalDevVPN, the app whose VPN turns the phone's connections to
+/// 10.7.0.1 back to the phone itself: the lite build, which has no packet
+/// tunnel of its own, reaches this iPhone through it. Apple removed it from
+/// the App Store in December 2026 (#383); whoever downloaded it before can
+/// download it again from their purchases. Desktop Pinky tells the person
+/// the same app and addresses after installing the lite build
+/// (internal/driver/ios, LocalDevVPNTunnelIP).
 enum LocalDevVPN {
-    static let store = URL(string: "https://apps.apple.com/app/localdevvpn/id6755608044")!
     /// What to set in LocalDevVPN's Settings › Network Configuration. Its
     /// default Tunnel IP, 10.7.1.1/32, gets no answer from the phone.
     static let tunnelIP = "10.7.0.2/30"
@@ -55,7 +56,7 @@ enum LocalDevVPN {
         switch r {
         case "vpn_off":
             String(localized: "LocalDevVPN is off. Turn it on in LocalDevVPN to let Pinky reach this iPhone.",
-                   comment: "Phone not ready, in the build that relies on the App Store app LocalDevVPN")
+                   comment: "Phone not ready, in the build that relies on the app LocalDevVPN")
         case "failed":
             String(localized: "Pinky cannot reach this iPhone. Check that LocalDevVPN is connected, with Tunnel IP \(tunnelIP).",
                    comment: "Phone not ready, in the build that relies on LocalDevVPN; Tunnel IP is LocalDevVPN's setting, the argument an address")
