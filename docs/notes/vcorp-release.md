@@ -35,6 +35,7 @@ Whoever can write there can replace what every installed Pinky runs: the install
 
 - **Windows**, installed with `pinky-setup-…exe`: Pinky updates by itself while idle, or with Update now, and goes back to the old version when the new one does not start. The portable zip downloads the installer for the person.
 - **macOS**: the builds are not signed with Pinky's Developer ID, so Pinky offers the download and the person replaces the app.
+- **macOS runner**: the macOS job runs on `macos-26-intel`, as GitHub is at times out of Apple silicon runners and the job, and the release with it, then fails after 15 minutes. An Intel runner builds both apps but can't run the arm64 one, which the job warns of. Set the variable `MACOS_RUNNER` to `macos-latest` to have both run.
 - Builds up to `2026.1126.1-vcorp.1` do not update themselves: install a newer one by hand once.
 
 [vcorp-update-windows.yml](../../.github/workflows/vcorp-update-windows.yml) installs, updates and rolls back VCorp versions on GitHub's Windows runner whenever the update code changes.

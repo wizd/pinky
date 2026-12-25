@@ -190,7 +190,11 @@ jobs:
     name: macOS (arm64 + amd64)
     needs: prepare
     if: needs.prepare.outputs.build_macos == 'true'
-    runs-on: macos-latest
+    # Both processors' apps build on either kind of Mac. GitHub is at times
+    # out of Apple silicon ones, which fails the job after 15 minutes, so this
+    # takes an Intel one, which can't run the arm64 app to check it. The
+    # variable MACOS_RUNNER (macos-latest) chooses another.
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26-intel' }}
     timeout-minutes: 60
     outputs:
       signed: ${{ steps.signing.outputs.signed }}
@@ -335,6 +339,10 @@ jobs:
             fi
             if [ "$arch" = amd64 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
               echo "No Rosetta on this runner: skipping runtime checks for Intel app"
+              continue
+            fi
+            if [ "$arch" = arm64 ] && [ "$(uname -m)" != arm64 ]; then
+              echo "::warning::Intel runner: the arm64 app is built and its signature checked, but it was not run"
               continue
             fi
             got=$("$app/Contents/MacOS/Pinky" version)
