@@ -552,6 +552,8 @@ jobs:
             echo "### 下载说明"
             if [ "$COMPLETE" = "true" ]; then
               echo "- **中国大陆下载（Windows 安装包）**: ${UPDATE_MIRROR}/${VERSION}/pinky-setup-${VERSION}-amd64.exe"
+              echo "- **中国大陆下载（macOS Apple 芯片）**: ${UPDATE_MIRROR}/${VERSION}/pinky-${VERSION}-arm64.dmg"
+              echo "- **中国大陆下载（macOS Intel）**: ${UPDATE_MIRROR}/${VERSION}/pinky-${VERSION}-amd64.dmg"
             fi
             if [ "$BUILD_MACOS" = "true" ]; then
               echo "- **macOS (Apple Silicon M1–M4)**: \`pinky-${VERSION}-arm64.dmg\`（或免安装 \`pinky-${VERSION}-darwin-arm64.zip\`）"
@@ -654,10 +656,15 @@ jobs:
             exit 0
           fi
           put "$setup" pinky-setup-latest-amd64.exe "no-cache"
+          for arch in arm64 amd64; do
+            put "pinky-$VERSION-$arch.dmg" "pinky-latest-$arch.dmg" "no-cache"
+          done
           put latest.json latest.json "no-cache, max-age=0" "application/json; charset=utf-8"
           curl -fsS --retry 3 --max-time 60 "$UPDATE_MIRROR/latest.json" | cmp - latest.json
           {
             echo "### Mirror"
             echo "- $UPDATE_MIRROR/latest.json → $VERSION"
             echo "- $UPDATE_MIRROR/pinky-setup-latest-amd64.exe"
+            echo "- $UPDATE_MIRROR/pinky-latest-arm64.dmg"
+            echo "- $UPDATE_MIRROR/pinky-latest-amd64.dmg"
           } >> "$GITHUB_STEP_SUMMARY"

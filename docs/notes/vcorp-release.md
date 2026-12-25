@@ -19,6 +19,10 @@ Every build looks at the mirror first and falls back to GitHub when the mirror f
 | `https://qfs.vcorp.ai/releases/ext/pinky/latest.json` | the feed, written last |
 | `…/ext/pinky/<version>/` | the release's files |
 | `…/ext/pinky/pinky-setup-latest-amd64.exe` | the newest Windows installer, for a first install |
+| `…/ext/pinky/pinky-latest-arm64.dmg` | the newest disk image for Apple silicon |
+| `…/ext/pinky/pinky-latest-amd64.dmg` | the newest disk image for Intel Macs |
+
+These names never change, so pages can link to them; the version they hold is `version` in `latest.json`, which any site may read (CORS). VCorp's device page shows it.
 
 It is the MinIO that serves vcorp-chrome's packages, and stays under `ext/` since that is what the service account may write. The repository needs that account's two secrets:
 
